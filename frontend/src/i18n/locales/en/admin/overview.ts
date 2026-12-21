@@ -2,6 +2,18 @@ export default {
     // Dashboard
     dashboard: {
       wsRuntime: {
+        retryBackoff: "Total retry backoff",
+        fastFallback: "Non-retryable fast fallback",
+        retryScope: "Retry statistics cover the existing upstream WS retry loop, since this instance started.",
+
+        connectionBudget: "Connection limit",
+        userBudget: "User WS limit",
+        accepted: "Accepted handshakes",
+        sizeCloses: "Message size closes",
+        bridgeRounds: "HTTP bridge rounds",
+        retries: "Upstream retries",
+        retryExhausted: "Retries exhausted",
+
         title: "WebSocket ingress · this instance",
         trigger: "View WebSocket ingress status",
         loading: "Reading…",

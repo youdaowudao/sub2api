@@ -16,6 +16,7 @@ const (
 	// AccountTestModeAlphaSearch is an explicit fixed-account standalone search test.
 	AccountTestModeAlphaSearch = "alpha_search"
 	AccountTestModeImages      = "images"
+	AccountTestModeResponsesWS = "responses_ws"
 )
 
 func normalizeAccountTestMode(mode string) string {
@@ -26,9 +27,16 @@ func normalizeAccountTestMode(mode string) string {
 		return AccountTestModeAlphaSearch
 	case AccountTestModeImages:
 		return AccountTestModeImages
+	case AccountTestModeResponsesWS:
+		return AccountTestModeResponsesWS
 	default:
 		return AccountTestModeDefault
 	}
+}
+
+// IsResponsesWSAccountTestMode selects a direct, single-request WS probe.
+func IsResponsesWSAccountTestMode(mode string) bool {
+	return normalizeAccountTestMode(mode) == AccountTestModeResponsesWS
 }
 
 // IsImagesAccountTestMode keeps handler validation and service dispatch aligned.

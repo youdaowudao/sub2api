@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"time"
 )
 
@@ -66,8 +67,11 @@ type OpsRepository interface {
 }
 
 type OpsInsertErrorLogInput struct {
-	RequestID       string
-	ClientRequestID string
+	AsyncTask          *OpsAsyncTask
+	DurationMs         *int64
+	RequestObservation *requestobservation.Snapshot
+	RequestID          string
+	ClientRequestID    string
 
 	UserID    *int64
 	APIKeyID  *int64

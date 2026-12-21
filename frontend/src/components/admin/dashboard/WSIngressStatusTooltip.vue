@@ -22,10 +22,20 @@
             <div v-if="status.budget_total_bytes > 0" class="flex justify-between gap-2"><dt>{{ t(key + 'totalBudget') }}</dt><dd>{{ memory(status.budget_used_bytes) }} / {{ memory(status.budget_total_bytes) }}</dd></div>
             <div v-if="status.budget_total_bytes > 0" class="flex justify-between gap-2"><dt>{{ t(key + 'wsBudget') }}</dt><dd>{{ memory(status.ws_budget_used_bytes) }} / {{ memory(status.ws_budget_limit_bytes) }}</dd></div>
             <p v-else class="text-gray-300">{{ t(key + 'budgetDisabled') }}</p>
+            <div v-if="status.ws_connection_budget_limit_bytes != null" class="flex justify-between gap-2"><dt>{{ t(key + 'connectionBudget') }}</dt><dd>{{ memory(status.ws_connection_budget_limit_bytes) }}</dd></div>
+            <div v-if="status.ws_user_budget_limit_bytes != null" class="flex justify-between gap-2"><dt>{{ t(key + 'userBudget') }}</dt><dd>{{ memory(status.ws_user_budget_limit_bytes) }}</dd></div>
             <p v-if="status.budget_total_bytes > 0 && (status.budget_used_bytes > status.budget_total_bytes || status.ws_budget_used_bytes > status.ws_budget_limit_bytes)" class="text-amber-300">{{ t(key + 'budgetDraining') }}</p>
             <div class="flex justify-between gap-2"><dt>{{ t(key + 'connections') }}</dt><dd>{{ formatCount(status.open_connections) }}</dd></div>
             <div class="flex justify-between gap-2"><dt>{{ t(key + 'waiting') }}</dt><dd>{{ formatCount(status.waiting_first_message) }}</dd></div>
             <div class="flex justify-between gap-2"><dt>{{ t(key + 'denied') }}</dt><dd>{{ formatCount(status.ws_budget_denied_total) }}</dd></div>
+            <div v-if="status.accepted_connections_total != null" class="flex justify-between gap-2"><dt>{{ t(key + 'accepted') }}</dt><dd>{{ formatCount(status.accepted_connections_total) }}</dd></div>
+            <div v-if="status.message_size_closes_total != null" class="flex justify-between gap-2"><dt>{{ t(key + 'sizeCloses') }}</dt><dd>{{ formatCount(status.message_size_closes_total) }}</dd></div>
+            <div v-if="status.http_bridge_rounds_total != null" class="flex justify-between gap-2"><dt>{{ t(key + 'bridgeRounds') }}</dt><dd>{{ formatCount(status.http_bridge_rounds_total) }}</dd></div>
+            <div v-if="status.retry_metrics" class="flex justify-between gap-2"><dt>{{ t(key + 'retries') }}</dt><dd>{{ formatCount(status.retry_metrics.retry_attempts_total) }}</dd></div>
+            <div v-if="status.retry_metrics" class="flex justify-between gap-2"><dt>{{ t(key + 'retryExhausted') }}</dt><dd>{{ formatCount(status.retry_metrics.retry_exhausted_total) }}</dd></div>
+            <div v-if="status.retry_metrics" class="flex justify-between gap-2"><dt>{{ t(key + 'retryBackoff') }}</dt><dd>{{ formatCount(status.retry_metrics.retry_backoff_ms_total) }} ms</dd></div>
+            <div v-if="status.retry_metrics" class="flex justify-between gap-2"><dt>{{ t(key + 'fastFallback') }}</dt><dd>{{ formatCount(status.retry_metrics.non_retryable_fast_fallback_total) }}</dd></div>
+            <p v-if="status.retry_metrics" class="text-gray-300">{{ t(key + 'retryScope') }}</p>
           </dl>
           <p v-if="status.config_state === 'degraded'" class="mt-2 text-amber-300">{{ t(key + 'degraded') }}</p>
           <p class="mt-2 border-t border-white/10 pt-2 text-gray-300">{{ t(key + 'sampledAt', { time: new Date(status.sampled_at).toLocaleString() }) }}</p>

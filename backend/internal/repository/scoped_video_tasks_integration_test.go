@@ -158,8 +158,6 @@ func TestScopedVideoTaskRoutesAndAudit(t *testing.T) {
 	t.Cleanup(func() { cleanupScopedVideoOperator(t, operator.ID) })
 	settings := service.NewSettingService(NewSettingRepository(client), nil)
 	settings.SetScopedAdminKeyRepository(NewScopedAdminKeyRepository(integrationDB))
-	_, err := settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{AdminUserID: operator.ID, Language: "en", Phrase: service.AdminComplianceAckPhraseEN})
-	require.NoError(t, err)
 	issue := func(permissions []string, groupID int64) string {
 		raw, _, err := settings.CreateScopedAdminKey(ctx, service.ScopedAdminKeyInput{Name: "video-operator-fixture", Enabled: true, Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: permissions, GroupIDs: []int64{groupID}, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"}}}}}, operator.ID)
 		require.NoError(t, err)

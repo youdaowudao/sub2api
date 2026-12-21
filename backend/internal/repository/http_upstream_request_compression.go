@@ -3,6 +3,7 @@ package repository
 import (
 	"compress/gzip"
 	"errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"io"
 	"log/slog"
 	"mime"
@@ -162,6 +163,11 @@ func (s *httpUpstreamService) compressUpstreamRequest(req *http.Request) (*http.
 		}
 	}
 	out.Header.Set("Content-Encoding", encoding)
+	requestobservation.From(out.Context()).Update(func(v *requestobservation.Snapshot) {
+		v.UpstreamEncoding = encoding
+		v.UpstreamEncodedBytes = int64(len(compressed))
+		v.UpstreamDecodedBytes = int64(len(raw))
+	})
 	_ = req.Body.Close()
 	if encoding == "gzip" {
 		slog.Info("upstream_request_gzip_compressed", "host", req.URL.Host, "raw_bytes", req.ContentLength, "wire_bytes", len(compressed))

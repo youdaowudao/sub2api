@@ -117,8 +117,29 @@ func (h *OpenAIGatewayHandler) Live(c *gin.Context) {
 	bindOpsRunningRequest(c, apiKey, model, service.RunningLive)
 	service.ObserveRunningUpstreamModel(c.Request.Context(), actualModel)
 	identity := liveCallIdentity(c, apiKey, subject.UserID, subscription)
-	created, err := h.gatewayService.CreateLiveCall(c.Request.Context(), request, identity, subject.Concurrency)
+	identity.RequestedModel = model
+	evidence := &service.LiveCreateOpsEvidence{}
+	created, err := h.gatewayService.CreateLiveCall(service.WithLiveCreateOpsEvidence(c.Request.Context(), evidence), request, identity, subject.Concurrency)
 	if err != nil {
+		if evidence.AccountID > 0 {
+			setOpsSelectedAccount(c, evidence.AccountID, service.PlatformOpenAI)
+			setOpsRequestContext(c, model, false)
+			if evidence.Phase != "account_auth" {
+				service.SetOpsUpstreamModel(c, actualModel)
+				service.SetOpsUpstreamEndpoint(c, "/backend-api/codex/realtime/calls")
+			}
+			service.SetOpsUpstreamError(c, evidence.HTTPStatus, evidence.Message, "")
+		}
+		if events := evidence.Events(); len(events) > 0 {
+			if evidence.Phase == "account_auth" {
+				events[len(events)-1].Stage = string(service.GatewayFailureStageAccountAuth)
+			}
+			c.Set(service.OpsUpstreamErrorsKey, events)
+		}
+		if evidence.Phase == "internal" && evidence.AccountID > 0 || len(evidence.Previous) > 0 && evidence.AccountID == 0 {
+			service.MarkOpsRequestScopedError(c, "api_error")
+		}
+
 		h.writeLiveCreateError(c, err)
 		return
 	}

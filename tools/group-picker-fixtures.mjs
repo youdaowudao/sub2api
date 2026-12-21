@@ -161,7 +161,6 @@ export function groupPickerFixtures() {
     let data
     if (p === '/settings/public') data = settings
     else if (p === '/setup/status') data = { needs_setup: false, step: 'completed' }
-    else if (p === '/admin/compliance') data = { required: false, version: 'synthetic', document_path_zh: '', document_path_en: '', document_url_zh: '', document_url_en: '', ack_phrase_zh: '', ack_phrase_en: '', acknowledgement: { version: 'synthetic', document_zh: '', document_en: '', admin_user_id: 1, accepted_at: time } }
     else if (p === '/plugins/entries') data = []
     else if (p === '/admin/payment/config') data = { enabled: true, min_amount: 1, max_amount: 100, daily_limit: 100, order_timeout_minutes: 15, max_pending_orders: 3, enabled_payment_types: ['alipay'], balance_disabled: false, balance_recharge_multiplier: 1, subscription_usd_to_cny_rate: 0, recharge_fee_rate: 0, load_balance_strategy: 'round_robin', product_name_prefix: '', product_name_suffix: '', help_image_url: '', help_text: '' }
     else if (p === '/auth/me') data = state.role === 'admin' ? admin : user

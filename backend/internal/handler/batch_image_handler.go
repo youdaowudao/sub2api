@@ -45,9 +45,45 @@ func (h *BatchImageHandler) Submit(c *gin.Context) {
 	if sessionID := service.ExtractClientSessionID(c); sessionID != "" {
 		req.SessionID = &sessionID
 	}
-	got, err := h.service.Submit(c.Request.Context(), owner, req, c.GetHeader("Idempotency-Key"))
+	ctx := c.Request.Context()
+	var failures []*service.OpsInsertErrorLogInput
+	if h.openAI != nil && h.openAI.opsService != nil {
+		ctx = service.WithBatchImageOpsCallback(ctx, func(entry *service.OpsInsertErrorLogInput) {
+			failures = append(failures, entry)
+		})
+	}
+	got, err := h.service.Submit(ctx, owner, req, c.GetHeader("Idempotency-Key"))
 	if err != nil {
 		batchImageError(c, err)
+		ordinaryFailure, recordedTaskFact := false, false
+		for _, failure := range failures {
+			if failure.AsyncTask == nil {
+				ordinaryFailure = true
+				setOpsRequestContext(c, failure.RequestedModel, false)
+				if failure.AccountID != nil {
+					setOpsSelectedAccount(c, *failure.AccountID, failure.Platform)
+					service.SetOpsUpstreamModel(c, failure.UpstreamModel)
+				}
+				if failure.ErrorPhase == "upstream" && len(failure.UpstreamErrors) > 0 {
+					c.Set(service.OpsUpstreamErrorsKey, failure.UpstreamErrors)
+				} else {
+					service.MarkOpsRequestScopedError(c, "api_error")
+				}
+				continue
+			}
+			if len(failures) == 1 || failure.AsyncTask.Fact == "settlement" {
+				failure.StatusCode = c.Writer.Status()
+			}
+			if failure.AccountID == nil && failure.StatusCode < 500 {
+				failure.ErrorPhase = ""
+				failure.ErrorType = "invalid_request_error"
+			}
+			ProvideAsyncTaskErrorRecorder(h.openAI.opsService).Report(ctx, c, failure)
+			recordedTaskFact = true
+		}
+		if recordedTaskFact && !ordinaryFailure {
+			c.Set(opsDedicatedErrorRecordedKey, true)
+		}
 		return
 	}
 	c.JSON(http.StatusOK, got)

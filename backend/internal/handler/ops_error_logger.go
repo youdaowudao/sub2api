@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"log"
 	"net"
 	"net/http"
@@ -431,6 +432,15 @@ func estimateOpsErrorLogJobBytes(entry *service.OpsInsertErrorLogInput) int64 {
 	if entry.UpstreamErrorsJSON != nil {
 		size += len(*entry.UpstreamErrorsJSON)
 	}
+	size += len(service.EncodeOpsAsyncTask(entry.AsyncTask))
+	if observation := entry.RequestObservation; observation != nil {
+		// Count retained scalar snapshot fields and string headers without a
+		// second JSON encoding in the error queue admission path.
+		size += 768 + len(observation.GatewayRequestID) + len(observation.ClientTransport) +
+			len(observation.InboundEncoding) + len(observation.UpstreamTransport) +
+			len(observation.UpstreamEncoding) + len(observation.BridgeReason) +
+			len(observation.FailurePhase) + len(observation.FailureKind)
+	}
 	return int64(size)
 }
 
@@ -499,6 +509,7 @@ func setOpsSelectedAccount(c *gin.Context, accountID int64, platform ...string) 
 	service.ClearActualOpenAIUpstreamEndpoint(c)
 	c.Set(opsAccountIDKey, accountID)
 	if c.Request != nil {
+		service.ResetImageTaskDispatch(c.Request.Context())
 		ctx := context.WithValue(c.Request.Context(), ctxkey.AccountID, accountID)
 		if len(platform) > 0 {
 			p := strings.TrimSpace(platform[0])
@@ -1395,6 +1406,10 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
+		entry.RequestObservation = requestobservation.FromRequest(c.Request).Freeze()
+		if entry.RequestObservation != nil && entry.RequestObservation.GatewayRequestID == "" {
+			entry.RequestObservation.GatewayRequestID = entry.RequestID
+		}
 		applyOpsAdminDiagnostic(c, entry)
 		enqueueOpsErrorLogWithUploadProgress(ops, entry, uploadProgress)
 	}
@@ -1405,7 +1420,7 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 		return
 	}
 
-	entry := &service.OpsInsertErrorLogInput{StatusCode: finalStatus}
+	entry := &service.OpsInsertErrorLogInput{StatusCode: finalStatus, RequestObservation: requestobservation.FromRequest(c.Request).Freeze()}
 	applyOpsUpstreamFieldsFromContext(c, entry)
 	if len(entry.UpstreamErrors) > 0 {
 		visibleEvents := make([]*service.OpsUpstreamErrorEvent, 0, len(entry.UpstreamErrors))
@@ -1637,8 +1652,9 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 	}
 
 	entry := &service.OpsInsertErrorLogInput{
-		RequestID:       requestID,
-		ClientRequestID: clientRequestID,
+		RequestObservation: streamErr.RequestObservation,
+		RequestID:          requestID,
+		ClientRequestID:    clientRequestID,
 
 		AccountID: accountID,
 		Platform:  platform,

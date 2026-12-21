@@ -380,6 +380,26 @@ function mountModal(account = buildAccount(), renderGroupSelector = false, rende
 }
 
 describe('EditAccountModal', () => {
+  it('places the direct WS test in the existing OpenAI WS mode section only', async () => {
+    const wrapper = mountModal()
+    try {
+      await flushPromises()
+      expect(wrapper.find('[data-testid="openai-ws-probe-start"]').exists()).toBe(true)
+      const select = wrapper.get('[data-testid="edit-openai-ws-mode-select"]')
+      expect(select.element.closest('.border-t')?.querySelector('[data-testid="openai-ws-probe-start"]')).not.toBeNull()
+      for (const account of [
+        { ...buildAccount(), platform: 'anthropic' },
+        { ...buildAccount(), extra: { synthetic_ui_test: true } },
+        { ...buildAccount(), extra: { openai_alpha_search_mode: 'only' } },
+        { ...buildAccount(), credentials: { ...buildAccount().credentials, openai_capabilities: ['embeddings'] } }
+      ]) {
+        await wrapper.setProps({ account })
+        await flushPromises()
+        expect(wrapper.find('[data-testid="openai-ws-probe-start"]').exists()).toBe(false)
+      }
+    } finally { wrapper.unmount() }
+  })
+
   beforeEach(() => {
     authIsSimpleMode.value = true
   })
@@ -2447,6 +2467,26 @@ describe('EditAccountModal', () => {
       openai_compact_mode: 'force_on',
       upstream_request_id_header: 'X-Oneapi-Request-Id'
     })
+  })
+
+  it('requests one new upstream ID check using the existing account save', async () => {
+    const account = buildAccount()
+    account.extra = { upstream_request_id_detection: { checked: true, warning: 'unrecognized', header: '' } }
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="upstream-request-id-warning"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="upstream-request-id-recheck"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra?.upstream_request_id_recheck).toBe(true)
+    expect(extra).not.toHaveProperty('upstream_request_id_detection')
   })
 
   it('removes the upstream request id header from extra when cleared', async () => {

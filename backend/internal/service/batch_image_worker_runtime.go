@@ -30,9 +30,11 @@ func ProvideBatchImageWorkerRuntime(
 	pricing *BatchImageModelPricingResolver,
 	authCache APIKeyAuthCacheInvalidator,
 	cfg *config.Config,
+	ops *AsyncTaskErrorRecorder,
 ) *BatchImageWorkerRuntime {
 	processor := &BatchImagePipelineProcessor{
 		ProviderProcessor: &BatchImageProviderProcessor{
+			Ops:              ops,
 			Repo:             repo,
 			ProviderRegistry: NewBatchImageProviderRegistryFromConfig(cfg),
 			AccountResolver:  &BatchImageAccountRepositoryResolver{Repo: accountRepo},
@@ -40,6 +42,7 @@ func ProvideBatchImageWorkerRuntime(
 			AuthCache:        authCache,
 		},
 		SettlementService: &BatchImageSettlementService{
+			Ops:          ops,
 			Repo:         repo,
 			BillingRepo:  billingRepo,
 			UsageLogRepo: usageLogRepo,
@@ -50,6 +53,7 @@ func ProvideBatchImageWorkerRuntime(
 	}
 	runtime := NewBatchImageWorkerRuntime(NewBatchImageWorker(queue, processor, NewBatchImageWorkerOptionsFromConfig(cfg)), cfg)
 	runtime.billingRecovery = &BatchImageBillingRecoveryService{
+		Ops:        ops,
 		Repo:       repo,
 		Billing:    billingRepo,
 		AuthCache:  authCache,

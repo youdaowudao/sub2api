@@ -48,6 +48,7 @@
         </div>
       </div>
       <div v-if="showMore" class="flex flex-wrap items-end gap-2 rounded-xl bg-gray-50 p-2 dark:bg-dark-900" data-testid="error-more-filters">
+        <div class="min-w-0 flex-[1_1_13rem]"><label class="input-label" for="ops-task-id">{{ t('admin.ops.asyncTask.taskId') }}</label><input id="ops-task-id" :value="filters.task_id" class="input" maxlength="256" @change="setText('task_id', $event)" /></div>
         <div class="min-w-0 flex-[1_1_9rem]"><label class="input-label" for="ops-error-model">{{ t('usage.model') }}</label><input id="ops-error-model" :value="filters.model" class="input" @change="setText('model', $event)" /></div>
         <div class="min-w-0 flex-[1_1_9rem]"><label class="input-label">{{ t('admin.ops.errorLog.type') }}</label><Select v-model="filters.phase" :options="phaseOptions" @change="changeFilters" /></div>
         <div class="min-w-0 flex-[1_1_9rem]"><label class="input-label">{{ t('usage.errors.category') }}</label><Select v-model="filters.category" :options="categoryOptions" @change="changeFilters" /></div>
@@ -143,7 +144,7 @@ function toggleColumn(key: string) {
 }
 function selectScope(scope: RecordFilters['scope']) { filters.scope = scope; changeFilters() }
 function toggleGrouping(event: Event) { filters.display = (event.target as HTMLInputElement).checked ? 'grouped' : 'raw'; changeFilters() }
-function setText(key: 'model', event: Event) { filters[key] = (event.target as HTMLInputElement).value.trim(); changeFilters() }
+function setText(key: 'model' | 'task_id', event: Event) { filters[key] = (event.target as HTMLInputElement).value.trim(); changeFilters() }
 function setStatus(value: unknown) { filters.status_codes = value === 'other' ? '' : String(value ?? ''); filters.status_codes_other = value === 'other' ? 'true' : ''; changeFilters() }
 function changeUser(id: number | undefined) { filters.user_id = id; filters.api_key_id = undefined; changeFilters() }
 function resetPanel() { searchDraft.value = ''; reset(); tableRevision.value++ }
@@ -152,7 +153,7 @@ watch(searchDraft, value => { clearTimeout(searchTimer); if (value === filters.q
 watch(() => filters.q, value => { if (value !== searchDraft.value.trim()) { clearTimeout(searchTimer); searchDraft.value = value } })
 onUnmounted(() => clearTimeout(searchTimer))
 const chips = computed(() => {
-  const labels: Partial<Record<keyof RecordFilters, string>> = { recovery_state: t('admin.ops.records.recovery.filter'), user_id: t('admin.ops.errorLog.user'), api_key_id: t('admin.ops.errorLog.apiKey'), account_id: t('admin.ops.errorLog.account'), model: t('usage.model'), phase: t('admin.ops.errorLog.type'), category: t('usage.errors.category'), status_codes: t('admin.ops.errorLog.status'), status_codes_other: t('admin.ops.errorLog.status'), error_owner: t('admin.ops.records.owner'), error_source: t('admin.ops.records.source'), resolved: t('admin.ops.records.resolved'), view: t('admin.ops.records.view') }
+  const labels: Partial<Record<keyof RecordFilters, string>> = { task_id: t('admin.ops.asyncTask.taskId'), recovery_state: t('admin.ops.records.recovery.filter'), user_id: t('admin.ops.errorLog.user'), api_key_id: t('admin.ops.errorLog.apiKey'), account_id: t('admin.ops.errorLog.account'), model: t('usage.model'), phase: t('admin.ops.errorLog.type'), category: t('usage.errors.category'), status_codes: t('admin.ops.errorLog.status'), status_codes_other: t('admin.ops.errorLog.status'), error_owner: t('admin.ops.records.owner'), error_source: t('admin.ops.records.source'), resolved: t('admin.ops.records.resolved'), view: t('admin.ops.records.view') }
   return (Object.keys(labels) as Array<keyof RecordFilters>).filter(key => filters[key] !== '' && filters[key] != null && !(key === 'view' && filters.view === 'all')).map(key => {
     const value = filters[key]
     const choices = key === 'recovery_state' ? recoveryOptions.value : key === 'view' ? viewOptions.value : key === 'phase' ? phaseOptions.value : key === 'category' ? categoryOptions.value : key === 'error_owner' ? ownerOptions.value : []

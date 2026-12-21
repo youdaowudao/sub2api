@@ -47,7 +47,6 @@ func ProvideAdminHandlers(
 	promptAuditHandler *securityaudit.PromptAdminHandler,
 	paymentHandler *admin.PaymentHandler,
 	affiliateHandler *admin.AffiliateHandler,
-	complianceHandler *admin.ComplianceHandler,
 	auditLogHandler *admin.AuditLogHandler,
 	videoTaskHandler *admin.VideoTaskHandler,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
@@ -98,7 +97,6 @@ func ProvideAdminHandlers(
 		PromptAudit:            promptAuditHandler,
 		Payment:                paymentHandler,
 		Affiliate:              affiliateHandler,
-		Compliance:             complianceHandler,
 		AuditLog:               auditLogHandler,
 		VideoTask:              videoTaskHandler,
 	}
@@ -149,6 +147,7 @@ func ProvideOpenAIGatewayHandler(
 	compositeResolver *service.CompositeRouteResolver,
 ) *OpenAIGatewayHandler {
 	gatewayService.SetPluginManager(pluginManager)
+	gatewayService.SetAsyncTaskErrorRecorder(ProvideAsyncTaskErrorRecorder(opsService))
 	h := NewOpenAIGatewayHandler(gatewayService, concurrencyService, billingCacheService, apiKeyService,
 		usageRecordWorkerPool, errorPassthroughService, contentModerationService, opsService, cfg)
 	h.compositeResolver = compositeResolver
@@ -266,6 +265,7 @@ var ProviderSet = wire.NewSet(
 	NewChannelMonitorV2Handler,
 	ProvideGatewayHandler,
 	ProvideOpenAIGatewayHandler,
+	ProvideAsyncTaskErrorRecorder,
 	NewVideoRelayHandler,
 	NewReferenceMediaHandler,
 	NewTotpHandler,
@@ -314,7 +314,6 @@ var ProviderSet = wire.NewSet(
 	admin.NewContentModerationHandler,
 	admin.NewPaymentHandler,
 	admin.NewAffiliateHandler,
-	admin.NewComplianceHandler,
 	admin.NewAuditLogHandler,
 	admin.NewVideoTaskHandler,
 

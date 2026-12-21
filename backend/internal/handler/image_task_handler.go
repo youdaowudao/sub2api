@@ -150,6 +150,7 @@ func (h *AsyncImageHandler) startTask(c *gin.Context, body []byte, owner service
 		"poll_url":   pollURL,
 	})
 
+	h.attachTaskOps(c, taskCtx, task)
 	go run(task.ID, taskCtx, recorder, cancel)
 	return true
 }
@@ -258,11 +259,12 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 			if binding.IsLocal() {
 				logger.L().Error("image_task.local_execution_panicked", zap.String("task_id", taskID))
 				if generationReturned {
+					reportImageTaskStatePanic(context.WithoutCancel(taskCtx.Request.Context()), taskID)
 					// A write may already have committed; do not replace an
 					// uncertain final record with a second outcome.
 					return
 				}
-				ctx, finishCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				ctx, finishCancel := context.WithTimeout(context.WithoutCancel(taskCtx.Request.Context()), 5*time.Minute)
 				defer finishCancel()
 				if err := h.tasks.FailBound(ctx, taskID, http.StatusInternalServerError, imageTaskErrorPayload("result_unknown", "The final result of the original task is unknown; do not resubmit."), binding); err != nil {
 					logger.L().Error("image_task.local_failure_store_failed", zap.String("task_id", taskID))
@@ -270,7 +272,7 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 				return
 			}
 			logger.L().Error("image_task.execution_panicked", zap.String("task_id", taskID), zap.Any("panic", recovered))
-			h.failTask(taskID, http.StatusInternalServerError, imageTaskErrorPayload("api_error", "image generation task panicked"))
+			h.failTask(context.WithoutCancel(taskCtx.Request.Context()), taskID, http.StatusInternalServerError, imageTaskErrorPayload("api_error", "image generation task panicked"))
 		}
 	}()
 
@@ -282,7 +284,7 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 		return
 	}
 	if err := taskCtx.Request.Context().Err(); err != nil && len(body) == 0 {
-		h.failTask(taskID, http.StatusGatewayTimeout, imageTaskErrorPayload("timeout_error", "image generation task timed out"))
+		h.failTask(context.WithoutCancel(taskCtx.Request.Context()), taskID, http.StatusGatewayTimeout, imageTaskErrorPayload("timeout_error", "image generation task timed out"))
 		return
 	}
 	statusCode := recorder.Code
@@ -291,7 +293,7 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 	}
 	if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
 		if len(body) == 0 || !json.Valid(body) {
-			h.failTask(taskID, http.StatusBadGateway, imageTaskErrorPayload("api_error", "upstream returned an invalid image response"))
+			h.failTask(context.WithoutCancel(taskCtx.Request.Context()), taskID, http.StatusBadGateway, imageTaskErrorPayload("api_error", "upstream returned an invalid image response"))
 			return
 		}
 		if err := h.tasks.CompleteBound(context.WithoutCancel(taskCtx.Request.Context()), taskID, statusCode, json.RawMessage(body), binding); err != nil {
@@ -299,7 +301,7 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 		}
 		return
 	}
-	h.failTask(taskID, statusCode, extractImageTaskError(body))
+	h.failTask(context.WithoutCancel(taskCtx.Request.Context()), taskID, statusCode, extractImageTaskError(body))
 }
 
 // Local persistence has its own completion budget, separate from the
@@ -407,8 +409,8 @@ func writeLocalImageDownload(c *gin.Context, download *service.LocalImageDownloa
 	}
 }
 
-func (h *AsyncImageHandler) failTask(taskID string, statusCode int, taskErr json.RawMessage) {
-	if err := h.tasks.Fail(context.Background(), taskID, statusCode, taskErr); err != nil {
+func (h *AsyncImageHandler) failTask(ctx context.Context, taskID string, statusCode int, taskErr json.RawMessage) {
+	if err := h.tasks.Fail(ctx, taskID, statusCode, taskErr); err != nil {
 		logger.L().Error("image_task.failure_store_failed", zap.String("task_id", taskID), zap.Error(err))
 	}
 }

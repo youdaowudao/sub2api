@@ -601,7 +601,7 @@ async function checkCharge(row: VideoTask) {
     const code = typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined
     const message = t(code === 409 || code === 404
       ? 'admin.videoTasks.chargeChanged'
-      : code === 403 || code === 423 || code === 401
+      : code === 403 || code === 401
         ? 'admin.videoTasks.chargeNotAllowed'
         : code === 429 ? 'admin.videoTasks.chargeRateLimited' : 'admin.videoTasks.chargeSaveFailed')
     const current = tasks.value.find(task => task.task_id === taskId)

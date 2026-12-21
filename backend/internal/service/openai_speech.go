@@ -468,23 +468,33 @@ func speechErrorClassificationScalar(value gjson.Result) bool {
 // Only request identifiers are retained for existing usage attribution; no
 // raw provider headers (Set-Cookie, authentication, audio URL, etc.) survive.
 func speechUsageResponseHeaders(account *Account, headers http.Header) http.Header {
-	result := make(http.Header, 2)
-	for _, name := range []string{"x-request-id", UpstreamRequestIDHeaderName(account)} {
+	names := []string{UpstreamRequestIDHeaderName(account)}
+	if state := upstreamRequestIDDetection(account); state["checked"] == true {
+		if header, _ := state["header"].(string); header != "" && !strings.EqualFold(header, names[0]) {
+			names = append(names, header)
+		}
+	} else {
+		names = append(names, sub2APIRequestIDHeader, newAPIRequestIDHeader, "x-request-id", "request-id", "x-goog-request-id", "xai-request-id")
+	}
+	result := make(http.Header, len(names))
+	for _, name := range names {
 		lower := strings.ToLower(strings.TrimSpace(name))
 		if lower == "" || lower == "set-cookie" || lower == "www-authenticate" || lower == "location" ||
 			isHeaderOverrideBlockedName(lower) || strings.Contains(lower, "token") ||
 			strings.Contains(lower, "secret") || strings.Contains(lower, "password") {
 			continue
 		}
-		value := strings.TrimSpace(headers.Get(name))
-		if len(value) > maxUsageUpstreamRequestIDLen {
-			value = value[:maxUsageUpstreamRequestIDLen]
-			for len(value) > 0 && !utf8.ValidString(value) {
-				value = value[:len(value)-1]
-			}
+		if _, included := result[http.CanonicalHeaderKey(name)]; included {
+			continue
 		}
-		if value != "" && utf8.ValidString(value) && httpguts.ValidHeaderFieldValue(value) {
-			result.Set(name, value)
+		for _, raw := range headers.Values(name) {
+			value := strings.TrimSpace(raw)
+			if !utf8.ValidString(value) || !httpguts.ValidHeaderFieldValue(value) || utf8.RuneCountInString(value) > maxUsageUpstreamRequestIDLen {
+				// The header is present but unusable. Retain no partial ID.
+				result.Set(name, "")
+				break
+			}
+			result.Add(name, value)
 		}
 	}
 	return result

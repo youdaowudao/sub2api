@@ -127,7 +127,7 @@ func (h *VideoTaskHandler) List(c *gin.Context) {
 }
 
 // The POST is registered on the existing full administrator middleware chain;
-// the special authentication/compliance exceptions are for the original GET only.
+// the special authentication exceptions are for the original GET only.
 func (h *VideoTaskHandler) CheckUpstreamCharge(c *gin.Context) {
 	if h.cfg == nil || h.cfg.RunMode != config.RunModeStandard {
 		response.Forbidden(c, "Upstream charge verification is only available in standard mode.")

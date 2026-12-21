@@ -19,11 +19,11 @@ export type RecordFilters = Required<Pick<OpsErrorRecordsParams, 'scope' | 'fina
   recovery_state: '' | NonNullable<OpsErrorRecordsParams['recovery_state']>
   user_id?: number; api_key_id?: number; account_id?: number
   model: string; phase: string; category: string; status_codes: string; status_codes_other: string
-  error_owner: string; error_source: string; resolved: string; q: string
+  error_owner: string; error_source: string; resolved: string; q: string; task_id: string
 }
-const routeFields = { recovery_state: 'recovery_state', user_id: 'user_id', api_key_id: 'api_key_id', account_id: 'account_id', model: 'model', phase: 'phase', category: 'category', status_codes: 'status_codes', status_codes_other: 'status_codes_other', error_owner: 'owner', error_source: 'source', resolved: 'resolved', q: 'q' } as const
+const routeFields = { recovery_state: 'recovery_state', user_id: 'user_id', api_key_id: 'api_key_id', account_id: 'account_id', model: 'model', phase: 'phase', category: 'category', status_codes: 'status_codes', status_codes_other: 'status_codes_other', error_owner: 'owner', error_source: 'source', resolved: 'resolved', q: 'q', task_id: 'task_id' } as const
 const ids = ['user_id', 'api_key_id', 'account_id'] as const
-const defaultFilters = (): RecordFilters => ({ scope: 'all', recovery_state: '', finance: 'hide', view: 'all', display: 'grouped', model: '', phase: '', category: '', status_codes: '', status_codes_other: '', error_owner: '', error_source: '', resolved: '', q: '' })
+const defaultFilters = (): RecordFilters => ({ scope: 'all', recovery_state: '', finance: 'hide', view: 'all', display: 'grouped', model: '', phase: '', category: '', status_codes: '', status_codes_other: '', error_owner: '', error_source: '', resolved: '', q: '', task_id: '' })
 export function readRecordPreference<T>(prefix: string | undefined, key: string, fallback: T, valid: (value: unknown) => value is T): T {
   try { const value = JSON.parse(localStorage.getItem(`${prefix}${key}`) || 'null'); return prefix && valid(value) ? value : fallback } catch { return fallback }
 }
@@ -150,7 +150,7 @@ export function useOpsErrorRecords(props: OpsErrorRecordGlobals, prefix: () => s
       if (sequence === mainSequence && !mainController.signal.aborted && !disposed) error.value = extractApiErrorMessage(err, translate('admin.ops.records.loadFailed'))
     } finally { if (sequence === mainSequence && !disposed) loading.value = false }
   }
-  const criteria = computed(() => JSON.stringify([props.timeRange, props.customStartTime, props.customEndTime, props.platform, props.groupId, filters.scope, filters.recovery_state, filters.finance, filters.view, filters.user_id, filters.api_key_id, filters.account_id, filters.model, filters.phase, filters.category, filters.status_codes, filters.status_codes_other, filters.error_owner, filters.error_source, filters.resolved, filters.q, invalidRoute.value, invalidGlobalGroup.value]))
+  const criteria = computed(() => JSON.stringify([props.timeRange, props.customStartTime, props.customEndTime, props.platform, props.groupId, filters.scope, filters.recovery_state, filters.finance, filters.view, filters.user_id, filters.api_key_id, filters.account_id, filters.model, filters.phase, filters.category, filters.status_codes, filters.status_codes_other, filters.error_owner, filters.error_source, filters.resolved, filters.q, filters.task_id, invalidRoute.value, invalidGlobalGroup.value]))
   watch(() => JSON.stringify([criteria.value, page.value, pageSize.value, sortBy.value, sortOrder.value, filters.display, props.refreshToken, refreshRevision.value]), (value, old) => {
     const next = JSON.parse(value); const previous = old ? JSON.parse(old) : null
     const changed = !previous || next[0] !== previous[0]

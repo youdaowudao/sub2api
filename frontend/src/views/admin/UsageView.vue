@@ -16,17 +16,17 @@
                 @change="onDateRangeChange"
               />
             </div>
-            <div v-if="recentMode === null" class="flex items-center gap-2">
+            <div v-if="recentMode === null && !sessionMode" class="flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
               <div class="w-28">
                 <Select v-model="granularity" :options="granularityOptions" @change="changeChartGranularity" />
               </div>
             </div>
-            <button type="button" class="btn btn-secondary" :aria-expanded="overviewVisible" :disabled="focusMode" @click="toggleOverview">{{ t(overviewVisible ? 'admin.usage.collapseOverview' : 'admin.usage.expandOverview') }}</button>
+            <button type="button" class="btn btn-secondary" v-if="!sessionMode" :aria-expanded="overviewVisible" :disabled="focusMode" @click="toggleOverview">{{ t(overviewVisible ? 'admin.usage.collapseOverview' : 'admin.usage.expandOverview') }}</button>
             <button type="button" class="btn btn-secondary" :aria-pressed="focusMode" @click="toggleFocus">{{ t(focusMode ? 'admin.usage.exitFocus' : 'admin.usage.focusMode') }}</button>
           </div>
         </div>
-      <div v-show="overviewVisible" class="space-y-6">
+      <div v-if="!sessionMode" v-show="overviewVisible" class="space-y-6">
       <UsageStatsCards stable :stats="usageStats" :cache-hit-rate="cacheHitRateTotal" />
       <p class="h-5 overflow-auto text-xs text-gray-500">{{ cacheHitRateTotal.window ? t(preciseWindow ? 'usage.cacheRateWindow' : 'usage.cacheRateDateWindow', { range: cacheHitRateTotal.window }) : '' }}</p>
       <!-- Charts Section -->
@@ -82,7 +82,7 @@
       </template>
       <!-- 明细区：tab 栏 + 筛选 + 内容收进同一张卡片，消除割裂感 -->
       <div ref="detailSection" class="card scroll-mt-24">
-        <div class="flex flex-wrap items-center border-b border-gray-200 px-2 dark:border-dark-700 sm:px-4">
+        <div v-if="!sessionMode" class="flex flex-wrap items-center border-b border-gray-200 px-2 dark:border-dark-700 sm:px-4">
           <button
             v-for="tab in detailTabs"
             :key="tab.key"
@@ -101,7 +101,12 @@
 
         <RunningRequestsPanel v-if="activeTab === 'running'" :filters="runningFilters" @update:filters="updateRunningFilters" />
         <template v-else>
-        <UsageFilters :default-group-id="initialDefaultGroup" v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :disable-cleanup="!!preciseWindow || invalidRange" :model-options="modelNameOptions" :model-ranking-available="modelRankingAvailable" :account-candidates="accountCandidates" :candidate-window="accountCandidateWindow" :candidate-previous="!!filters.account_id" @clear-preserve-time="clearFiltersKeepTime" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
+        <div v-if="sessionMode" class="flex flex-wrap items-center gap-2 border-b p-3 text-sm">
+          <span>{{ t('admin.usage.observation.session') }} {{ sessionMode.id }} · API Key #{{ sessionMode.apiKeyID }}</span>
+          <button class="btn btn-secondary" type="button" @click="clearSessionMode">{{ t('admin.usage.observation.clearSession') }}</button>
+          <button class="btn btn-secondary" type="button" @click="refreshData">{{ t('common.refresh') }}</button>
+        </div>
+        <UsageFilters v-show="!sessionMode" :default-group-id="initialDefaultGroup" v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :disable-cleanup="!!preciseWindow || invalidRange" :model-options="modelNameOptions" :model-ranking-available="modelRankingAvailable" :account-candidates="accountCandidates" :candidate-window="accountCandidateWindow" :candidate-previous="!!filters.account_id" @clear-preserve-time="clearFiltersKeepTime" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
           <template #after-reset>
             <label v-if="activeTab === 'errors'" class="flex min-h-[42px] items-center gap-2 whitespace-nowrap text-sm text-gray-600 dark:text-gray-300"><input type="checkbox" :checked="errorDisplay === 'grouped'" @change="toggleErrorDisplay" />{{ t('admin.ops.records.merge') }}</label>
             <div v-if="activeTab === 'errors'" class="flex items-center gap-2">
@@ -149,27 +154,37 @@
         </UsageFilters>
 
         <div v-show="activeTab === 'usage'" class="overflow-hidden rounded-b-2xl">
+          <div v-if="sessionMode && sessionError" role="alert" class="m-3 text-sm text-rose-600">
+            {{ sessionError }} <button type="button" class="underline" @click="loadLogs">{{ t('admin.ops.records.retry') }}</button>
+          </div>
+          <div v-if="sessionMode && !loading && !sessionError" class="p-3 text-xs space-y-1">
+            <p class="font-medium">{{ t('admin.usage.observation.pageComparison') }}</p>
+            <p v-for="line in sessionComparisons" :key="line">{{ line }}</p>
+            <p v-for="line in sessionCompactions" :key="line">{{ line }}</p>
+            <p v-if="!sessionComparisons.length && !sessionCompactions.length" class="text-gray-500">{{ t('admin.usage.observation.comparisonUnknown') }}</p>
+          </div>
           <UsageTable admin-layout-key="usage-details"
             ref="usageLayoutRef"
             flat
             column-width-storage-key="admin-usage-column-widths"
             :data="usageLogs"
+            :session-comparison="!!sessionMode"
             :loading="loading"
             :columns="visibleColumns"
             :server-side-sort="true"
             :default-sort-key="'created_at'"
             :default-sort-order="'desc'"
-            :controlled-sort="usageAppliedSort.displayed.value"
+            :controlled-sort="sessionMode ? { key: 'created_at', order: 'asc' } : usageAppliedSort.displayed.value"
             :sort-failed="usageAppliedSort.failed.value"
-            top-horizontal-scroll quick-filters
-            @quick-filter="applyQuickFilter" @manage-account="manageAccount"
+            top-horizontal-scroll :quick-filters="!sessionMode"
+            @quick-filter="applyQuickFilter" @manage-account="manageAccount" @view-session="viewSession"
             @sort="handleSort"
             @userClick="handleUserClick"
             @ipGeoBatchFailed="handleIpGeoBatchFailed"
           />
           <Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" />
         </div>
-        <div v-if="errorsMounted" v-show="activeTab === 'errors'" class="rounded-b-2xl">
+        <div v-if="errorsMounted && !sessionMode" v-show="activeTab === 'errors'" class="rounded-b-2xl">
           <div v-if="errorListError" role="alert" class="m-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700 dark:bg-rose-900/20 dark:text-rose-300">
             {{ errorListError }}
             <button type="button" class="ml-2 underline" @click="loadErrorRequests">{{ t('admin.ops.records.retry') }}</button>
@@ -205,7 +220,7 @@
           <OpsErrorDetailModal prevent-scroll-on-focus :show="showErrorDetail" @update:show="value => { if (!value) backFromErrorDetail() }" :error-id="errorDetailId" :error-type="errorDetailType" :record="errorDetailRecord" back-to-list @back="backFromErrorDetail" />
         </div>
         <!-- 懒挂载：首次切到该 tab 才请求排行数据，之后随筛选自动刷新 -->
-        <div v-if="rankingMounted && !invalidRange" v-show="activeTab === 'ranking'" class="overflow-hidden rounded-b-2xl">
+        <div v-if="rankingMounted && !invalidRange && !sessionMode" v-show="activeTab === 'ranking'" class="overflow-hidden rounded-b-2xl">
           <UserTokenRanking
             ref="rankingRef"
             :start-date="preciseWindow ? undefined : startDate"
@@ -290,7 +305,9 @@ const detailSection = ref<HTMLElement | null>(null)
 const overviewExpanded = ref(readRecordPreference('admin-usage-', 'overview-expanded', true, (v): v is boolean => typeof v === 'boolean'))
 const focusMode = ref(false)
 let previousSidebar = false
-const overviewVisible = computed(() => overviewExpanded.value && !focusMode.value)
+const sessionMode = ref<{ id: string; apiKeyID: number } | null>(null)
+const sessionError = ref('')
+const overviewVisible = computed(() => !sessionMode.value && overviewExpanded.value && !focusMode.value)
 const toggleOverview = () => { if (focusMode.value) return; overviewExpanded.value = !overviewExpanded.value; saveRecordPreference('admin-usage-', 'overview-expanded', overviewExpanded.value) }
 const toggleFocus = () => { if (!focusMode.value) { previousSidebar = appStore.sidebarCollapsed; appStore.setSidebarCollapsed(true); focusMode.value = true } else { appStore.setSidebarCollapsed(previousSidebar); focusMode.value = false } }
 const scrollToDetails = () => detailSection.value?.scrollIntoView?.({ block: 'start' })
@@ -527,6 +544,8 @@ const buildUsageListParams = (
   pageSize: number,
   exactTotal: boolean
 ): AdminUsageQueryParams => {
+  if (sessionMode.value) return { page, page_size: pageSize, exact_total: true, ...rangeParams(),
+    session_id: sessionMode.value.id, api_key_id: sessionMode.value.apiKeyID, sort_by: 'created_at', sort_order: 'asc' }
   const requestType = filters.value.request_type
   const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
   return {
@@ -542,6 +561,7 @@ const buildUsageListParams = (
 
 const loadLogs = async () => {
   if (invalidRange.value) return
+  if (sessionMode.value) { sessionError.value = ''; usageLogs.value = []; pagination.total = 0 }
   const context = currentUsageContext
   if (context) context.detailsReady = false
   abortController?.abort(); const c = new AbortController(); abortController = c; loading.value = true
@@ -555,6 +575,7 @@ const loadLogs = async () => {
   } catch (error: any) {
     if (!c.signal.aborted && error?.name !== 'AbortError') {
       usageAppliedSort.reject(requestedSort, usageLogs.value.length > 0)
+      if (sessionMode.value) sessionError.value = extractApiErrorMessage(error)
       console.error('Failed to load usage logs:', error)
     }
   } finally {
@@ -744,7 +765,7 @@ const loadChartData = async (force = false) => {
 }
 const scheduleUsageStatistics = () => {
   const context = currentUsageContext
-  if (disposed || activeTab.value === 'running' || invalidRange.value || !context?.detailsReady) return
+  if (sessionMode.value || disposed || activeTab.value === 'running' || invalidRange.value || !context?.detailsReady) return
   if (!context.accountSent) {
     context.accountSent = true
     void loadAccountPerformance(context.force)
@@ -800,12 +821,70 @@ const applyFilters = () => {
   if (activeTab.value === 'errors') void loadErrorRequests()
   reloadUsageContext()
 }
+const viewSession = (row: AdminUsageLog) => {
+  if (!row.session_id || !row.api_key_id) return
+  usageLogs.value = []; pagination.total = 0; sessionError.value = ''
+  sessionMode.value = { id: row.session_id, apiKeyID: row.api_key_id }
+  activeTab.value = 'usage'
+  applyFilters()
+}
+const clearSessionMode = () => {
+  sessionMode.value = null
+  usageLogs.value = []; pagination.total = 0; sessionError.value = ''
+  applyFilters()
+}
+const sessionRows = computed(() => sessionMode.value && !loading.value && !sessionError.value
+  ? usageLogs.value.filter(row => row.api_key_id === sessionMode.value?.apiKeyID && row.session_id === sessionMode.value?.id) : [])
+const sessionComparisons = computed(() => {
+  if (!sessionMode.value) return []
+  const rows = sessionRows.value
+  const lines: string[] = []
+  for (let i = 1; i < rows.length; i++) {
+    const before = rows[i - 1], after = rows[i]
+    const a = before.request_observation, b = after.request_observation
+    if (!a?.received_at || !b?.received_at || Date.parse(before.created_at) >= Date.parse(b.received_at) || Date.parse(a.received_at) >= Date.parse(b.received_at)) continue
+    const delta = (x?: number, y?: number) => x == null || y == null ? '—' : (y - x > 0 ? '+' : '') + (y - x).toLocaleString()
+    const comparable = (before.upstream_response_model || before.upstream_model || before.model) === (after.upstream_response_model || after.upstream_model || after.model)
+    const beforeTokens = before.input_tokens + before.cache_read_tokens + before.cache_creation_tokens
+    const afterTokens = after.input_tokens + after.cache_read_tokens + after.cache_creation_tokens
+    const fullSnapshots = a.has_previous_response === false && b.has_previous_response === false
+    lines.push(t('admin.usage.observation.delta', {
+      id: after.id, tokens: comparable ? delta(beforeTokens, afterTokens) : '—',
+      cached: comparable ? delta(before.cache_read_tokens, after.cache_read_tokens) : '—',
+      images: fullSnapshots ? delta(a.input_images, b.input_images) : '—',
+      bytes: fullSnapshots ? delta(a.body_bytes, b.body_bytes) : '—'
+    }))
+  }
+  return lines
+})
+const sessionCompactions = computed(() => {
+  if (!sessionMode.value) return []
+  const lines: string[] = []
+  const rows = sessionRows.value
+  const compact = (row: AdminUsageLog) => row.native_compaction_v2 || row.inbound_endpoint?.endsWith('/compact')
+  const tokens = (row: AdminUsageLog) => row.input_tokens + row.cache_read_tokens + row.cache_creation_tokens
+  for (let i = 1; i + 1 < rows.length; i++) {
+    const before = rows[i - 1], middle = rows[i], after = rows[i + 1]
+    if (!compact(middle) || compact(before) || compact(after)) continue
+    const sequential = middle.request_observation?.received_at && after.request_observation?.received_at &&
+      Date.parse(before.created_at) < Date.parse(middle.request_observation.received_at) &&
+      Date.parse(middle.created_at) < Date.parse(after.request_observation.received_at)
+    const sameModel = (before.upstream_response_model || before.upstream_model || before.model) === (after.upstream_response_model || after.upstream_model || after.model)
+    if (!sequential) {
+      lines.push(t('admin.usage.observation.compactionUnordered',{id:middle.id,tokens:tokens(middle).toLocaleString()}))
+      continue
+    }
+    const percent = sameModel && tokens(before) > 0 ? ((1 - tokens(after) / tokens(before)) * 100).toFixed(1) + '%' : '—'
+    lines.push(t('admin.usage.observation.compactionComparison',{before:tokens(before).toLocaleString(),compact:tokens(middle).toLocaleString(),after:tokens(after).toLocaleString(),percent}))
+  }
+  return lines
+})
 const refreshData = () => {
   const old = preciseWindow.value?.end_time
   if (recentMode.value !== null) preciseWindow.value = makeRecentRange(recentMode.value)
   reloadUsageContext(true)
   if (activeTab.value === 'errors') void loadErrorRequests()
-  if (rankingMounted.value && old === preciseWindow.value?.end_time) rankingRef.value?.reload()
+  if (!sessionMode.value && rankingMounted.value && old === preciseWindow.value?.end_time) rankingRef.value?.reload()
 }
 const clearQueryLabels = () => { usageFiltersRef.value?.setUserKeyword?.(''); usageFiltersRef.value?.setApiKeyKeyword?.(''); usageFiltersRef.value?.setAccountKeyword?.(''); usageFiltersRef.value?.setGroupLabel?.('') }
 const clearFiltersKeepTime = () => {
@@ -831,6 +910,7 @@ function readUsageSort(mode: 'usage' | 'errors'): {sort_by: string; sort_order: 
   return readRecordPreference('admin-usage-', mode + '-sort', { sort_by: 'created_at', sort_order: 'desc' as 'asc' | 'desc' }, (v): v is {sort_by: string; sort_order: 'asc' | 'desc'} => !!v && typeof v === 'object' && allowed.includes((v as any).sort_by) && ['asc','desc'].includes((v as any).sort_order))
 }
 const handleSort = (key: string, order: 'asc' | 'desc') => {
+  if (sessionMode.value) return
   sortState.sort_by = key
   sortState.sort_order = order
   saveRecordPreference('admin-usage-', 'usage-sort', { ...sortState })
@@ -842,7 +922,7 @@ const handleIpGeoBatchFailed = () => {
   appStore.showError(t('usage.ipGeo.batchFailed'))
 }
 const cancelExport = () => exportAbortController?.abort()
-const openCleanupDialog = () => { if (!preciseWindow.value && !invalidRange.value) cleanupDialogVisible.value = true }
+const openCleanupDialog = () => { if (!sessionMode.value && !preciseWindow.value && !invalidRange.value) cleanupDialogVisible.value = true }
 const getRequestTypeLabel = (log: AdminUsageLog): string => {
   const requestType = resolveUsageRequestType(log)
   if (requestType === 'cyber') return t('usage.cyber')
@@ -854,6 +934,7 @@ const getRequestTypeLabel = (log: AdminUsageLog): string => {
 }
 
 const exportToExcel = async () => {
+  if (sessionMode.value) return
   if (exporting.value || invalidRange.value) return; exporting.value = true; exportProgress.show = true
   const c = new AbortController(); exportAbortController = c
   try {
@@ -930,6 +1011,8 @@ const allColumns = computed(() => [
   { key: 'reasoning_effort', label: t('usage.reasoningEffort'), sortable: false },
   { key: 'endpoint', label: t('usage.endpoint'), sortable: false },
   { key: 'group', label: t('admin.usage.group'), sortable: false },
+  { key: 'request_observation', label: t('admin.usage.observation.title'), sortable: false },
+  { key: 'session', label: t('admin.usage.observation.session'), sortable: false },
   { key: 'stream', label: t('usage.type'), sortable: false },
   { key: 'billing_mode', label: t('admin.usage.billingMode'), sortable: false },
   { key: 'tokens', label: t('usage.tokens'), sortable: false },
@@ -950,7 +1033,7 @@ const toggleableColumns = computed(() =>
 
 const visibleColumns = computed(() =>
   allColumns.value.filter(col =>
-    ALWAYS_VISIBLE.includes(col.key) || !hiddenColumns.has(col.key)
+    ALWAYS_VISIBLE.includes(col.key) || !hiddenColumns.has(col.key) || (!!sessionMode.value && ['session', 'request_observation'].includes(col.key))
   )
 )
 

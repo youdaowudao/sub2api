@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	adminhandler "github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/managementmcp"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -21,7 +22,7 @@ func mcpRouteHandlers() *handler.Handlers {
 	// Nil method receivers are sufficient for route registration. Individual
 	// behavior tests populate only the handlers whose dependencies they exercise.
 	return &handler.Handlers{
-		Admin:    &handler.AdminHandlers{},
+		Admin:    &handler.AdminHandlers{Usage: &adminhandler.UsageHandler{}},
 		MCPOAuth: handler.NewMCPOAuthHandler(nil, nil, nil, nil, &config.Config{MCP: config.MCPConfig{PublicURL: "https://platform.example/api/v1/mcp"}}),
 	}
 }
@@ -185,7 +186,7 @@ func (r *mcpRouteSettingsRepo) SetMultiple(_ context.Context, values map[string]
 	return nil
 }
 
-func TestMCPDispatchRetainsBackendModeAndAdminCompliance(t *testing.T) {
+func TestMCPDispatchRetainsBackendModeAndAdminAccess(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	settings := service.NewSettingService(&mcpRouteSettingsRepo{values: map[string]string{}}, &config.Config{})
 	// UpdateSettings also updates the global backend-mode cache. Reset it on
@@ -202,8 +203,8 @@ func TestMCPDispatchRetainsBackendModeAndAdminCompliance(t *testing.T) {
 	require.Contains(t, string(result.Result.Payload.Result), "Backend mode is active")
 
 	admin := &service.MCPPrincipal{GrantID: "admin", UserID: 8, Role: service.RoleAdmin, Scope: service.MCPScopeAdmin, ReadOnly: true}
-	result = callMCPRouteTool(t, newMCPRouteTestEndpoint(h, admin, settings, middleware.AuditLogMiddleware(mcpRouteNext)), "admin_get_dashboard", map[string]any{})
+	result = callMCPRouteTool(t, newMCPRouteTestEndpoint(h, admin, settings, middleware.AuditLogMiddleware(mcpRouteNext)), "admin_get_usage_stats", map[string]any{"query": map[string]any{"start_date": "2026-99-99", "end_date": "2026-12-21"}})
 	require.True(t, result.Result.IsError)
-	require.Equal(t, http.StatusLocked, result.Result.Payload.HTTPStatus)
-	require.Contains(t, string(result.Result.Payload.Result), "ADMIN_COMPLIANCE_ACK_REQUIRED")
+	require.Equal(t, http.StatusBadRequest, result.Result.Payload.HTTPStatus)
+	require.Contains(t, string(result.Result.Payload.Result), "invalid start_date format")
 }

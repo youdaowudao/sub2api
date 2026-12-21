@@ -196,6 +196,11 @@ func (h *UsageHandler) List(c *gin.Context) {
 		}
 
 	}
+	sessionID := strings.TrimSpace(c.Query("session_id"))
+	if sessionID != "" && (apiKeyID <= 0 || startTime == nil || endTime == nil || !startTime.Before(*endTime) || !service.ValidPersistedSessionID(sessionID)) {
+		response.BadRequest(c, "Session lookup requires a valid session ID, API key and date range")
+		return
+	}
 	params := pagination.PaginationParams{
 		Page:      page,
 		PageSize:  pageSize,
@@ -203,22 +208,24 @@ func (h *UsageHandler) List(c *gin.Context) {
 		SortOrder: c.DefaultQuery("sort_order", "desc"),
 	}
 	filters := usagestats.UsageLogFilters{
-		UserID:                userID,
-		APIKeyID:              apiKeyID,
-		AccountID:             accountID,
-		GroupID:               groupID,
-		RequestID:             requestID,
-		Model:                 model,
-		ModelFilterSource:     usagestats.ModelSourceRequested,
-		RequestType:           requestType,
-		Stream:                stream,
-		NativeCompactionV2:    nativeCompactionV2,
-		BillingType:           billingType,
-		BillingMode:           billingMode,
-		UpstreamModelMismatch: upstreamModelMismatch,
-		StartTime:             startTime,
-		EndTime:               endTime,
-		ExactTotal:            exactTotal,
+		SessionID:                 sessionID,
+		IncludeRequestObservation: adminaccess.RestrictedFromContext(c.Request.Context()) == nil,
+		UserID:                    userID,
+		APIKeyID:                  apiKeyID,
+		AccountID:                 accountID,
+		GroupID:                   groupID,
+		RequestID:                 requestID,
+		Model:                     model,
+		ModelFilterSource:         usagestats.ModelSourceRequested,
+		RequestType:               requestType,
+		Stream:                    stream,
+		NativeCompactionV2:        nativeCompactionV2,
+		BillingType:               billingType,
+		BillingMode:               billingMode,
+		UpstreamModelMismatch:     upstreamModelMismatch,
+		StartTime:                 startTime,
+		EndTime:                   endTime,
+		ExactTotal:                exactTotal,
 	}
 
 	records, result, err := h.usageService.ListWithFilters(c.Request.Context(), params, filters)

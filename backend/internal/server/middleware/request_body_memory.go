@@ -31,6 +31,7 @@ func RejectRequestBodyMemoryOverload(c *gin.Context, err error) bool {
 	if !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
 		return false
 	}
+	pkghttputil.RecordBodyObservationFailure(c.Request.Context(), err, "read_body", 0)
 	c.Header("Retry-After", "1")
 	message := "Request body buffering capacity is exhausted; retry later"
 	if pkghttputil.VideoRelayBodyLimit(c.Request.Context()) > 0 {

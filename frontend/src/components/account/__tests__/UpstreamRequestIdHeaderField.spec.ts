@@ -13,7 +13,7 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
-function mountField(props: { platform?: string; type?: string; modelValue?: string }) {
+function mountField(props: { platform?: string; type?: string; modelValue?: string; detection?: Record<string, unknown>; recheckPending?: boolean }) {
   return mount(UpstreamRequestIdHeaderField, {
     props,
     global: {
@@ -53,6 +53,19 @@ describe('UpstreamRequestIdHeaderField', () => {
     expect(text).toContain('admin.accounts.upstreamRequestIdHeaderHelp.intro')
     expect(text).not.toContain('admin.accounts.upstreamRequestIdHeaderHelp.examplesTitle')
     expect(wrapper.findAll('code')).toHaveLength(0)
+  })
+
+  it('shows a persistent warning and emits a single recheck action in the edit field', async () => {
+    const wrapper = mountField({
+      modelValue: 'X-Request-ID',
+      detection: { checked: true, header: 'X-Request-ID', warning: 'manual_mismatch', observed_header: 'X-Oneapi-Request-Id' }
+    })
+    expect(wrapper.get('[data-testid="upstream-request-id-warning"]').text()).toContain('manual_mismatch')
+    await wrapper.get('[data-testid="upstream-request-id-recheck"]').trigger('click')
+    expect(wrapper.emitted('recheck')).toHaveLength(1)
+    await wrapper.setProps({ recheckPending: true })
+    expect(wrapper.find('[data-testid="upstream-request-id-warning"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('admin.accounts.upstreamRequestIdDetection.pending')
   })
 
   it('binds the header name through v-model', async () => {

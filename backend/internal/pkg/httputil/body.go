@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"io"
 	"net/http"
 	"strings"
@@ -168,6 +169,11 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		return requestBodyBuffer{}, fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
 	}
 
+	requestobservation.From(req.Context()).Update(func(v *requestobservation.Snapshot) {
+		v.InboundEncoding = enc
+		v.InboundEncodedBytes = int64(len(raw.data))
+		v.InboundDecodedBytes = int64(len(decoded.data))
+	})
 	req.Header.Del("Content-Encoding")
 	req.Header.Del("Content-Length")
 	req.ContentLength = int64(len(decoded.data))

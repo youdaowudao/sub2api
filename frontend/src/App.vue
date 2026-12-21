@@ -3,11 +3,10 @@ import { RouterView, useRouter, useRoute } from 'vue-router'
 import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
-import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
 import { resolveRouteDocumentTitle } from '@/router/title'
 import AnnouncementPopup from '@/components/common/AnnouncementPopup.vue'
 import PluginHost from '@/components/plugins/PluginHost.vue'
-import { useAppStore, useAuthStore, useSubscriptionStore, useAnnouncementStore, useAdminComplianceStore, useAdminSettingsStore } from '@/stores'
+import { useAppStore, useAuthStore, useSubscriptionStore, useAnnouncementStore, useAdminSettingsStore } from '@/stores'
 import { getSetupStatus } from '@/api/setup'
 import { updateFavicon } from '@/utils/branding'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
@@ -19,7 +18,6 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 const subscriptionStore = useSubscriptionStore()
 const announcementStore = useAnnouncementStore()
-const adminComplianceStore = useAdminComplianceStore()
 const adminSettingsStore = useAdminSettingsStore()
 
 function updateDocumentTitle() {
@@ -66,25 +64,6 @@ function onVisibilityChange() {
   }
 }
 
-function onAdminComplianceRequired(event: Event) {
-  const detail = (event as CustomEvent<Record<string, string>>).detail || {}
-  adminComplianceStore.requireAcknowledgement(detail)
-}
-
-async function checkAdminComplianceAfterNavigation() {
-  await router.isReady()
-  if (!authStore.isAdmin || !authStore.isAuthenticated || adminComplianceStore.initialized) return
-
-  const redirect = route.query.redirect
-  const destination = route.name === 'Login' && typeof redirect === 'string' &&
-    redirect.startsWith('/') && !redirect.startsWith('//')
-    ? router.resolve(redirect)
-    : route
-  if (!destination.meta.skipAdminCompliance) {
-    await adminComplianceStore.fetchStatus()
-  }
-}
-
 // 订阅功能开关（opt-out）。关闭后不再预加载/轮询订阅接口；开关在登录后才到达时补启动，反向则清空。
 const subscriptionFeatureEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.subscription))
 
@@ -108,12 +87,6 @@ watch(
   () => authStore.isAuthenticated,
   (isAuthenticated, oldValue) => {
     if (isAuthenticated) {
-      if (authStore.isAdmin) {
-        checkAdminComplianceAfterNavigation().catch((error) => {
-          console.error('Failed to fetch admin compliance status:', error)
-        })
-      }
-
       // User logged in: preload subscriptions and start polling (skipped when the
       // subscription feature is switched off; see the flag watcher below)
       if (subscriptionFeatureEnabled.value) {
@@ -135,7 +108,6 @@ watch(
       // User logged out: clear data and stop polling
       subscriptionStore.clear()
       announcementStore.reset()
-      adminComplianceStore.reset()
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   },
@@ -152,12 +124,9 @@ router.afterEach((to, from) => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
-  window.removeEventListener('admin-compliance-required', onAdminComplianceRequired)
 })
 
 onMounted(async () => {
-  window.addEventListener('admin-compliance-required', onAdminComplianceRequired)
-
   // Check if setup is needed
   try {
     const status = await getSetupStatus()
@@ -184,5 +153,4 @@ onMounted(async () => {
   </PluginHost>
   <Toast />
   <AnnouncementPopup />
-  <AdminComplianceDialog v-if="!route.meta.skipAdminCompliance" />
 </template>

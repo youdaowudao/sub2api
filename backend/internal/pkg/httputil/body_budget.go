@@ -14,36 +14,54 @@ var ErrRequestBodyMemoryBudget = errors.New("request body memory budget exhauste
 // counts chunks, their contiguous copy, decoded output and the decoder window;
 // it is not a bound on the application's total heap or protocol conversion.
 type BodyMemoryBudget struct {
-	mu       sync.Mutex
-	enabled  bool // immutable: runtime updates cannot cross zero
-	limit    int64
-	used     int64
-	wsUsed   int64
-	wsDenied uint64
+	mu              sync.Mutex
+	enabled         bool // immutable: runtime updates cannot cross zero
+	limit           int64
+	wsLimit         int64
+	connectionLimit int64
+	userWSLimit     int64
+	used            int64
+	wsUsed          int64
+	wsDenied        uint64
+	userWSUsed      map[int64]int64
 }
 
 func NewBodyMemoryBudget(limit int64) *BodyMemoryBudget {
-	return &BodyMemoryBudget{enabled: limit > 0, limit: limit}
+	return NewBodyMemoryBudgetWithLimits(limit, limit/2, limit/2, limit/2)
 }
 
-// SetLimit updates the same shared budget; existing owners retain their
-// reservations. A zero/positive transition is forbidden because old requests
-// may have no reservation at all. Validation occurs before settings persist.
+// NewBodyMemoryBudgetWithLimits takes resolved deployment limits. All four
+// limits share the same pool; the smaller limits never reserve capacity ahead.
+func NewBodyMemoryBudgetWithLimits(total, ws, connection, user int64) *BodyMemoryBudget {
+	return &BodyMemoryBudget{enabled: total > 0, limit: total, wsLimit: ws, connectionLimit: connection, userWSLimit: user}
+}
+
+// SetLimit preserves the original half-budget contract for legacy callers.
 func (b *BodyMemoryBudget) SetLimit(limit int64) bool {
-	if b == nil || limit < 0 || (limit > 0) != b.enabled {
+	return b.SetLimits(limit, limit/2, limit/2, limit/2)
+}
+
+// SetLimits atomically updates the shared budget. Existing owners retain
+// their charges; zero/positive transitions still require a restart.
+func (b *BodyMemoryBudget) SetLimits(total, ws, connection, user int64) bool {
+	if b == nil || total < 0 || (total > 0) != b.enabled ||
+		ws < 0 || ws > total || connection < 0 || connection > user || user > ws {
 		return false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.limit = limit
+	b.limit, b.wsLimit, b.connectionLimit, b.userWSLimit = total, ws, connection, user
 	return true
 }
 
 type BodyMemoryBudgetSnapshot struct {
-	Limit    int64
-	Used     int64
-	WSUsed   int64
-	WSDenied uint64
+	Limit           int64
+	Used            int64
+	WSLimit         int64
+	WSUsed          int64
+	ConnectionLimit int64
+	UserWSLimit     int64
+	WSDenied        uint64
 }
 
 func (b *BodyMemoryBudget) Snapshot() BodyMemoryBudgetSnapshot {
@@ -52,7 +70,41 @@ func (b *BodyMemoryBudget) Snapshot() BodyMemoryBudgetSnapshot {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return BodyMemoryBudgetSnapshot{Limit: b.limit, Used: b.used, WSUsed: b.wsUsed, WSDenied: b.wsDenied}
+	return BodyMemoryBudgetSnapshot{
+		Limit: b.limit, Used: b.used, WSLimit: b.wsLimit, WSUsed: b.wsUsed,
+		ConnectionLimit: b.connectionLimit, UserWSLimit: b.userWSLimit, WSDenied: b.wsDenied,
+	}
+}
+
+// BodyMemoryBudgetRejection preserves the existing sentinel and carries the
+// exact allocation failure's snapshot. HTTP does not have a WS connection.
+type BodyMemoryBudgetRejection struct {
+	Requested          int64
+	TotalLimit         int64
+	TotalUsed          int64
+	WSLimit            int64
+	WSUsed             int64
+	ConnectionLimit    int64
+	ConnectionUsed     int64
+	UserWSLimit        int64
+	UserWSUsed         int64
+	WS                 bool
+	HasUser            bool
+	TotalExceeded      bool
+	WSExceeded         bool
+	ConnectionExceeded bool
+	UserExceeded       bool
+}
+
+func (e *BodyMemoryBudgetRejection) Error() string { return ErrRequestBodyMemoryBudget.Error() }
+func (e *BodyMemoryBudgetRejection) Unwrap() error { return ErrRequestBodyMemoryBudget }
+
+// wsBodyMemoryConnection is shared by all reservations on one ingress
+// socket, including detached and nested scopes and owners. Its user ID is
+// immutable and its used count is protected by the shared budget's mutex.
+type wsBodyMemoryConnection struct {
+	userID int64
+	used   int64
 }
 
 type bodyMemoryReservation struct {
@@ -60,7 +112,32 @@ type bodyMemoryReservation struct {
 	budget *BodyMemoryBudget
 	bytes  int64
 	closed bool
-	ws     bool
+	conn   *wsBodyMemoryConnection
+}
+
+// changeUsed is called while budget.mu is held. Moves between reservations
+// with the same connection intentionally do not call it.
+func (r *bodyMemoryReservation) changeUsed(n int64) {
+	b := r.budget
+	b.used += n
+	if r.conn == nil {
+		return
+	}
+	b.wsUsed += n
+	r.conn.used += n
+	id := r.conn.userID
+	if id <= 0 {
+		return
+	}
+	used := b.userWSUsed[id] + n
+	if used == 0 {
+		delete(b.userWSUsed, id)
+		return
+	}
+	if b.userWSUsed == nil {
+		b.userWSUsed = make(map[int64]int64)
+	}
+	b.userWSUsed[id] = used
 }
 
 type bodyMemoryReservationKey struct{}
@@ -90,7 +167,7 @@ func WithRequestBodyMemoryScope(ctx context.Context) (context.Context, func()) {
 	parent.mu.Lock()
 	closed := parent.closed
 	parent.mu.Unlock()
-	r := &bodyMemoryReservation{budget: parent.budget, closed: closed, ws: parent.ws}
+	r := &bodyMemoryReservation{budget: parent.budget, closed: closed, conn: parent.conn}
 	return context.WithValue(ctx, bodyMemoryReservationKey{}, r), r.release
 }
 
@@ -126,10 +203,7 @@ func DetachRequestBodyMemory(ctx context.Context, n int64) (context.Context, fun
 		parent.mu.Lock()
 		if parent.closed {
 			parent.budget.mu.Lock()
-			parent.budget.used -= moved
-			if parent.ws {
-				parent.budget.wsUsed -= moved
-			}
+			parent.changeUsed(-moved)
 			parent.budget.mu.Unlock()
 		} else {
 			parent.bytes += moved
@@ -149,10 +223,7 @@ func (r *bodyMemoryReservation) release() {
 	}
 	r.closed = true
 	r.budget.mu.Lock()
-	r.budget.used -= r.bytes
-	if r.ws {
-		r.budget.wsUsed -= r.bytes
-	}
+	r.changeUsed(-r.bytes)
 	r.budget.mu.Unlock()
 	r.bytes = 0
 }
@@ -188,16 +259,33 @@ func reserveBodyMemory(ctx context.Context, n int64) error {
 	}
 	r.budget.mu.Lock()
 	defer r.budget.mu.Unlock()
-	if n > r.budget.limit-r.budget.used || (r.ws && n > r.budget.limit/2-r.budget.wsUsed) {
-		if r.ws {
-			r.budget.wsDenied++
+	b := r.budget
+	totalExceeded := n > b.limit-b.used
+	wsExceeded, connectionExceeded, userExceeded := false, false, false
+	var userUsed int64
+	if r.conn != nil {
+		wsExceeded = n > b.wsLimit-b.wsUsed
+		connectionExceeded = n > b.connectionLimit-r.conn.used
+		if r.conn.userID > 0 {
+			userUsed = b.userWSUsed[r.conn.userID]
+			userExceeded = n > b.userWSLimit-userUsed
 		}
-		return ErrRequestBodyMemoryBudget
 	}
-	r.budget.used += n
-	if r.ws {
-		r.budget.wsUsed += n
+	if totalExceeded || wsExceeded || connectionExceeded || userExceeded {
+		rejection := &BodyMemoryBudgetRejection{
+			Requested: n, TotalLimit: b.limit, TotalUsed: b.used, TotalExceeded: totalExceeded,
+		}
+		if r.conn != nil {
+			b.wsDenied++
+			rejection.WS, rejection.HasUser = true, r.conn.userID > 0
+			rejection.WSLimit, rejection.WSUsed = b.wsLimit, b.wsUsed
+			rejection.ConnectionLimit, rejection.ConnectionUsed = b.connectionLimit, r.conn.used
+			rejection.UserWSLimit, rejection.UserWSUsed = b.userWSLimit, userUsed
+			rejection.WSExceeded, rejection.ConnectionExceeded, rejection.UserExceeded = wsExceeded, connectionExceeded, userExceeded
+		}
+		return rejection
 	}
+	r.changeUsed(n)
 	r.bytes += n
 	return nil
 }
@@ -224,10 +312,7 @@ func releaseRequestBodyMemory(ctx context.Context, n int64) {
 	}
 	n = min(n, r.bytes)
 	r.budget.mu.Lock()
-	r.budget.used -= n
-	if r.ws {
-		r.budget.wsUsed -= n
-	}
+	r.changeUsed(-n)
 	r.budget.mu.Unlock()
 	r.bytes -= n
 }

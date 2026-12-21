@@ -163,7 +163,8 @@ type AccountTestService struct {
 	agentIdentityWS           agentIdentityWSConnectionInvalidator
 	// grokWSDialer is optional; realtime account tests use the default OpenAI-style
 	// WS dialer when nil (supports proxy + coder/websocket handshake).
-	grokWSDialer openAIWSClientDialer
+	grokWSDialer      openAIWSClientDialer
+	responsesWSDialer openAIWSClientDialer
 }
 
 func (s *AccountTestService) SetSettingService(settingService *SettingService) {
@@ -413,7 +414,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	testOpts := firstAccountTestOptions(opts)
 
 	alphaSearchMode := IsAlphaSearchAccountTestMode(mode)
-	if alphaSearchMode {
+	if alphaSearchMode || IsResponsesWSAccountTestMode(mode) {
 		// Keep validation failures on the same SSE contract as a started test.
 		c.Writer.Header().Set("Content-Type", "text/event-stream")
 		c.Writer.Header().Set("Cache-Control", "no-cache")
@@ -446,6 +447,12 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	}
 	bindAccountTestPlatform(c, account)
 	c.Set("account_test_error_identity", account)
+	if IsResponsesWSAccountTestMode(mode) {
+		if prompt != "" || testOpts.ReasoningProbe != "" || testOpts.MappingTarget != "" || testOpts.PreviewModel != "" || testOpts.PreviewProtocol != "" || testOpts.ImageDataURL != "" || testOpts.AudioDataURL != "" {
+			return s.sendErrorAndEnd(c, "WS 测试只支持已保存账号和测试模型")
+		}
+		return s.testOpenAIResponsesWSConnection(c, account, modelID)
+	}
 	if probe := testOpts.ReasoningProbe; probe != "" {
 		if !ValidReasoningProbe(probe) || mode != "" && mode != AccountTestModeDefault || prompt != "" || testOpts.MappingTarget != "" || testOpts.PreviewModel != "" || testOpts.PreviewProtocol != "" || testOpts.ImageDataURL != "" || testOpts.AudioDataURL != "" {
 			return s.sendErrorAndEnd(c, "请选择单个普通文本模型和有效档位后重试")
@@ -3658,10 +3665,17 @@ func (s *AccountTestService) sendAccountTestCredentialError(c *gin.Context, err 
 // Redact known stored credentials and the existing general secret patterns
 // before sending or persisting test errors. Provider reason text is retained.
 func redactAccountTestError(c *gin.Context, message string) string {
+	return redactAccountTestErrorWithSecrets(c, message, nil, nil)
+}
+
+func redactAccountTestErrorWithSecrets(c *gin.Context, message string, credentialAccount *Account, additionalSecrets []string) string {
 	v, _ := c.Get("account_test_error_identity")
 	a, _ := v.(*Account)
-	if a != nil {
-		var secrets []string
+	secrets := append([]string(nil), additionalSecrets...)
+	for _, a := range []*Account{a, credentialAccount} {
+		if a == nil {
+			continue
+		}
 		for _, key := range SensitiveCredentialKeys {
 			secrets = append(secrets, a.GetCredential(key))
 		}
@@ -3671,6 +3685,8 @@ func redactAccountTestError(c *gin.Context, message string) string {
 		if a.Proxy != nil {
 			secrets = append(secrets, a.Proxy.Username, a.Proxy.Password, a.Proxy.URL())
 		}
+	}
+	if len(secrets) > 0 {
 		for _, value := range append([]string(nil), secrets...) {
 			if value != "" {
 				secrets = append(secrets, url.QueryEscape(value), url.PathEscape(value))

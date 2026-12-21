@@ -1455,29 +1455,29 @@ func (s *GatewayService) getOAuthToken(ctx context.Context, account *Account) (s
 // It aggregates model_mapping keys from all schedulable accounts in the group
 
 // DoGrokNativeResponsesJSON POSTs a non-streaming Responses body to the account's
-// Grok upstream and returns the raw JSON body. Used by /v1/web_search.
+// Grok upstream and returns the raw JSON body and response headers. Used by /v1/web_search.
 // Gin-free: UA is always the pinned Grok CLI identity (resolveGrokUpstreamUserAgent ignores inbound).
-func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account *Account, body []byte) ([]byte, error) {
+func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account *Account, body []byte) ([]byte, http.Header, error) {
 	if s == nil || s.httpUpstream == nil {
-		return nil, errors.New("http upstream not configured")
+		return nil, nil, errors.New("http upstream not configured")
 	}
 	if account == nil {
-		return nil, errors.New("account is required")
+		return nil, nil, errors.New("account is required")
 	}
 	if !account.IsGrok() {
-		return nil, errors.New("grok account required")
+		return nil, nil, errors.New("grok account required")
 	}
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
 		// Credential/token failures should try the next Grok account in the pool.
-		return nil, &UpstreamFailoverError{
+		return nil, nil, &UpstreamFailoverError{
 			StatusCode: http.StatusUnauthorized,
 			Reason:     GatewayFailureReason("grok_search_token"),
 		}
 	}
 	targetURL, err := buildGrokResponsesURL(account, nil, s.settingService)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if json.Valid(body) {
 		model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
@@ -1491,7 +1491,7 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 	}
 	upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("build grok responses request: %w", err)
+		return nil, nil, fmt.Errorf("build grok responses request: %w", err)
 	}
 	upstreamReq.Header.Set("Authorization", "Bearer "+token)
 	upstreamReq.Header.Set("Content-Type", "application/json")
@@ -1505,12 +1505,12 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 	}
 	resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 	if err != nil {
-		return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Reason: GatewayFailureReason("grok_search_transport")}
+		return nil, nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Reason: GatewayFailureReason("grok_search_transport")}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if readErr != nil {
-		return nil, &UpstreamFailoverError{
+		return nil, nil, &UpstreamFailoverError{
 			StatusCode: http.StatusBadGateway,
 			Reason:     GatewayFailureReason("grok_search_read"),
 		}
@@ -1521,11 +1521,11 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 			msg = msg[:200]
 		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBytes}
+			return nil, nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBytes}
 		}
-		return nil, fmt.Errorf("grok upstream %d: %s", resp.StatusCode, msg)
+		return nil, nil, fmt.Errorf("grok upstream %d: %s", resp.StatusCode, msg)
 	}
-	return respBytes, nil
+	return respBytes, resp.Header, nil
 }
 
 // mixedListingAccountAllowed mirrors the mixed-scheduling rule in

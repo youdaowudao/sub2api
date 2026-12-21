@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -59,9 +60,70 @@ func adaptResponsesClientToolsForFunctionUpstreamWithMemory(body []byte, upstrea
 	if mem == nil {
 		return adaptResponsesClientToolsForFunctionUpstreamWithMapping(body, upstream, inherited, inheritedLoweredTools...)
 	}
+	if mem.err != nil {
+		return body, apicompat.ResponsesClientToolMapping{}, mem.err
+	}
+	work := newWSMaterializer(mem.ctx)
+	out, mapping, err := adaptWSResponsesClientTools(body, upstream, inherited, work, true, inheritedLoweredTools...)
+	if errors.Is(err, errWSRawToolOutputChanged) {
+		work.close()
+		work = newWSMaterializer(mem.ctx)
+		out, mapping, err = adaptWSResponsesClientTools(body, upstream, inherited, work, false, inheritedLoweredTools...)
+	}
+	if err != nil {
+		work.close()
+		return out, mapping, err
+	}
+	// The mapping can still refer to decoded tool names until the caller
+	// stores the owned tool state. Keep that successful scope alive with mem.
+	out, err = mem.track(out, work.take(out), nil)
+	mem.decoders = append(mem.decoders, work.close)
+	return out, mapping, err
+}
+
+var errWSRawToolOutputChanged = errors.New("shared tool adapter modified raw output content")
+
+func adaptWSResponsesClientTools(body []byte, upstream string, inherited apicompat.ResponsesClientToolMapping, mem *wsMaterializer, preserveToolOutput bool, inheritedLoweredTools ...[]any) ([]byte, apicompat.ResponsesClientToolMapping, error) {
+	skeleton, replay, rawInput, err := wsRawInputSkeleton(body, mem)
+	if err != nil {
+		return body, apicompat.ResponsesClientToolMapping{}, err
+	}
+	defer replay.drop()
 	var requestBody map[string]any
-	if err := mem.decode(body, &requestBody); err != nil {
+	if err := mem.decode(skeleton, &requestBody); err != nil {
 		return body, apicompat.ResponsesClientToolMapping{}, fmt.Errorf("decode %s Responses client tools: %w", upstream, err)
+	}
+	var outputViews []wsRawToolOutput
+	if rawInput {
+		if _, err := mem.reserveText(int64(len(replay.items)) * 40); err != nil {
+			return body, apicompat.ResponsesClientToolMapping{}, err
+		}
+		items := make([]any, len(replay.items))
+		for i, raw := range replay.items {
+			if apicompat.ResponsesRawItemRequiresToolDecode(raw) || wsRawItemNeedsNormalization(raw) {
+				if preserveToolOutput {
+					item, view, ok, err := wsDecodeRawToolOutput(raw, mem)
+					if err != nil {
+						return body, apicompat.ResponsesClientToolMapping{}, err
+					}
+					if ok {
+						if _, err := mem.reserveText(256); err != nil {
+							return body, apicompat.ResponsesClientToolMapping{}, err
+						}
+						view.index = i
+						outputViews = append(outputViews, view)
+						items[i] = item
+						continue
+					}
+				}
+				if err := mem.decode(raw, &items[i]); err != nil {
+					return body, apicompat.ResponsesClientToolMapping{}, err
+				}
+			} else {
+				items[i] = raw
+			}
+		}
+		requestBody["input"] = items
 	}
 	toolMemory := &apicompat.ResponsesToolMemory{
 		EncodeText: func(value any) (string, error) {
@@ -95,7 +157,38 @@ func adaptResponsesClientToolsForFunctionUpstreamWithMemory(body []byte, upstrea
 	if !changed {
 		return body, mapping, nil
 	}
-	rebuilt, err := mem.encode(requestBody)
+	var rebuilt []byte
+	if items, ok := requestBody["input"].([]any); rawInput && ok {
+		for _, view := range outputViews {
+			if view.index >= len(items) || !view.matches(items[view.index]) {
+				// If the shared adapter ever transforms a content part, decode
+				// the original item instead of guessing how to restore it.
+				return body, apicompat.ResponsesClientToolMapping{}, errWSRawToolOutputChanged
+			}
+		}
+		var splices []openAIRawInputSplice
+		if len(outputViews) > 0 {
+			if _, err := mem.reserveText(int64(len(outputViews)) * 40); err != nil {
+				return body, apicompat.ResponsesClientToolMapping{}, err
+			}
+			splices = make([]openAIRawInputSplice, 0, len(outputViews))
+		}
+		for _, view := range outputViews {
+			item, _ := items[view.index].(map[string]any) // checked by matches above
+			encoded, splice, err := view.encode(item, mem)
+			if err != nil {
+				return body, apicompat.ResponsesClientToolMapping{}, err
+			}
+			items[view.index] = json.RawMessage(encoded)
+			splices = append(splices, splice)
+		}
+		rebuilt, err = wsEncodeRawInput(requestBody, items, mem, false, splices...)
+	} else {
+		if len(outputViews) > 0 {
+			return body, apicompat.ResponsesClientToolMapping{}, errWSRawToolOutputChanged
+		}
+		rebuilt, err = mem.encode(requestBody)
+	}
 	if err != nil {
 		return body, apicompat.ResponsesClientToolMapping{}, fmt.Errorf("encode %s Responses client tools: %w", upstream, err)
 	}

@@ -176,6 +176,9 @@
             >
               {{ t('usage.nativeCompactionV2') }}
             </span>
+            <span class="text-xs text-gray-500">
+              {{ row.request_observation ? row.request_observation.client_transport.toUpperCase() + ' → ' + (row.request_observation.upstream_transport?.toUpperCase() ?? t('admin.usage.observation.unknown')) : t('admin.usage.observation.unknown') }}
+            </span>
           </div>
         </template>
 
@@ -251,6 +254,10 @@
               </div>
             </div>
           </div>
+          <div v-if="sessionComparison" class="mt-1 text-xs text-gray-500">
+            {{ t('admin.usage.observation.totalInput') }} {{ (row.input_tokens + row.cache_read_tokens + row.cache_creation_tokens).toLocaleString() }}
+            · {{ t('admin.usage.observation.cacheRate') }} {{ formatCacheHitRate(calculateCacheHitRate(row.input_tokens, row.cache_creation_tokens, row.cache_read_tokens)) }}
+          </div>
         </template>
 
         <template #cell-cost="{ row }">
@@ -304,6 +311,20 @@
 
         <template #cell-created_at="{ value }">
           <span class="text-sm text-gray-600 dark:text-gray-400">{{ formatDateTime(value) }}</span>
+        </template>
+
+        <template #cell-request_observation="{ row }">
+          <RequestObservationDetails :observation="row.request_observation" />
+        </template>
+        <template #cell-session="{ row }">
+          <div v-if="row.session_id" class="max-w-[180px] space-y-1 text-xs">
+            <div class="flex items-center gap-1">
+              <span class="truncate font-mono" :title="row.session_id">{{ row.session_id }}</span>
+              <button type="button" :title="t('keys.copyToClipboard')" @click="copyRequestId(row.session_id)"><Icon name="copy" size="sm" /></button>
+            </div>
+            <button type="button" class="text-primary-600 hover:underline" @click="$emit('viewSession', row)">{{ t('admin.usage.observation.viewSession') }}</button>
+          </div>
+          <span v-else class="text-gray-400">—</span>
         </template>
 
         <template #cell-request_id="{ row }">
@@ -608,7 +629,7 @@
 import { computed, nextTick, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
-import { formatDateTime, formatCurrencyDetail, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
+import { calculateCacheHitRate, formatCacheHitRate, formatDateTime, formatCurrencyDetail, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
 import { getTooltipPosition } from '@/utils/floatingPanel'
 import { formatCacheTokens, formatMultiplier } from '@/utils/formatters'
 import { formatTokenPricePerMillion } from '@/utils/usagePricing'
@@ -665,6 +686,7 @@ import IpGeoCell from '@/components/common/IpGeoCell.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { fetchBatch, getEntry } from '@/utils/ipGeoLookup'
 import type { AdminUsageLog } from '@/types'
+import RequestObservationDetails from './RequestObservationDetails.vue'
 import type { Column } from '@/components/common/types'
 
 interface Props {
@@ -683,6 +705,7 @@ interface Props {
   columnWidthStorageKey?: string
   topHorizontalScroll?: boolean
   quickFilters?: boolean
+  sessionComparison?: boolean
   controlledSort?: { key: string; order: 'asc' | 'desc' }
   sortFailed?: boolean
 }
@@ -702,6 +725,7 @@ const emit = defineEmits<{
   ipGeoBatchFailed: []
   quickFilter: [filter: UsageQuickFilter]
   manageAccount: [id: number]
+  viewSession: [row: AdminUsageLog]
 }>()
 const { t } = useI18n()
 const appStore = useAppStore()

@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
@@ -56,10 +59,13 @@ INSERT INTO ops_error_logs (
   time_to_first_token_ms,
   created_at,
   api_key_prefix,
-  admin_diagnostic
+  admin_diagnostic,
+  async_task,
+  duration_ms,
+  request_observation
 ) VALUES (
-  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39
-)`
+  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42
+)` + asyncTaskConflictSQL
 
 func NewOpsRepository(db *sql.DB) service.OpsRepository {
 	return &opsRepository{db: db}
@@ -79,6 +85,9 @@ func (r *opsRepository) InsertErrorLog(ctx context.Context, input *service.OpsIn
 		insertOpsErrorLogSQL+" RETURNING id",
 		opsInsertErrorLogArgs(input)...,
 	).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) && input.AsyncTask != nil {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -112,20 +121,54 @@ func (r *opsRepository) BatchInsertErrorLogs(ctx context.Context, inputs []*serv
 	}()
 
 	var inserted int64
-	for _, input := range inputs {
+	for _, input := range orderedAsyncOpsInputs(inputs) {
 		if input == nil {
 			continue
 		}
-		if _, err = stmt.ExecContext(ctx, opsInsertErrorLogArgs(input)...); err != nil {
+		result, execErr := stmt.ExecContext(ctx, opsInsertErrorLogArgs(input)...)
+		if execErr != nil {
+			err = execErr
 			return inserted, err
 		}
-		inserted++
+		count, countErr := result.RowsAffected()
+		if countErr != nil {
+			err = countErr
+			return inserted, err
+		}
+		inserted += count
 	}
 
 	if err = tx.Commit(); err != nil {
 		return inserted, err
 	}
 	return inserted, nil
+}
+
+// Consistent unique-key lock order across concurrent worker transactions.
+func orderedAsyncOpsInputs(inputs []*service.OpsInsertErrorLogInput) []*service.OpsInsertErrorLogInput {
+	var positions []int
+	var tasks []*service.OpsInsertErrorLogInput
+	for i, input := range inputs {
+		if input != nil && input.AsyncTask != nil {
+			positions = append(positions, i)
+			tasks = append(tasks, input)
+		}
+	}
+	if len(tasks) < 2 {
+		return inputs
+	}
+	sort.SliceStable(tasks, func(i, j int) bool {
+		a, b := tasks[i].AsyncTask, tasks[j].AsyncTask
+		if a.TaskID != b.TaskID {
+			return a.TaskID < b.TaskID
+		}
+		return a.DedupeKey < b.DedupeKey
+	})
+	ordered := append([]*service.OpsInsertErrorLogInput(nil), inputs...)
+	for i, position := range positions {
+		ordered[position] = tasks[i]
+	}
+	return ordered
 }
 
 func opsInsertErrorLogArgs(input *service.OpsInsertErrorLogInput) []any {
@@ -169,6 +212,9 @@ func opsInsertErrorLogArgs(input *service.OpsInsertErrorLogInput) []any {
 		input.CreatedAt,
 		opsNullString(input.APIKeyPrefix),
 		opsNullString(service.NormalizeOpsAdminDiagnostic(input.AdminDiagnostic)),
+		opsNullString(service.EncodeOpsAsyncTask(input.AsyncTask)),
+		input.DurationMs,
+		requestobservation.Encode(input.RequestObservation),
 	}
 }
 
@@ -191,7 +237,7 @@ func opsErrorLogsOrderBy(filter *service.OpsErrorLogFilter) string {
 		// 与展示列/过滤保持同义:列表展示 COALESCE(upstream_status_code, status_code, 0),
 		// status_code 过滤也用同一表达式,故排序必须一致——否则 recovered upstream 行
 		//（status_code<400 但展示上游 5xx）排序键与显示值/分页切分不符。
-		column = "COALESCE(e.upstream_status_code, e.status_code, 0)"
+		column = "CASE WHEN e.async_task IS NOT NULL THEN COALESCE(e.status_code,0) ELSE COALESCE(e.upstream_status_code, e.status_code, 0) END"
 	default:
 		column = "e.created_at"
 	}
@@ -242,7 +288,7 @@ SELECT
   COALESCE(e.error_owner, ''),
   COALESCE(e.error_source, ''),
   e.severity,
-  COALESCE(e.upstream_status_code, e.status_code, 0),
+  CASE WHEN e.async_task IS NOT NULL THEN COALESCE(e.status_code,0) ELSE COALESCE(e.upstream_status_code, e.status_code, 0) END,
   COALESCE(e.platform, ''),
   COALESCE(e.model, ''),
   COALESCE(e.resolved, false),
@@ -402,14 +448,15 @@ func (r *opsRepository) GetErrorLogByID(ctx context.Context, id int64) (*service
 }
 
 func (r *opsRepository) GetAdminErrorLogByID(ctx context.Context, id int64) (*service.OpsAdminErrorLogDetail, error) {
-	detail, diagnostic, err := r.getErrorLogByID(ctx, id, true)
+	detail, admin, err := r.getErrorLogByID(ctx, id, true)
 	if err != nil {
 		return nil, err
 	}
-	return &service.OpsAdminErrorLogDetail{OpsErrorLogDetail: detail, AdminDiagnostic: diagnostic}, nil
+	admin.OpsErrorLogDetail = detail
+	return admin, nil
 }
 
-func (r *opsRepository) getErrorLogByID(ctx context.Context, id int64, withAdminDiagnostic bool) (*service.OpsErrorLogDetail, *service.OpsAdminDiagnostic, error) {
+func (r *opsRepository) getErrorLogByID(ctx context.Context, id int64, withAdminDiagnostic bool) (*service.OpsErrorLogDetail, *service.OpsAdminErrorLogDetail, error) {
 	if r == nil || r.db == nil {
 		return nil, nil, fmt.Errorf("nil ops repository")
 	}
@@ -426,7 +473,7 @@ SELECT
   COALESCE(e.error_owner, ''),
   COALESCE(e.error_source, ''),
   e.severity,
-  COALESCE(e.upstream_status_code, e.status_code, 0),
+  CASE WHEN e.async_task IS NOT NULL THEN COALESCE(e.status_code,0) ELSE COALESCE(e.upstream_status_code, e.status_code, 0) END,
   COALESCE(e.platform, ''),
   COALESCE(e.model, ''),
   COALESCE(e.resolved, false),
@@ -466,7 +513,7 @@ SELECT
   COALESCE(ak.name, ''),
   ak.deleted_at`
 	if withAdminDiagnostic {
-		q += ",\n  e.admin_diagnostic"
+		q += ",\n  e.admin_diagnostic, e.async_task::text, e.duration_ms, e.request_observation::text"
 	}
 	q += `
 FROM ops_error_logs e
@@ -495,7 +542,8 @@ LIMIT 1`
 	var requestType sql.NullInt64
 	var detailAPIKeyName string
 	var detailAPIKeyDeletedAt sql.NullTime
-	var adminDiagnostic sql.NullString
+	var adminDiagnostic, asyncTask, observation sql.NullString
+	var duration sql.NullInt64
 
 	destinations := []any{
 		&out.ID,
@@ -546,7 +594,7 @@ LIMIT 1`
 		&detailAPIKeyDeletedAt,
 	}
 	if withAdminDiagnostic {
-		destinations = append(destinations, &adminDiagnostic)
+		destinations = append(destinations, &adminDiagnostic, &asyncTask, &duration, &observation)
 	}
 	err := r.db.QueryRowContext(ctx, q, id).Scan(destinations...)
 	if err != nil {
@@ -620,7 +668,12 @@ LIMIT 1`
 	}
 
 	if withAdminDiagnostic {
-		return &out, service.DecodeOpsAdminDiagnostic(adminDiagnostic.String), nil
+		admin := &service.OpsAdminErrorLogDetail{AdminDiagnostic: service.DecodeOpsAdminDiagnostic(adminDiagnostic.String), AsyncTask: service.DecodeOpsAsyncTask(asyncTask.String), RequestObservation: requestobservation.Decode(observation.String)}
+		if duration.Valid {
+			v := duration.Int64
+			admin.DurationMs = &v
+		}
+		return &out, admin, nil
 	}
 	return &out, nil, nil
 }
@@ -978,12 +1031,12 @@ func appendOpsErrorCommonWhere(clauses []string, args []any, filter *service.Ops
 
 	if len(filter.StatusCodes) > 0 {
 		args = append(args, pq.Array(filter.StatusCodes))
-		clauses = append(clauses, "COALESCE(e.upstream_status_code, e.status_code, 0) = ANY($"+itoa(len(args))+")")
+		clauses = append(clauses, "CASE WHEN e.async_task IS NOT NULL THEN COALESCE(e.status_code,0) ELSE COALESCE(e.upstream_status_code, e.status_code, 0) END = ANY($"+itoa(len(args))+")")
 	} else if filter.StatusCodesOther {
 		// "Other" means: status codes not in the common list.
 		known := []int{400, 401, 403, 404, 409, 422, 429, 500, 502, 503, 504, 529}
 		args = append(args, pq.Array(known))
-		clauses = append(clauses, "NOT (COALESCE(e.upstream_status_code, e.status_code, 0) = ANY($"+itoa(len(args))+"))")
+		clauses = append(clauses, "NOT (CASE WHEN e.async_task IS NOT NULL THEN COALESCE(e.status_code,0) ELSE COALESCE(e.upstream_status_code, e.status_code, 0) END = ANY($"+itoa(len(args))+"))")
 	}
 	// Exact correlation keys (preferred for request↔upstream linkage).
 	if rid := strings.TrimSpace(filter.RequestID); rid != "" {

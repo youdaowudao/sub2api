@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"runtime/debug"
 	"strconv"
@@ -26,6 +24,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -83,7 +82,7 @@ func newOpenAIWSUnsupportedModelSwitchError(model string) error {
 }
 
 func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
-	return err != nil && !errors.Is(err, errOpenAIWSUnsupportedModelSwitch) && !service.IsOpenAIWSSessionPreemptedError(err) && !errors.Is(err, service.ErrOpenAIWSBridgePreviousResponseUnavailable) && !errors.Is(err, errOpenAIWSLocalTurnAdmission) && !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) && !errors.Is(err, coderws.ErrMessageTooBig) && !errors.Is(err, pkghttputil.ErrWSBodySizeLimit)
+	return err != nil && !errors.Is(err, errOpenAIWSUnsupportedModelSwitch) && !service.IsOpenAIWSSessionPreemptedError(err) && !errors.Is(err, service.ErrOpenAIWSBridgePreviousResponseUnavailable) && !errors.Is(err, service.ErrOpenAIWSBridgeLocalPrewarm) && !errors.Is(err, errOpenAIWSLocalTurnAdmission) && !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) && !errors.Is(err, coderws.ErrMessageTooBig) && !errors.Is(err, pkghttputil.ErrWSBodySizeLimit)
 }
 
 // openAIWSIngressEndedByClient reports whether a finished ingress WebSocket turn
@@ -464,6 +463,8 @@ func (h *OpenAIGatewayHandler) responsesForGroupProbe(c *gin.Context, actor gate
 }
 
 func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActor, streamStarted *bool, requestStart time.Time) {
+	observation := requestobservation.FromRequest(c.Request)
+	startResponsesObservation(c, observation, requestStart)
 	apiKey, subject := actor.key, actor.subject
 	groupID, group := actor.groupID, actor.group
 	reqLog := requestLogger(
@@ -526,6 +527,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 	}
 
 	// 使用 gjson 只读提取字段做校验，避免完整 Unmarshal
+	observation.Confirm(int64(len(sessionHashBody)))
 	service.MarkOpenAIRequestBodyJSONValidated(c)
 	ingressFields := parseOpenAIResponsesIngressFields(body)
 	if !ingressFields.ModelValid {
@@ -1215,6 +1217,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			channelUsageFields := clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, res.UpstreamModel)
+			requestObservation := observation.Freeze()
 			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 					Result:             res,
@@ -1234,6 +1237,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 					PricingAt:          pricingAt,
 					CyberBlocked:       cyberBlocked,
 					NativeCompactionV2: nativeV2,
+					RequestObservation: requestObservation,
 				}); err != nil {
 					logger.L().With(
 						zap.String("component", "handler.openai_gateway.responses"),
@@ -1312,6 +1316,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 							sameAccountRetryCount[account.ID]++
+							requestobservation.FromRequest(c.Request).Update(func(v *requestobservation.Snapshot) { v.UpstreamRetries++ })
 							retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 							retryFields := appendUpstreamRetryAfterField([]zap.Field{
 								zap.Int64("account_id", account.ID),
@@ -1341,6 +1346,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 						return
 					}
 					switchCount++
+					requestobservation.FromRequest(c.Request).Update(func(v *requestobservation.Snapshot) { v.AccountSwitches++ })
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						h.handleFailoverExhausted(c, failoverErr, *streamStarted)
 						return
@@ -2037,6 +2043,7 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 							sameAccountRetryCount[account.ID]++
+							requestobservation.FromRequest(c.Request).Update(func(v *requestobservation.Snapshot) { v.UpstreamRetries++ })
 							retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 							retryFields := appendUpstreamRetryAfterField([]zap.Field{
 								zap.Int64("account_id", account.ID),
@@ -2065,6 +2072,7 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 						return
 					}
 					switchCount++
+					requestobservation.FromRequest(c.Request).Update(func(v *requestobservation.Snapshot) { v.AccountSwitches++ })
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
 						return
@@ -2335,519 +2343,11 @@ func (h *OpenAIGatewayHandler) validateFunctionCallOutputRequest(c *gin.Context,
 }
 
 func normalizeCodexDelegationBootstrap(body []byte) ([]byte, bool) {
-	if !mayContainCodexCallOutputCandidate(body, "create_thread", "send_message_to_thread") {
-		return body, false
-	}
-	// 已有任务通过 send_message_to_thread 唤醒时会携带 previous_response_id；
-	// 完整历史回放还会带有已配对的调用项。delegation 仍是客户端注入的用户输入，
-	// 不属于这些历史调用的结果，因此允许它与可明确配对的历史上下文共存。
-	return normalizeCodexCallOutputBootstrap(body, isCodexDelegationCandidate, true)
+	return service.NormalizeCodexDelegationBootstrap(body)
 }
 
 func normalizeCodexAutomationBootstrap(body []byte) ([]byte, bool) {
-	if !mayContainCodexCallOutputCandidate(body, "automation_update") {
-		return body, false
-	}
-	// 定时任务复用已有长对话时，会在历史调用上下文之后追加 automation_update heartbeat，
-	// 也可能携带 previous_response_id；它仍是客户端注入的触发消息而非历史工具调用的结果，
-	// 因此允许它与可明确配对的历史上下文共存。
-	return normalizeCodexCallOutputBootstrap(body, isCodexAutomationCandidate, true)
-}
-
-// mayContainCodexCallOutputCandidate is a necessary condition for a bootstrap
-// candidate, checked before the full uniqueness scan and decode. Its type and
-// tool name are JSON strings, which appear literally unless a \u escape spells
-// their letters; without either, normalization cannot change the body. Escapes
-// that real clients emit (control characters, HTML-safe and non-ASCII runes)
-// cannot spell those letters and must not force the full decode.
-//
-// Tool declarations carry the same names, so a literal hit is confirmed by a
-// zero-copy scan for an input item of type function_call_output whose name
-// starts with one of toolNames. The full path rejects bodies with duplicate
-// members, and without duplicates the scan reads the same values as the
-// decoder.
-func mayContainCodexCallOutputCandidate(body []byte, toolNames ...string) bool {
-	if !service.JSONMayEscapePlainASCII(body) && !containsCodexCallOutputLiterals(body, toolNames) {
-		return false
-	}
-	return service.ResponsesInputHasFunctionCallOutputNamed(body, toolNames...)
-}
-
-func containsCodexCallOutputLiterals(body []byte, toolNames []string) bool {
-	if !bytes.Contains(body, []byte("function_call_output")) {
-		return false
-	}
-	for _, name := range toolNames {
-		if bytes.Contains(body, []byte(name)) {
-			return true
-		}
-	}
-	return false
-}
-
-func normalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]any) bool, allowHistoricalContext bool) ([]byte, bool) {
-	if !hasUniqueJSONMembers(body) {
-		return body, false
-	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.UseNumber()
-	var request map[string]any
-	if err := decoder.Decode(&request); err != nil {
-		return body, false
-	}
-	if previousResponseID, exists := request["previous_response_id"]; exists {
-		value, ok := previousResponseID.(string)
-		if !ok || (!allowHistoricalContext && strings.TrimSpace(value) != "") {
-			return body, false
-		}
-	}
-	input, ok := request["input"].([]any)
-	if !ok {
-		return body, false
-	}
-
-	// Responses built-ins follow the *_call / *_call_output naming convention,
-	// so classify by the wire type shape instead of maintaining an incomplete
-	// allowlist. Delegation and automation may coexist with historical anchors
-	// only when their IDs make them unambiguous.
-	for _, raw := range input {
-		item, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		typ := stringField(item, "type")
-		if isCandidate(item) {
-			if !hasMissingOrBlankCallID(item) {
-				return body, false
-			}
-			continue
-		}
-		if allowHistoricalContext && isCodexCoexistingStandaloneOutput(item) {
-			continue
-		}
-		if typ == "item_reference" {
-			if allowHistoricalContext && strings.TrimSpace(stringField(item, "id")) != "" {
-				continue
-			}
-			return body, false
-		}
-		if isResponsesServerSideCallType(typ) {
-			if allowHistoricalContext {
-				continue
-			}
-			return body, false
-		}
-		if typ == "tool_search_call" {
-			if allowHistoricalContext && (strings.TrimSpace(stringField(item, "call_id")) != "" || strings.TrimSpace(stringField(item, "id")) != "") {
-				continue
-			}
-			return body, false
-		}
-		if strings.HasSuffix(typ, "_call") || isResponsesCallOutputType(typ) {
-			if allowHistoricalContext && strings.TrimSpace(stringField(item, "call_id")) != "" {
-				continue
-			}
-			return body, false
-		}
-	}
-
-	changed := false
-	for i, raw := range input {
-		item, ok := raw.(map[string]any)
-		if !ok || !isCandidate(item) {
-			continue
-		}
-		output, ok := item["output"].(string)
-		if !ok {
-			continue
-		}
-		input[i] = map[string]any{
-			"type": "message",
-			"role": "user",
-			"content": []any{map[string]any{
-				"type": "input_text",
-				"text": output,
-			}},
-		}
-		changed = true
-	}
-	if !changed {
-		return body, false
-	}
-	normalized, err := json.Marshal(request)
-	if err != nil {
-		return body, false
-	}
-	return normalized, true
-}
-
-func hasUniqueJSONMembers(body []byte) bool {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	if !consumeUniqueJSONValue(decoder) {
-		return false
-	}
-	_, err := decoder.Token()
-	return err == io.EOF
-}
-
-func consumeUniqueJSONValue(decoder *json.Decoder) bool {
-	token, err := decoder.Token()
-	if err != nil {
-		return false
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return true
-	}
-
-	switch delim {
-	case '{':
-		members := make(map[string]struct{})
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return false
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return false
-			}
-			if _, duplicate := members[key]; duplicate {
-				return false
-			}
-			members[key] = struct{}{}
-			if !consumeUniqueJSONValue(decoder) {
-				return false
-			}
-		}
-		end, err := decoder.Token()
-		return err == nil && end == json.Delim('}')
-	case '[':
-		for decoder.More() {
-			if !consumeUniqueJSONValue(decoder) {
-				return false
-			}
-		}
-		end, err := decoder.Token()
-		return err == nil && end == json.Delim(']')
-	default:
-		return false
-	}
-}
-
-func isResponsesCallOutputType(typ string) bool {
-	return strings.HasSuffix(typ, "_call_output") || typ == "tool_search_output"
-}
-
-// isResponsesServerSideCallType 识别服务端托管的 Responses *_call 历史项。
-// 这类项不与客户端 *_call_output 配对，协议上不带 call_id（且 store=false 回放可能无 id）。
-func isResponsesServerSideCallType(typ string) bool {
-	switch typ {
-	case "web_search_call", "x_search_call", "file_search_call", "code_interpreter_call", "image_generation_call", "mcp_call":
-		return true
-	default:
-		return false
-	}
-}
-
-func hasMissingOrBlankCallID(item map[string]any) bool {
-	callIDValue, exists := item["call_id"]
-	if !exists {
-		return true
-	}
-	callID, isString := callIDValue.(string)
-	return isString && strings.TrimSpace(callID) == ""
-}
-
-// isCodexCoexistingStandaloneOutput 允许同一请求中的合法兄弟 Codex ExternalMessage 共存：
-//  1. automation_update 与 delegation（create_thread/send_message_to_thread）可共存，避免两步归一化互相死锁；
-//  2. namespace=="agent" 的 standalone 环境上下文（如 browser_tabs/terminal_info）与 codex_app 任务触发独立，
-//     不应阻断 automation/delegation 归一化。
-//
-// 注意：不放行 codex_app/codex_tui 下畸形的非候选输出，保留原有拒绝语义。
-func isCodexCoexistingStandaloneOutput(item map[string]any) bool {
-	if !hasMissingOrBlankCallID(item) {
-		return false
-	}
-	if isCodexAutomationCandidate(item) || isCodexDelegationCandidate(item) {
-		return true
-	}
-	if stringField(item, "type") != "function_call_output" ||
-		stringField(item, "namespace") != "agent" ||
-		strings.TrimSpace(stringField(item, "name")) == "" {
-		return false
-	}
-	_, ok := item["output"].(string)
-	return ok
-}
-
-func isCodexDelegationCandidate(item map[string]any) bool {
-	if stringField(item, "type") != "function_call_output" ||
-		!isCodexDelegationTool(stringField(item, "namespace"), stringField(item, "name")) {
-		return false
-	}
-	output, ok := item["output"].(string)
-	return ok && validCodexDelegationEnvelope(output)
-}
-
-func isCodexAutomationCandidate(item map[string]any) bool {
-	if stringField(item, "type") != "function_call_output" ||
-		stringField(item, "namespace") != "codex_app" ||
-		stringField(item, "name") != "automation_update" {
-		return false
-	}
-	output, ok := item["output"].(string)
-	return ok && (validCodexAutomationBootstrap(output) || validCodexAutomationHeartbeat(output))
-}
-
-func stringField(item map[string]any, key string) string {
-	value, _ := item[key].(string)
-	return value
-}
-
-func isCodexDelegationTool(namespace, name string) bool {
-	return (namespace == "codex_app" || namespace == "codex_tui") &&
-		(name == "create_thread" || name == "send_message_to_thread")
-}
-
-func validCodexAutomationBootstrap(value string) bool {
-	normalized := strings.ReplaceAll(value, "\r\n", "\n")
-	if strings.ContainsRune(normalized, '\r') {
-		return false
-	}
-	lines := strings.Split(normalized, "\n")
-	if len(lines) < 6 {
-		return false
-	}
-	if _, ok := codexAutomationHeaderValue(lines[0], "Automation: "); !ok {
-		return false
-	}
-	automationID, ok := codexAutomationHeaderValue(lines[1], "Automation ID: ")
-	if !ok || !validCodexAutomationID(automationID) {
-		return false
-	}
-	expectedMemory := "Automation memory: $CODEX_HOME/automations/" + automationID + "/memory.md"
-	if lines[2] != expectedMemory {
-		return false
-	}
-	lastRun, ok := codexAutomationHeaderValue(lines[3], "Last run: ")
-	if !ok || !validCodexAutomationLastRun(lastRun) || lines[4] != "" {
-		return false
-	}
-	return strings.TrimSpace(strings.Join(lines[5:], "\n")) != ""
-}
-
-func codexAutomationHeaderValue(line, prefix string) (string, bool) {
-	if !strings.HasPrefix(line, prefix) {
-		return "", false
-	}
-	value := strings.TrimPrefix(line, prefix)
-	return value, value != "" && strings.TrimSpace(value) == value
-}
-
-func validCodexAutomationID(value string) bool {
-	if len(value) == 0 || len(value) > 128 || value == "." || value == ".." {
-		return false
-	}
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-func validCodexAutomationLastRun(value string) bool {
-	if value == "never" {
-		return true
-	}
-	separator := strings.LastIndex(value, " (")
-	if separator <= 0 || !strings.HasSuffix(value, ")") {
-		return false
-	}
-	runAt, err := time.Parse(time.RFC3339Nano, value[:separator])
-	if err != nil {
-		return false
-	}
-	epochMillis, err := strconv.ParseInt(value[separator+2:len(value)-1], 10, 64)
-	return err == nil && runAt.UnixMilli() == epochMillis
-}
-
-// validCodexAutomationHeartbeat 校验 Codex Desktop 生成的 <heartbeat> 触发信封。
-// Codex Desktop 通过字符串拼接写入 <instructions> 正文，不会对用户 prompt 中的
-// `&`、`<OrderNo>` 等字符做 XML 转义，因此外层标签仍按精确字面量严格校验，
-// 而 <instructions>...</instructions> 内部作为原始文本提取。
-func validCodexAutomationHeartbeat(value string) bool {
-	rest := strings.TrimSpace(value)
-	if !strings.HasPrefix(rest, "<heartbeat>") || !strings.HasSuffix(rest, "</heartbeat>") {
-		return false
-	}
-	inner := rest[len("<heartbeat>") : len(rest)-len("</heartbeat>")]
-
-	fields := make(map[string]string, 3)
-	for {
-		inner = strings.TrimSpace(inner)
-		if inner == "" {
-			break
-		}
-		var tagName, closeTag string
-		switch {
-		case strings.HasPrefix(inner, "<automation_id>"):
-			tagName, closeTag = "automation_id", "</automation_id>"
-		case strings.HasPrefix(inner, "<current_time_iso>"):
-			tagName, closeTag = "current_time_iso", "</current_time_iso>"
-		case strings.HasPrefix(inner, "<instructions>"):
-			tagName, closeTag = "instructions", "</instructions>"
-		default:
-			return false
-		}
-		if _, duplicate := fields[tagName]; duplicate {
-			return false
-		}
-		inner = inner[len("<")+len(tagName)+len(">"):]
-		var end int
-		if tagName == "instructions" {
-			end = findHeartbeatInstructionsEnd(inner, fields)
-		} else {
-			end = strings.Index(inner, closeTag)
-		}
-		if end < 0 {
-			return false
-		}
-		fields[tagName] = inner[:end]
-		inner = inner[end+len(closeTag):]
-	}
-
-	id, hasID := fields["automation_id"]
-	if !hasID || strings.TrimSpace(id) != id || !validCodexAutomationID(id) {
-		return false
-	}
-	timestamp, hasTime := fields["current_time_iso"]
-	instructions, hasInstructions := fields["instructions"]
-	if hasTime != hasInstructions {
-		return false
-	}
-	if hasTime {
-		if strings.TrimSpace(timestamp) != timestamp {
-			return false
-		}
-		if _, err := time.Parse(time.RFC3339Nano, timestamp); err != nil {
-			return false
-		}
-		if strings.TrimSpace(instructions) == "" || strings.Contains(instructions, "</heartbeat>") {
-			return false
-		}
-	}
-	return true
-}
-
-// findHeartbeatInstructionsEnd 寻找与当前 <instructions> 配对的结束标签偏移。
-// 允许正文内包含字面量 `</instructions>`，仅当其后（跳过空白）紧跟信封结尾或尚未出现的
-// 合法兄弟标签（`<automation_id>` / `<current_time_iso>`）时才视为结束边界；
-// 若其后紧跟重复标签，直接返回 -1 拒绝。
-func findHeartbeatInstructionsEnd(inner string, fields map[string]string) int {
-	const closeTag = "</instructions>"
-	offset := 0
-	for {
-		rel := strings.Index(inner[offset:], closeTag)
-		if rel < 0 {
-			return -1
-		}
-		end := offset + rel
-		after := strings.TrimSpace(inner[end+len(closeTag):])
-		if after == "" {
-			return end
-		}
-		if strings.HasPrefix(after, "<instructions>") {
-			return -1
-		}
-		if strings.HasPrefix(after, "<automation_id>") {
-			if _, seen := fields["automation_id"]; !seen {
-				return end
-			}
-			return -1
-		}
-		if strings.HasPrefix(after, "<current_time_iso>") {
-			if _, seen := fields["current_time_iso"]; !seen {
-				return end
-			}
-			return -1
-		}
-		offset = end + len(closeTag)
-	}
-}
-
-func validCodexDelegationEnvelope(value string) bool {
-	decoder := xml.NewDecoder(strings.NewReader(value))
-	var rootSeen, sourceSeen, inputSeen bool
-	var childName string
-	var childText bytes.Buffer
-	depth := 0
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			return rootSeen && depth == 0 && sourceSeen && inputSeen
-		}
-		if err != nil {
-			return false
-		}
-		switch current := token.(type) {
-		case xml.StartElement:
-			depth++
-			if current.Name.Space != "" || len(current.Attr) != 0 || (depth == 1 && current.Name.Local != "codex_delegation") || depth > 2 {
-				return false
-			}
-			if depth == 1 {
-				if rootSeen {
-					return false
-				}
-				rootSeen = true
-				continue
-			}
-			if current.Name.Local != "source_thread_id" && current.Name.Local != "input" {
-				return false
-			}
-			childName = current.Name.Local
-			childText.Reset()
-		case xml.EndElement:
-			if current.Name.Space != "" {
-				return false
-			}
-			if depth == 2 {
-				if current.Name.Local != childName || strings.TrimSpace(childText.String()) == "" {
-					return false
-				}
-				if childName == "source_thread_id" {
-					if sourceSeen {
-						return false
-					}
-					sourceSeen = true
-				} else {
-					if inputSeen {
-						return false
-					}
-					inputSeen = true
-				}
-				childName = ""
-			}
-			depth--
-			if depth < 0 {
-				return false
-			}
-		case xml.CharData:
-			if depth == 2 {
-				_, _ = childText.Write(current)
-			} else if len(bytes.TrimSpace(current)) != 0 {
-				return false
-			}
-		case xml.Comment:
-			return false
-		case xml.ProcInst, xml.Directive:
-			return false
-		}
-	}
+	return service.NormalizeCodexAutomationBootstrap(body)
 }
 
 func (h *OpenAIGatewayHandler) acquireResponsesUserSlot(
@@ -3200,6 +2700,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return
 	}
 	setOpenAIClientTransportWS(c)
+	observation := requestobservation.New("ws")
+	c.Request = c.Request.WithContext(requestobservation.With(c.Request.Context(), observation))
+	startResponsesObservation(c, observation, time.Now())
 
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok {
@@ -3231,10 +2734,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		h.errorResponse(c, http.StatusUpgradeRequired, "temporarily_unavailable", "WebSocket ingress is paused; use HTTP Responses instead or reconnect later")
 		return
 	}
+	if h.gatewayService.ConsumeWSQuotaFallback(c) {
+		// This handshake is a transport hint following an already reported
+		// quota failure, not a new memory rejection.
+		c.Set(service.OpsSkipPassthroughKey, true)
+		h.errorResponse(c, http.StatusUpgradeRequired, "temporarily_unavailable", "WebSocket body memory quota reached; use HTTP Responses instead")
+		return
+	}
 	clientReadLimit := ingressConfig.ClientReadLimitBytes
 	ingressCtx := service.WithWSIngressConfig(c.Request.Context(), ingressConfig)
-	clientLifecycleCtx, releaseWSMemory, memoryErr := pkghttputil.BeginWSRequestBodyMemory(ingressCtx, clientReadLimit)
+	clientLifecycleCtx, releaseWSMemory, memoryErr := pkghttputil.BeginWSRequestBodyMemory(ingressCtx, clientReadLimit, subject.UserID)
 	if memoryErr != nil {
+		pkghttputil.RecordBodyObservationFailure(ingressCtx, memoryErr, "ws_read", 0)
 		h.errorResponse(c, http.StatusUpgradeRequired, "temporarily_unavailable", "WebSocket request memory is temporarily unavailable; use HTTP Responses instead")
 		return
 	}
@@ -3243,6 +2754,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	c.Request = c.Request.WithContext(clientLifecycleCtx)
 	ctx := clientLifecycleCtx
 	maxIngressConnections := ingressConfig.MaxIngressConnectionsPerAPIKey
+	if ingressConfig.KeyConnectionFollowUserConcurrency && maxIngressConnections > 0 {
+		maxIngressConnections = max(64, subject.Concurrency)
+	}
 	ingressLease, ingressLeaseAcquired, ingressLeaseErr := h.concurrencyHelper.AcquireOpenAIWSIngressLease(ctx, apiKey.ID, maxIngressConnections)
 	if ingressLeaseErr != nil {
 		reqLog.Error("openai.websocket_ingress_lease_acquire_failed", zap.Error(ingressLeaseErr))
@@ -3283,6 +2797,20 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		_ = wsConn.CloseNow()
 	}()
 	wsConn.SetReadLimit(clientReadLimit)
+	var quotaHintOnce sync.Once
+	recordQuotaFailure := func(err error) {
+		if service.IsWSConnectionOrUserBudgetExceeded(err) {
+			quotaHintOnce.Do(func() { h.gatewayService.MarkWSQuotaFallback(c) })
+		}
+	}
+	closeMemoryFailure := func(err error) {
+		recordQuotaFailure(err)
+		pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_proxy", 0)
+		observation.Update(func(v *requestobservation.Snapshot) { v.WSCloseCode = int(coderws.StatusTryAgainLater) })
+		reqLog.Warn("openai.websocket_proxy_failed", zap.Error(err), zap.Any("request_observation", observation.Freeze()))
+
+		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, service.WSBodyMemoryCloseReason(err))
+	}
 
 	firstMessageTimeout := time.Duration(ingressConfig.FirstMessageTimeoutSeconds) * time.Second
 	msgType, firstMessage, firstMessageOwner, err := service.ReadOpenAIWSClientMessageWithBodyMemory(
@@ -3302,10 +2830,23 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		var clientClose *service.OpenAIWSClientCloseError
 		if errors.As(err, &clientClose) && (clientClose.StatusCode() == coderws.StatusTryAgainLater || clientClose.StatusCode() == coderws.StatusMessageTooBig) {
+			recordQuotaFailure(err)
+			observation.Update(func(v *requestobservation.Snapshot) { v.WSCloseCode = int(clientClose.StatusCode()) })
+			if clientClose.StatusCode() == coderws.StatusMessageTooBig {
+				h.gatewayService.RecordWSIngressSizeClose()
+				pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_read", clientReadLimit)
+			} else {
+				pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_read", 0)
+			}
+			reqLog.Warn("openai.websocket_read_first_message_failed", zap.Error(err), zap.Any("request_observation", observation.Freeze()))
 			closeOpenAIClientWS(wsConn, clientClose.StatusCode(), clientClose.Reason())
 			return
 		}
 		if errors.Is(err, coderws.ErrMessageTooBig) {
+			h.gatewayService.RecordWSIngressSizeClose()
+			observation.Update(func(v *requestobservation.Snapshot) { v.WSCloseCode = int(coderws.StatusMessageTooBig) })
+			pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_read", clientReadLimit)
+			reqLog.Warn("openai.websocket_read_first_message_failed", zap.Error(err), zap.Any("request_observation", observation.Freeze()))
 			closeOpenAIClientWS(wsConn, coderws.StatusMessageTooBig, "websocket message exceeds configured size limit")
 			return
 		}
@@ -3321,6 +2862,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return
 	}
 	firstTurnStartedAt := time.Now()
+	observation.BeginTurn(firstTurnStartedAt)
+	observation.Receive(int64(len(firstMessage)), nil)
 	if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "unsupported websocket message type")
 		return
@@ -3338,17 +2881,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 必须在合成路由解析和上游模型映射之前执行。
 	// 与 HTTP 准入一致：帧内重复 model 键/大小写变体可能被上游按末值绑定，
 	// 全部候选值逐一校验，任一未命中即拒绝。
-	// Two legacy candidate scans each copy the raw JSON and can unescape
-	// a string while retaining the candidate from the prior scan. Cover the
-	// complete single step conservatively; no parsing algorithm changes.
-	candidateMemory, candidateErr := pkghttputil.ReserveWSBodyMemoryOwner(clientLifecycleCtx, 6*int64(len(firstMessage))+8192)
+	blockedFirstModel, candidateErr := checkWSModelAllowlist(clientLifecycleCtx, apiKey.Group, "", firstMessage)
 	if candidateErr != nil {
-		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP")
+		closeMemoryFailure(candidateErr)
 		return
 	}
-	firstModelCandidates := requestmodel.FromBodyCandidates("", "application/json", firstMessage)
-	blockedFirstModel := blockedModelAllowlistCandidate(apiKey.Group, firstModelCandidates)
-	candidateMemory.Drop()
 	if blocked := blockedFirstModel; blocked != "" {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 		middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
@@ -3360,7 +2897,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 放行，因为网关的 sjson 改写只动首个（GHSA-p3r4-jcm3-2hph）。与 HTTP 入口
 	// （RejectConflictingRequestFields）同一规则，对所有分组生效。放在白名单
 	// 之后，白名单的拒绝原因保持不变。
-	if field, conflict := requestmodel.ConflictingField("application/json", firstMessage); conflict {
+	field, conflict, firstInput, scanErr := requestmodel.InspectResponsesInput("application/json", firstMessage, nil)
+	if scanErr != nil {
+		closeMemoryFailure(scanErr)
+		return
+	}
+	observation.Receive(int64(len(firstMessage)), firstInput)
+	observation.Confirm(int64(len(firstMessage)))
+	if conflict {
 		middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
 		return
@@ -3426,7 +2970,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	firstMessageToolCoverage, coverageErr := service.AnalyzeWSBodyToolCoverage(clientLifecycleCtx, firstMessage)
 	if coverageErr != nil {
-		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP")
+		closeMemoryFailure(coverageErr)
 		return
 	}
 	previousResponseCanMove := !firstMessageToolCoverage.HasFunctionCallOutput || firstMessageToolCoverage.ContextCoversAllCallIDs
@@ -3451,7 +2995,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 	imageIntent, imageIntentErr := service.IsWSExplicitImageGenerationIntent(clientLifecycleCtx, "/v1/responses", reqModel, firstMessage)
 	if imageIntentErr != nil {
-		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP")
+		closeMemoryFailure(imageIntentErr)
 		return
 	}
 	if imageIntent && !service.GroupAllowsImageGeneration(apiKey.Group) {
@@ -3639,7 +3183,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		openAIWSIngressFallbackSessionSeed(subject.UserID, apiKey.ID, apiKey.GroupID),
 	)
 	if hashErr != nil {
-		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP")
+		closeMemoryFailure(hashErr)
 		return
 	}
 	ctx = service.WithOpenAIGuardianParentAffinity(ctx, c, firstMessage, reqModel)
@@ -3660,6 +3204,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		sameAccountRetryCount[account.ID]++
+		requestobservation.FromRequest(c.Request).Update(func(v *requestobservation.Snapshot) { v.UpstreamRetries++ })
 		retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 		retryFields := appendUpstreamRetryAfterField([]zap.Field{
 			zap.Int64("account_id", account.ID),
@@ -3698,6 +3243,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return false
 		}
 		switchCount++
+		requestobservation.FromRequest(c.Request).Update(func(v *requestobservation.Snapshot) { v.AccountSwitches++ })
 		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
@@ -3994,6 +3540,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		hooks := &service.OpenAIWSIngressHooks{
+			BeforeQuotaClose: recordQuotaFailure,
 			ObserveRunningModel: func(turn int, requested, upstream string) {
 				runningWS.observe(attemptBase+turn, requested, upstream)
 			},
@@ -4015,7 +3562,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// passthrough ingress 都能在 BeforeTurn 及上游写入前无副作用地拒绝。
 				// BeforeTurn 中保留同一检查作为防御式兜底。
 				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
-					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedCloseReason, nil)
 				}
 				if turn == 1 {
 					return nil
@@ -4078,14 +3625,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 则关闭整条连接，与推理强度 deny 一致。实际生效模型始终参与校验；
 				// 帧内重复 model 键/大小写变体/嵌套 session.model 额外逐一校验，
 				// 防止候选集非空时掩盖被轮换掉的禁用模型。
-				candidateMemory, candidateErr := pkghttputil.ReserveWSBodyMemoryOwner(clientLifecycleCtx, 6*int64(len(payload))+8192)
+				blockedFrameModel, candidateErr := checkWSModelAllowlist(clientLifecycleCtx, turnKey.Group, model, payload)
 				if candidateErr != nil {
 					return service.NewOpenAIWSBodyMemoryCloseError(candidateErr)
 				}
-				frameModelCandidates := requestmodel.FromBodyCandidates("", "application/json", payload)
-				candidates := append([]string{model}, frameModelCandidates...)
-				blockedFrameModel := blockedModelAllowlistCandidate(turnKey.Group, candidates)
-				candidateMemory.Drop()
 				if blocked := blockedFrameModel; blocked != "" {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
@@ -4136,7 +3679,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			BeforeTurn: func(turn int) error {
 				// turn==1 的会话屏蔽已由握手层检查覆盖；连接内 flag 只拦截后续 turn。
 				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
-					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedCloseReason, nil)
 				}
 				// 长连接跨峰谷/倍率刷新防护：每个 turn 按当前时刻重装门并复核
 				// 当前账号，越线即要求客户端重连重选（连接绑定单一上游账号，
@@ -4238,6 +3781,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					clearCyberPolicyAttemptState(c, !cyberBlockPendingAfterFailover)
 				}()
 				releaseTurnSlots()
+				if result == nil && turnErr == nil {
+					runningWS.forget(attemptBase + turn)
+				}
 				turnKey := apiKey
 				turnSubscription := subscription
 				turnQuotaPlatform := service.QuotaPlatform(wsAttemptCtx, apiKey)
@@ -4347,6 +3893,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				nativeV2 := service.HasCompactionTriggerInInput(cyberBlockBody)
 				billingResult := result.UsageSnapshotWithoutWSReplay()
+				requestObservation := result.RequestObservation
+				if requestObservation == nil && !result.RequestObservationResolved {
+					requestObservation = observation.Freeze()
+				}
 				task := func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 						Result:             billingResult,
@@ -4364,6 +3914,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						SessionID:          sessionID,
 						ChannelUsageFields: turnUsageFields,
 						NativeCompactionV2: nativeV2,
+						RequestObservation: requestObservation,
 						PricingAt:          turnRecordPricingAt,
 						CyberBlocked:       cyberBlocked,
 					}); err != nil {
@@ -4438,7 +3989,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						var reserveErr error
 						retryPayload, retryOwner, reserveErr = pkghttputil.CloneWSBody(clientLifecycleCtx, retryPayload)
 						if reserveErr != nil {
-							closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP")
+							closeMemoryFailure(reserveErr)
 							return
 						}
 					}
@@ -4581,8 +4132,33 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			} else if account.ProxyID != nil {
 				proxyFailedFields = append(proxyFailedFields, zap.Int64p("proxy_id", account.ProxyID))
 			}
+			if hasClientCloseErr && closeErr.StatusCode() == coderws.StatusMessageTooBig {
+				h.gatewayService.RecordWSIngressSizeClose()
+				pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_read", clientReadLimit)
+			} else {
+				pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_proxy", 0)
+			}
+			if hasClientCloseErr {
+				observation.Update(func(v *requestobservation.Snapshot) { v.WSCloseCode = int(closeErr.StatusCode()) })
+			}
+			failureObservation := observation.Freeze()
+			var rejectedFrame *requestobservation.RejectedFrame
+			if errors.As(err, &rejectedFrame) && rejectedFrame.Snapshot != nil {
+				rejected := *rejectedFrame.Snapshot
+				if failureObservation != nil && failureObservation.FailureKind != "" {
+					rejected.Memory = failureObservation.Memory
+					rejected.FailureKind = failureObservation.FailureKind
+					rejected.ReadLimit = failureObservation.ReadLimit
+				}
+				failureObservation = &rejected
+				if hasClientCloseErr {
+					failureObservation.WSCloseCode = int(closeErr.StatusCode())
+				}
+			}
+			proxyFailedFields = append(proxyFailedFields, zap.Any("request_observation", failureObservation))
 			reqLog.Warn("openai.websocket_proxy_failed", proxyFailedFields...)
 			if hasClientCloseErr {
+				recordQuotaFailure(err)
 				closeOpenAIClientWS(wsConn, closeErr.StatusCode(), closeErr.Reason())
 				return
 			}
@@ -5260,19 +4836,40 @@ func isOpenAIWSUpgradeRequest(r *http.Request) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(r.Header.Get("Connection"))), "upgrade")
 }
 
-// blockedModelAllowlistCandidate 对全部候选模型逐一校验分组白名单，返回第一个
-// 未命中的值（全部命中或白名单未开启返回空串）。WS 帧与 HTTP 请求体共用该
-// 规则：重复 model 键/大小写变体可能被上游按末值绑定，任一未命中即拒绝。
-func blockedModelAllowlistCandidate(group *service.Group, candidates []string) string {
+// checkWSModelAllowlist retains the existing effective-model and candidate order.
+func checkWSModelAllowlist(ctx context.Context, group *service.Group, effective string, payload []byte) (string, error) {
 	if group == nil || !group.ModelAllowlistEnabled() {
-		return ""
+		return "", nil
 	}
-	for _, candidate := range candidates {
-		if !group.ModelAllowlist.Allows(candidate) {
-			return candidate
+	scope, release := pkghttputil.WithRequestBodyMemoryScope(ctx)
+	defer release()
+	var allowErr error
+	allowed := func(model string) bool {
+		// The shared matcher lowercases and canonicalizes the actual candidate,
+		// including temporary Fields/Split headers for model aliases. Charge
+		// this concurrently reachable workspace only for the selected model
+		// string. Sequential canonicalization allocations become garbage;
+		// this reservation is not a cumulative TotalAlloc bound.
+		n := 32*int64(len(model)) + 8192
+		if allowErr = pkghttputil.ReserveRequestBodyMemory(scope, n); allowErr != nil {
+			return false
 		}
+		defer pkghttputil.ReleaseRequestBodyMemory(scope, n)
+		return group.ModelAllowlist.Allows(model)
 	}
-	return ""
+	if effective != "" && !allowed(effective) {
+		return effective, allowErr
+	}
+	blocked, err := requestmodel.BlockedWSModelCandidate(payload, allowed, func(n int64) (func(), error) {
+		if err := pkghttputil.ReserveRequestBodyMemory(scope, n); err != nil {
+			return nil, err
+		}
+		return func() { pkghttputil.ReleaseRequestBodyMemory(scope, n) }, nil
+	})
+	if allowErr != nil {
+		return "", allowErr
+	}
+	return blocked, err
 }
 
 // openAIWSUserSlotWait bounds how long a WebSocket turn waits for a user
@@ -5440,7 +5037,7 @@ func writeCyberSessionBlockedWSError(ctx context.Context, conn *coderws.Conn) {
 		},
 	})
 	if err != nil {
-		payload = []byte(`{"event_id":"evt_cyber_session_blocked","type":"error","error":{"type":"permission_error","code":"session_blocked_by_cyber_policy","message":"This session is blocked by cyber-security policy, please start a new session"}}`)
+		payload = []byte(`{"event_id":"evt_cyber_session_blocked","type":"error","error":{"type":"permission_error","code":"session_blocked_by_cyber_policy","message":"` + cyberSessionBlockedClientMsg + `"}}`)
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -5517,7 +5114,11 @@ func buildCyberPolicyOpsErrorEntry(meta cyberPolicyOpsErrorMeta, mark *service.C
 }
 
 // 双语单串：网关客户端面向中英用户，且本错误无 i18n 协商通道。
-const cyberSessionBlockedClientMsg = "该会话已被网络安全策略屏蔽，请开启新会话 / This session is blocked by cyber-security policy, please start a new session"
+const cyberSessionBlockedClientEnglish = "This session is blocked by cyber-security policy, please start a new session"
+const cyberSessionBlockedClientMsg = cyberSessionBlockedClientEnglish + "（当前会话因触发网络安全策略已被屏蔽。请修改提示词。请勿进行高风险的网络安全逆向等工作，否则会导致您的账户被封。）"
+
+// WebSocket 关闭原因最多 120 字节，完整说明由错误响应的 message 字段承载。
+const cyberSessionBlockedCloseReason = cyberSessionBlockedClientEnglish + "（当前会话已被屏蔽）"
 
 // buildCyberSessionBlockedOpsEntry builds the ops_error_logs entry for a request
 // rejected locally by the cyber session block (F5a). Distinct error_type from
@@ -5541,7 +5142,7 @@ func buildCyberSessionBlockedOpsEntry(meta cyberPolicyOpsErrorMeta) *service.Ops
 		Severity:          "P3",
 		StatusCode:        http.StatusForbidden,
 		IsBusinessLimited: true,
-		ErrorMessage:      "cyber_policy_session_blocked: request rejected locally by session block",
+		ErrorMessage:      "cyber_policy_session_blocked: request rejected locally by session block（该会话此前触发 Cyber 安全策略，本次请求已在主站请求阶段被拦截，未发送给上游。）",
 		ErrorSource:       "gateway_local",
 		ErrorOwner:        "platform",
 		CreatedAt:         meta.CreatedAt,
@@ -5788,6 +5389,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 		}
 	}
 	var quotaPlatform string
+	requestObservation := requestobservation.FromRequest(c.Request).Freeze()
 	var settlementContext context.Context
 	releaseReservation := func() {}
 	if len(wsTurns) > 0 && wsTurns[0] != nil {
@@ -5844,6 +5446,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 				RequestPayloadHash: requestPayloadHash,
 				APIKeyService:      apiKeySvc,
 				NativeCompactionV2: nativeCompactionV2,
+				RequestObservation: requestObservation,
 				QuotaPlatform:      quotaPlatform,
 				ChannelUsageFields: channelFields,
 			})

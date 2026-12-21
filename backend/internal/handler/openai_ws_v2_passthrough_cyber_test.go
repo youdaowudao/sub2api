@@ -200,6 +200,15 @@ func TestOpenAIResponsesWebSocketV2PassthroughCyberMarkIsConsumedAfterTurn(t *te
 		return findErr == nil && matched == blockKey
 	}, 3*time.Second, 10*time.Millisecond, "handler AfterTurn must write the cyber session block table")
 
+	for _, format := range []cyberSessionBlockFormat{cyberBlockFormatResponses, cyberBlockFormatChat, cyberBlockFormatAnthropic} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", strings.NewReader(requestPayload))
+		require.True(t, harness.handler.rejectIfCyberSessionBlocked(c, harness.apiKey, []byte(requestPayload), "gpt-5.1", format))
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.Equal(t, "This session is blocked by cyber-security policy, please start a new session（当前会话因触发网络安全策略已被屏蔽。请修改提示词。请勿进行高风险的网络安全逆向等工作，否则会导致您的账户被封。）", gjson.Get(rec.Body.String(), "error.message").String())
+	}
+
 	writeCtx, cancelWrite = context.WithTimeout(context.Background(), 3*time.Second)
 	err = harness.clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","prompt_cache_key":"cyber-session-1","input":"follow-up"}`))
 	cancelWrite()
@@ -211,9 +220,8 @@ func TestOpenAIResponsesWebSocketV2PassthroughCyberMarkIsConsumedAfterTurn(t *te
 	var closeErr coderws.CloseError
 	require.ErrorAs(t, err, &closeErr)
 	require.Equal(t, coderws.StatusPolicyViolation, closeErr.Code)
-	// closeOpenAIClientWS caps close reasons at 120 bytes; passthrough must expose
-	// the same client-visible prefix rather than dropping the close frame.
-	require.Equal(t, "该会话已被网络安全策略屏蔽，请开启新会话 / This session is blocked by cyber-security policy, please ", closeErr.Reason)
+	// The short bilingual close reason fits the WebSocket limit without truncation.
+	require.Equal(t, "This session is blocked by cyber-security policy, please start a new session（当前会话已被屏蔽）", closeErr.Reason)
 	select {
 	case <-harness.handlerDone:
 	case <-time.After(3 * time.Second):

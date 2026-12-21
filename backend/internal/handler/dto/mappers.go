@@ -125,6 +125,21 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 	return out
 }
 
+// MaskForAdmin masks the credential in an admin response DTO.
+func (k *APIKey) MaskForAdmin() *APIKey {
+	if k == nil || k.Key == "" {
+		return k
+	}
+	chars := []rune(k.Key)
+	const mask = "********"
+	if len(chars) <= 8 {
+		k.Key = mask
+	} else {
+		k.Key = string(chars[:4]) + mask + string(chars[len(chars)-4:])
+	}
+	return k
+}
+
 func GroupFromServiceShallow(g *service.Group) *Group {
 	if g == nil {
 		return nil
@@ -804,8 +819,10 @@ func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {
 		return nil
 	}
 	usageLog := usageLogFromServiceUser(l)
+	usageLog.APIKey.MaskForAdmin()
 	usageLog.UpstreamEndpoint = l.UpstreamEndpoint
 	return &AdminUsageLog{
+		RequestObservation:      l.RequestObservation,
 		UsageLog:                usageLog,
 		UpstreamModel:           l.UpstreamModel,
 		UpstreamReasoningEffort: adminUpstreamReasoningEffort(l),

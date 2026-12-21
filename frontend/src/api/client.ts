@@ -200,23 +200,6 @@ apiClient.interceptors.response.use(
         })
       }
 
-      if (status === 423 && apiData.code === 'ADMIN_COMPLIANCE_ACK_REQUIRED') {
-        try {
-          window.dispatchEvent(new CustomEvent('admin-compliance-required', {
-            detail: apiData.metadata || {}
-          }))
-        } catch {
-          // ignore event failures
-        }
-
-        return Promise.reject({
-          status,
-          code: apiData.code,
-          message: apiData.message || error.message,
-          metadata: apiData.metadata,
-        })
-      }
-
       if (status === 401 && originalRequest?.passthroughUnauthorized) {
         return Promise.reject({ status: 401, code: 'UNAUTHORIZED', message: 'Authentication required' })
       }

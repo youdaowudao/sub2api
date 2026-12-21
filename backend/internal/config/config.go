@@ -583,19 +583,12 @@ func shouldApplyLegacyWeChatEnv(configKey, envKey string) bool {
 // detectMemoryLimitBytes is replaced in tests so defaults do not depend on the host.
 var detectMemoryLimitBytes = sysutil.MemoryLimitBytes
 
-const (
-	defaultRequestBodyMemoryBudgetBytes = int64(1 << 30)
-	// requestBodyMemoryBudgetDivisor leaves the rest of memory for conversion
-	// state, SSE buffers, caches and GC headroom.
-	requestBodyMemoryBudgetDivisor = 4
-)
+const defaultRequestBodyMemoryBudgetBytes = int64(3 << 30)
 
-// autoRequestBodyMemoryBudget sizes the unconfigured ingress budget to a
-// quarter of the process memory limit. It never goes below the historical
-// 1 GiB default, so small instances keep their previous behavior.
-func autoRequestBodyMemoryBudget(memoryLimitBytes uint64) int64 {
-	// uint64 / 4 always fits in int64.
-	return max(int64(memoryLimitBytes/requestBodyMemoryBudgetDivisor), defaultRequestBodyMemoryBudgetBytes)
+// The unconfigured ingress budget is the fixed default preset. Detected
+// memory is still exposed to administrators for the manual range.
+func autoRequestBodyMemoryBudget(_ uint64) int64 {
+	return defaultRequestBodyMemoryBudgetBytes
 }
 
 func hasExplicitConfigOrEnv(configKey, envKey string) bool {
@@ -1397,7 +1390,8 @@ type GatewayOpenAIWSConfig struct {
 	IngressInterTurnIdleTimeoutSeconds int `mapstructure:"ingress_inter_turn_idle_timeout_seconds"`
 	// MaxIngressConnectionsPerAPIKey bounds live client WebSocket ingress sessions
 	// per API key across all instances. Zero disables this protection.
-	MaxIngressConnectionsPerAPIKey int `mapstructure:"max_ingress_connections_per_api_key"`
+	MaxIngressConnectionsPerAPIKey     int  `mapstructure:"max_ingress_connections_per_api_key"`
+	KeyConnectionFollowUserConcurrency bool `mapstructure:"-"`
 	// Enabled: 全局总开关（默认 true）
 	Enabled bool `mapstructure:"enabled"`
 	// OAuthEnabled: 是否允许 OpenAI OAuth 账号使用 WS
@@ -2014,9 +2008,10 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	cfg.Gateway.RequestBodyMemoryDetectedLimitBytes = memoryLimit
 	cfg.Gateway.RequestBodyMemoryAutoBudgetBytes = autoRequestBodyMemoryBudget(memoryLimit)
 	cfg.Gateway.RequestBodyMemoryBudgetAuto = !viper.InConfig("gateway.request_body_memory_budget_bytes") && os.Getenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES") == ""
+	cfg.Gateway.OpenAIWS.KeyConnectionFollowUserConcurrency = !viper.InConfig("gateway.openai_ws.max_ingress_connections_per_api_key") && os.Getenv("GATEWAY_OPENAI_WS_MAX_INGRESS_CONNECTIONS_PER_API_KEY") == ""
 	if cfg.Gateway.RequestBodyMemoryBudgetAuto {
 		cfg.Gateway.RequestBodyMemoryBudgetBytes = cfg.Gateway.RequestBodyMemoryAutoBudgetBytes
-		slog.Info("gateway.request_body_memory_budget_bytes auto-sized from memory limit",
+		slog.Info("gateway.request_body_memory_budget_bytes using default preset",
 			"budget_bytes", cfg.Gateway.RequestBodyMemoryBudgetBytes,
 			"memory_limit_bytes", memoryLimit)
 	}
@@ -2691,8 +2686,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.antigravity_fallback_cooldown_minutes", 1)
 	viper.SetDefault("gateway.antigravity_extra_retries", 10)
 	viper.SetDefault("gateway.max_body_size", int64(256*1024*1024))
-	// Without explicit config or env, load() replaces this with a size derived
-	// from the memory limit (see autoRequestBodyMemoryBudget).
+	// Fixed default preset; detected memory is used for the manual range.
 	viper.SetDefault("gateway.request_body_memory_budget_bytes", defaultRequestBodyMemoryBudgetBytes)
 	viper.SetDefault("gateway.request_body_read_timeout_seconds", 120)
 	viper.SetDefault("gateway.downstream_write_timeout_seconds", 120)

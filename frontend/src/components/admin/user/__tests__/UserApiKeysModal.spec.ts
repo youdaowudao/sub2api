@@ -20,7 +20,7 @@ function deferred() {
   return { promise, resolve, reject }
 }
 const user = (id: number) => ({ id, email: `user${id}@example.com`, username: `user${id}` }) as AdminUser
-const keys = (id: number, name: string) => ({ items: [{ id, name, key: 'sk-example-key-value-for-tests', status: 'active', created_at: '2026-09-20', group_id: null }] })
+const keys = (id: number, name: string) => ({ items: [{ id, name, key: 'abcd********1234', status: 'active', created_at: '2026-09-20', group_id: null }] })
 async function open() {
   const wrapper = mount(UserApiKeysModal, {
     props: { show: false, user: user(1) },
@@ -43,6 +43,7 @@ describe('user API key loading', () => {
     getGroups.mockResolvedValueOnce([{ id: 2, name: 'GPT group', platform: 'openai' }])
     updateGroup.mockResolvedValueOnce({ api_key: keys(1, 'bound-key').items[0] })
     const wrapper = await open(); await flushPromises()
+    expect(wrapper.get('p.font-mono').text()).toBe('abcd********1234')
     await wrapper.get('button.cursor-pointer').trigger('click')
     const headings = Array.from(document.querySelectorAll('[role="presentation"]'))
     const other = headings.find(node => node.textContent?.includes('keys.groupPickerOther'))!
@@ -52,6 +53,7 @@ describe('user API key loading', () => {
     unbind.click()
     await flushPromises()
     expect(updateGroup).toHaveBeenCalledWith(1, null)
+    expect(wrapper.get('p.font-mono').text()).toBe('abcd********1234')
   })
 
 

@@ -23,7 +23,6 @@ vi.mock('@/stores', () => ({
   useAppStore: () => appStore, useAuthStore: () => auth,
   useSubscriptionStore: () => ({ clear() {} }),
   useAnnouncementStore: () => ({ fetchAnnouncements: mocks.announcements, reset() {} }),
-  useAdminComplianceStore: () => ({ reset() {} }),
   useAdminSettingsStore: () => ({ customMenuItems: [] }),
 }))
 vi.mock('@/stores/onboarding', () => ({ useOnboardingStore: () => ({ setReplayCallback() {} }) }))
@@ -56,7 +55,7 @@ async function mountApp(path = '/dashboard') {
   await router.push(path)
   const wrapper = mount(App, { attachTo: document.body, global: { plugins: [createPinia(), router], stubs: {
     AppSidebar: { template: '<aside />' }, AppHeader: true, TotpStepUpDialog: true,
-    Toast: true, NavigationProgress: true, AnnouncementPopup: true, AdminComplianceDialog: true,
+    Toast: true, NavigationProgress: true, AnnouncementPopup: true,
   } } })
   await flushPromises()
   return { wrapper, router }

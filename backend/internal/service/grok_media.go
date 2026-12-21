@@ -400,8 +400,15 @@ func (s *OpenAIGatewayService) SelectMediaVideoRequestAccount(
 // first observes a completed video URL. Status may omit model/duration; we fall
 // back to this snapshot, then defaults.
 type GrokVideoPendingBilling struct {
-	Model        string `json:"model"`
-	BillingModel string `json:"billing_model,omitempty"`
+	OpsGroupID              int64  `json:"ops_group_id,omitempty"`
+	OpsAccountID            int64  `json:"ops_account_id,omitempty"`
+	OpsKind                 string `json:"ops_kind,omitempty"`
+	SubmitRequestID         string `json:"submit_request_id,omitempty"`
+	SubmitClientRequestID   string `json:"submit_client_request_id,omitempty"`
+	SubmitPath              string `json:"submit_path,omitempty"`
+	SubmitUpstreamRequestID string `json:"submit_upstream_request_id,omitempty"`
+	Model                   string `json:"model"`
+	BillingModel            string `json:"billing_model,omitempty"`
 	// ValidatedPriceModel is set only when a Grok submit passed a matching group video card.
 	ValidatedPriceModel  string `json:"validated_price_model,omitempty"`
 	UpstreamModel        string `json:"upstream_model,omitempty"`
@@ -485,6 +492,10 @@ func (s *OpenAIGatewayService) StoreGrokVideoPendingBilling(
 	pending.ValidatedPriceModel = strings.TrimSpace(pending.ValidatedPriceModel)
 	pending.UpstreamModel = strings.TrimSpace(pending.UpstreamModel)
 	pending.OriginalModel = strings.TrimSpace(pending.OriginalModel)
+	pending.SubmitRequestID = truncateString(safeAsyncID(pending.SubmitRequestID), 64)
+	pending.SubmitClientRequestID = truncateString(safeAsyncID(pending.SubmitClientRequestID), 64)
+	pending.SubmitUpstreamRequestID = safeAsyncID(pending.SubmitUpstreamRequestID)
+	pending.SubmitPath = truncateString(strings.ToValidUTF8(pending.SubmitPath, ""), 256)
 	if pending.VideoResolution != "" {
 		pending.VideoResolution = NormalizeVideoBillingResolutionOrDefault(pending.VideoResolution)
 	}
@@ -785,7 +796,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	}
 	ObserveRunningUpstreamModel(ctx, upstreamModel)
 	upstreamStart := time.Now()
+	observe := ObserveAsyncImageDispatch(upstreamReq, account, upstreamModel, SupportsImageDispatchTrace(s.httpUpstream))
 	resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+	observe(resp)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
@@ -812,6 +825,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 				ResponseHeaders: resp.Header.Clone(),
 			}
 		}
+	}
+	if endpoint == GrokMediaEndpointVideoStatus || endpoint == GrokMediaEndpointVideosGenerations || endpoint == GrokMediaEndpointVideosEdits || endpoint == GrokMediaEndpointVideosExtensions {
+		observeNativeVideoFailure(ctx, resp, respBody, requestID, upstreamModel, requestIDHeader)
 	}
 	if endpoint == GrokMediaEndpointVideoStatus {
 		respBody = rewriteGrokMediaVideoContentURLs(
@@ -910,6 +926,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		return nil, err
 	}
 
+	failure := observeNativeVideoFailure(ctx, statusResp, statusBody, requestID, "", statusRequestID)
 	contentURL, err := grokMediaSignedVideoContentURL(statusBody, requestID)
 	if err != nil {
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
@@ -948,6 +965,9 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		account.ApplyHeaderOverrides(contentReq.Context(), contentReq.Header)
 	}
 
+	if failure != nil {
+		failure.ContentDispatched = true
+	}
 	contentResp, err := s.httpUpstream.Do(contentReq, proxyURL, account.ID, account.Concurrency)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {

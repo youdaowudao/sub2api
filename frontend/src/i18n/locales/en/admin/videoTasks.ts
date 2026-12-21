@@ -172,7 +172,7 @@ export default {
     chargeInvalidated: 'Conflicting records found. The previous verification is no longer valid.',
     chargePreviousKept: '{reason} The previous dated verification is preserved.',
     chargeChanged: 'The task or verification changed. Refresh the list before retrying.',
-    chargeNotAllowed: 'Verification was not authorized. Check your administrator access, run mode and compliance acknowledgement.',
+    chargeNotAllowed: 'Verification was not authorized. Check your administrator access and run mode.',
     chargeRateLimited: 'Verification is rate limited. Retry later.',
     chargeSaveFailed: 'Verification could not be loaded or saved. Refresh the list and retry later.',
     chargeReasons: {

@@ -1792,6 +1792,11 @@ func (h *AccountHandler) testAccount(c *gin.Context, previewOnly bool) {
 		response.BadRequest(c, "图片生成测试只支持单个已保存模型和提示词")
 		return
 	}
+	responsesWSMode := service.IsResponsesWSAccountTestMode(req.Mode)
+	if responsesWSMode && (req.TestConcurrency != nil || req.MappingTarget != nil || req.PreviewModel != nil || req.PreviewProtocol != "" || req.ImageDataURL != "" || req.AudioDataURL != "" || req.Prompt != "") {
+		response.BadRequest(c, "WS 测试只支持已保存账号和测试模型")
+		return
+	}
 	if req.TestConcurrency != nil {
 		if adminaccess.StandardAccountPrincipal(c.Request.Context()) == nil && (c.GetString("auth_method") != service.AuditAuthMethodJWT || adminaccess.RestrictedFromContext(c.Request.Context()) != nil) {
 			response.Error(c, http.StatusForbidden, "仅全权管理员可设置批量测试连接并发")
@@ -1832,7 +1837,7 @@ func (h *AccountHandler) testAccount(c *gin.Context, previewOnly bool) {
 		return
 	}
 
-	if probe == "" && !alphaSearchMode && mappingTarget == "" && previewModel == "" && h.rateLimitService != nil {
+	if probe == "" && !alphaSearchMode && !responsesWSMode && mappingTarget == "" && previewModel == "" && h.rateLimitService != nil {
 		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
 			_ = c.Error(err)
 		}

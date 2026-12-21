@@ -71,6 +71,32 @@ func combineWSMemoryReplay(ctx context.Context, a, b wsMemoryReplay) (wsMemoryRe
 	return out, nil
 }
 
+// visitWSRawArray visits immutable item intervals in an already validated array.
+// It does not decode string values and stops when the caller returns false.
+func visitWSRawArray(input []byte, visit func(json.RawMessage) bool) {
+	for i := 1; ; {
+		i = skipOpenAIWSJSONSpace(input, i)
+		if input[i] == ']' {
+			return
+		}
+		start := i
+		if input[i] == '"' || input[i] == '{' || input[i] == '[' {
+			i = skipOpenAIWSJSONValue(input, i)
+		} else {
+			for input[i] != ',' && input[i] != ']' {
+				i++
+			}
+		}
+		if !visit(json.RawMessage(bytes.TrimSpace(input[start:i]))) {
+			return
+		}
+		i = skipOpenAIWSJSONSpace(input, i)
+		if input[i] == ',' {
+			i++
+		}
+	}
+}
+
 func extractWSMemoryReplay(ctx context.Context, payload []byte, frameOwner *pkghttputil.WSBodyMemoryOwner) (wsMemoryReplay, error) {
 	input, exists := openAIWSRawFieldView(payload, "input", false)
 	if !exists {
@@ -83,34 +109,13 @@ func extractWSMemoryReplay(ctx context.Context, payload []byte, frameOwner *pkgh
 		if !json.Valid(input) {
 			return wsMemoryReplay{}, errors.New("input array json is invalid")
 		}
-		visit := func(fn func(json.RawMessage)) {
-			for i := 1; ; {
-				i = skipOpenAIWSJSONSpace(input, i)
-				if input[i] == ']' {
-					return
-				}
-				start := i
-				if input[i] == '"' || input[i] == '{' || input[i] == '[' {
-					i = skipOpenAIWSJSONValue(input, i)
-				} else {
-					for input[i] != ',' && input[i] != ']' {
-						i++
-					}
-				}
-				fn(json.RawMessage(bytes.TrimSpace(input[start:i])))
-				i = skipOpenAIWSJSONSpace(input, i)
-				if input[i] == ',' {
-					i++
-				}
-			}
-		}
 		count := 0
-		visit(func(json.RawMessage) { count++ })
+		visitWSRawArray(input, func(json.RawMessage) bool { count++; return true })
 		out, err := newWSMemoryReplay(ctx, count, true)
 		if err != nil {
 			return out, err
 		}
-		visit(func(item json.RawMessage) { out.appendView(item, frameOwner) })
+		visitWSRawArray(input, func(item json.RawMessage) bool { out.appendView(item, frameOwner); return true })
 		return out, nil
 	}
 	out, err := newWSMemoryReplay(ctx, 1, true)

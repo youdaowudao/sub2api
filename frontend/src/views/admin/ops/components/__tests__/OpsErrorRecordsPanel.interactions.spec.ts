@@ -47,6 +47,19 @@ it('keeps the request status ahead of its upstream error in the request scope', 
     expect.anything(),
   )
 })
+it('restores and clears an asynchronous task ID filter', async () => {
+  route.query = { errors_task_id: 'imgtask_fixture' }
+  const wrapper = mountPanel()
+  await flushPromises()
+  await wrapper.findAll('button').find(button => button.text().startsWith('admin.ops.records.more'))!.trigger('click')
+  expect((wrapper.get('#ops-task-id').element as HTMLInputElement).value).toBe('imgtask_fixture')
+  expect(opsAPI.listErrorRecords).toHaveBeenLastCalledWith(expect.objectContaining({ task_id: 'imgtask_fixture' }), expect.anything())
+  await wrapper.get('#ops-task-id').setValue('')
+  await flushPromises()
+  expect(route.query.errors_task_id).toBeUndefined()
+  expect(vi.mocked(opsAPI.listErrorRecords).mock.lastCall?.[0].task_id).toBeUndefined()
+  wrapper.unmount()
+})
 const table = (wrapper: ReturnType<typeof mountPanel>, index = 0) => wrapper.findAllComponents(OpsErrorLogTable)[index]
 const header = (wrapper: ReturnType<typeof mountPanel>, key: string, index = 0) => table(wrapper, index).get(`thead th[data-col-key="${key}"]`)
 async function column(wrapper: ReturnType<typeof mountPanel>, key: string, show: boolean) {

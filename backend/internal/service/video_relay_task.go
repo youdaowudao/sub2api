@@ -43,11 +43,14 @@ var (
 )
 
 type VideoRelayTask struct {
-	TaskID    string
-	UserID    int64
-	APIKeyID  int64
-	GroupID   int64
-	AccountID int64
+	OpsDiagnostic                 string `json:"-"`
+	LateSubmissionEvidenceApplied bool   `json:"-"`
+	LateRefundCorrectionApplied   bool   `json:"-"`
+	TaskID                        string
+	UserID                        int64
+	APIKeyID                      int64
+	GroupID                       int64
+	AccountID                     int64
 
 	Model                       string
 	UpstreamModel               string
@@ -225,6 +228,7 @@ type VideoRelayStatusIDs struct {
 }
 
 type VideoRelaySettlement struct {
+	OpsObservation      *VideoRelayOpsObservation
 	UpstreamDiagnostic  string
 	StatusIDObservation *VideoRelayStatusIDObservation
 	Completed           bool

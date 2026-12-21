@@ -90,6 +90,15 @@ func (o *runningWSObserver) context(parent context.Context) context.Context {
 	}
 	return service.CarryRunningScope(parent, o.current)
 }
+
+// A locally completed turn cannot be retried against the provider. Its
+// metadata can be discarded even when no real generation begins afterward.
+func (o *runningWSObserver) forget(turn int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.models, turn)
+}
+
 func (o *runningWSObserver) end() {
 	o.mu.Lock()
 	defer o.mu.Unlock()

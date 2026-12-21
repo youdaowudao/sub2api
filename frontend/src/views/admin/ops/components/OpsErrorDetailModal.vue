@@ -49,8 +49,8 @@
           </div>
         </div>
 
-        <div v-if="isUpstreamError(detail)" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
-          <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ t('admin.ops.errorDetail.account') }}</div>
+        <div v-if="isUpstreamError(detail) || (detail.async_task && detail.account_id != null)" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
+          <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ detail.async_task && !isUpstreamError(detail) ? t('admin.ops.asyncTask.originalAccount') : t('admin.ops.errorDetail.account') }}</div>
           <div class="mt-1 text-sm font-medium text-gray-900 dark:text-white">
             {{ detail.account_name || (detail.account_id != null ? String(detail.account_id) : '—') }}
           </div>
@@ -99,7 +99,7 @@
         </div>
 
         <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
-          <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ record ? t('admin.ops.records.requestStatusTitle') : t('admin.ops.errorDetail.status') }}</div>
+          <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ detail.async_task ? t('admin.ops.asyncTask.logicalStatus') : record ? t('admin.ops.records.requestStatusTitle') : t('admin.ops.errorDetail.status') }}</div>
           <div class="mt-1">
             <span :class="['inline-flex items-center rounded-lg px-2 py-1 text-xs font-black ring-1 ring-inset shadow-sm', statusClass]">
               {{ requestStatus ?? '—' }}
@@ -108,7 +108,7 @@
         </div>
 
         <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
-          <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ t('admin.ops.errorDetail.upstreamStatus') }}</div>
+          <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ detail.async_task ? t('admin.ops.asyncTask.httpStatus') : t('admin.ops.errorDetail.upstreamStatus') }}</div>
           <div class="mt-1">
             <span :class="['inline-flex items-center rounded-lg px-2 py-1 text-xs font-black ring-1 ring-inset shadow-sm', upstreamStatusClass]">
               {{ record ? (upstreamStatus || t('admin.ops.records.noUpstreamStatus')) : (upstreamStatus ?? '—') }}
@@ -139,6 +139,10 @@
 
       </div>
 
+      <div v-if="detail.request_observation" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
+        <h3 class="mb-2 font-semibold">{{ t('admin.usage.observation.title') }}</h3>
+        <RequestObservationDetails :observation="detail.request_observation" />
+      </div>
       <div v-if="explanation" class="rounded-xl bg-amber-50 p-6 dark:bg-amber-900/10" data-testid="admin-error-explanation">
         <h3 class="text-sm font-black tracking-wider text-amber-900 dark:text-amber-200">{{ t('admin.ops.errorExplanation.title') }}</h3>
         <div class="mt-3 space-y-3 text-sm text-amber-900 dark:text-amber-100">
@@ -165,6 +169,23 @@
       <div v-else-if="rootCauseMessage" class="rounded-xl bg-amber-50 p-6 dark:bg-amber-900/10">
         <h3 class="text-sm font-black uppercase tracking-wider text-amber-900 dark:text-amber-200">{{ t('admin.ops.errorDetail.rootCause') }}</h3>
         <div class="mt-3 break-words text-sm font-medium text-amber-900 dark:text-amber-100">{{ rootCauseMessage }}</div>
+      </div>
+
+      <div v-if="detail.async_task" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900" data-testid="ops-async-task-detail">
+        <h3 class="font-semibold text-gray-900 dark:text-white">{{ t('admin.ops.asyncTask.title') }}</h3>
+        <dl class="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+          <div><dt class="text-gray-500">{{ t('admin.ops.asyncTask.taskId') }}</dt><dd class="break-all font-mono">{{ detail.async_task.task_id }}</dd></div>
+          <div><dt class="text-gray-500">{{ t('admin.ops.asyncTask.kindLabel') }}</dt><dd>{{ asyncTaskLabel('kind', detail.async_task.kind) }}</dd></div>
+          <div><dt class="text-gray-500">{{ t('admin.ops.asyncTask.stageLabel') }}</dt><dd>{{ asyncTaskLabel('stage', detail.async_task.stage) }}</dd></div>
+          <div><dt class="text-gray-500">{{ t('admin.ops.asyncTask.resultLabel') }}</dt><dd>{{ asyncTaskLabel('state', detail.async_task.result_state) }}</dd></div>
+          <div><dt class="text-gray-500">{{ t('admin.ops.asyncTask.dispatchLabel') }}</dt><dd>{{ asyncTaskLabel('dispatch', detail.async_task.dispatch) }}</dd></div>
+          <div><dt class="text-gray-500">{{ t('admin.ops.asyncTask.elapsed') }}</dt><dd>{{ detail.duration_ms == null ? t('admin.ops.asyncTask.unknown') : `${(detail.duration_ms / 1000).toFixed(1)} s` }}</dd></div>
+          <div v-if="detail.async_task.upstream_task_id"><dt class="text-gray-500">{{ t('admin.ops.asyncTask.upstreamTask') }}</dt><dd class="break-all font-mono">{{ detail.async_task.upstream_task_id }}</dd></div>
+          <div v-if="detail.async_task.upstream_request_id"><dt class="text-gray-500">{{ t('admin.ops.asyncTask.upstreamRequest') }}</dt><dd class="break-all font-mono">{{ detail.async_task.upstream_request_id }}</dd></div>
+          <div v-if="detail.async_task.observed_request_id"><dt class="text-gray-500">{{ t('admin.ops.asyncTask.observedRequest') }}</dt><dd class="break-all font-mono">{{ detail.async_task.observed_request_id }}</dd></div>
+          <div v-if="detail.async_task.reason_code"><dt class="text-gray-500">{{ t('admin.ops.asyncTask.reasonCode') }}</dt><dd class="break-all">{{ detail.async_task.reason_code }}</dd></div>
+          <div v-if="detail.async_task.total_count"><dt class="text-gray-500">{{ t('admin.ops.asyncTask.batchCounts') }}</dt><dd>{{ detail.async_task.success_count ?? 0 }} / {{ detail.async_task.fail_count ?? 0 }} / {{ detail.async_task.total_count }}</dd></div>
+        </dl>
       </div>
 
       <!-- 身份上报请求头：账号请求头覆写变量实际发给上游的值 -->
@@ -308,6 +329,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import RequestObservationDetails from '@/components/admin/usage/RequestObservationDetails.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores'
 import { opsAPI, type OpsErrorDetail, type OpsErrorRecord } from '@/api/admin/ops'
@@ -349,8 +371,9 @@ type DiagnosticPayloadKey = 'client' | 'upstream_message' | 'upstream_detail' | 
 const explanation = computed(() => {
   const current = detail.value
   if (!current) return null
-  return explainAdminUpstreamTimeout(current, props.record, t) ??
-    (isUploadInterrupted(current) || !excludedAdminError(current, props.record) ? explainAdminError(current, props.record, t) : null)
+  const record = current.async_task ? undefined : props.record
+  return explainAdminUpstreamTimeout(current, record, t) ??
+    (isUploadInterrupted(current) || !excludedAdminError(current, record) ? explainAdminError(current, record, t) : null)
 })
 
 const rootCauseMessage = computed(() => {
@@ -404,6 +427,12 @@ const title = computed(() => {
 })
 
 const emptyText = computed(() => t('admin.ops.errorDetail.noErrorSelected'))
+
+function asyncTaskLabel(category: string, value: string): string {
+  const key = `admin.ops.asyncTask.${category}.${value}`
+  const label = t(key)
+  return label === key ? t('admin.ops.asyncTask.unknown') : label
+}
 
 function isUpstreamError(d: OpsErrorDetail | null): boolean {
   if (!d) return false
@@ -533,8 +562,8 @@ function statusBadgeClass(code: number): string {
   return 'bg-gray-50 text-gray-700 ring-gray-600/20 dark:bg-gray-900/30 dark:text-gray-400 dark:ring-gray-500/30'
 }
 
-const requestStatus = computed(() => props.record?.client_status_code === undefined ? detail.value?.status_code : props.record.client_status_code)
-const upstreamStatus = computed(() => props.record?.upstream_status_code === undefined ? detail.value?.upstream_status_code : props.record.upstream_status_code)
+const requestStatus = computed(() => detail.value?.async_task || props.record?.client_status_code === undefined ? detail.value?.status_code : props.record.client_status_code)
+const upstreamStatus = computed(() => detail.value?.async_task || props.record?.upstream_status_code === undefined ? detail.value?.upstream_status_code : props.record.upstream_status_code)
 const statusClass = computed(() => statusBadgeClass(requestStatus.value ?? 0))
 
 const upstreamStatusClass = computed(() => statusBadgeClass(upstreamStatus.value ?? 0))

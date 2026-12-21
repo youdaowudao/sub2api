@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"io"
 	"net"
 	"net/http"
@@ -106,6 +107,24 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 	default:
 		failure.Status = http.StatusBadRequest
 		failure.Message = "Failed to read request body"
+	}
+	if req != nil {
+		requestobservation.From(req.Context()).Update(func(v *requestobservation.Snapshot) {
+			v.FailurePhase = "read_body"
+			v.FailureKind = failure.Kind
+			if failure.contentLength >= 0 {
+				n := failure.contentLength
+				v.DeclaredBytes = &n
+			}
+			if failure.bytesRead >= 0 {
+				n := failure.bytesRead
+				v.BytesRead = &n
+			}
+			if failure.MaxBytesLimit > 0 {
+				n := failure.MaxBytesLimit
+				v.ReadLimit = &n
+			}
+		})
 	}
 	return failure
 }

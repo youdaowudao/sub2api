@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"strings"
 	"time"
 )
@@ -104,8 +105,11 @@ type OpsErrorLogDetail struct {
 // OpsAdminErrorLogDetail is returned only by the administrator detail handler.
 // Keep the shared/user repository result structurally unable to carry this field.
 type OpsAdminErrorLogDetail struct {
+	RequestObservation *requestobservation.Snapshot `json:"request_observation,omitempty"`
 	*OpsErrorLogDetail
 	AdminDiagnostic *OpsAdminDiagnostic `json:"admin_diagnostic,omitempty"`
+	AsyncTask       *OpsAsyncTask       `json:"async_task,omitempty"`
+	DurationMs      *int64              `json:"duration_ms,omitempty"`
 }
 
 type OpsErrorLogFilter struct {

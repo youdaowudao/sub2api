@@ -60,7 +60,7 @@ func (c *wsReadCredit) take() *bodyMemoryReservation {
 // BeginWSRequestBodyMemory uses the original shared budget, a WS category
 // inside it, and bounded first-message reading credit. It must run before accepting
 // a socket. No capacity is allocated for the unsent first message.
-func BeginWSRequestBodyMemory(ctx context.Context, limit int64) (context.Context, func(), error) {
+func BeginWSRequestBodyMemory(ctx context.Context, limit int64, userIDs ...int64) (context.Context, func(), error) {
 	parent, _ := ctx.Value(bodyMemoryReservationKey{}).(*bodyMemoryReservation)
 	if parent == nil {
 		return ctx, func() {}, nil
@@ -75,10 +75,14 @@ func BeginWSRequestBodyMemory(ctx context.Context, limit int64) (context.Context
 	if closed {
 		return ctx, func() {}, ErrRequestBodyMemoryBudget
 	}
-	r := &bodyMemoryReservation{budget: parent.budget, ws: true}
+	connection := &wsBodyMemoryConnection{}
+	if len(userIDs) > 0 {
+		connection.userID = userIDs[0]
+	}
+	r := &bodyMemoryReservation{budget: parent.budget, conn: connection}
 	root := context.WithValue(ctx, bodyMemoryReservationKey{}, r)
 	n = min(n, int64(requestBodyReadMaxInitCap))
-	creditReservation := &bodyMemoryReservation{budget: r.budget, ws: true}
+	creditReservation := &bodyMemoryReservation{budget: r.budget, conn: connection}
 	creditCtx := context.WithValue(root, bodyMemoryReservationKey{}, creditReservation)
 	if err := ReserveRequestBodyMemory(creditCtx, n); err != nil {
 		return ctx, func() {}, err
@@ -97,7 +101,7 @@ func HasWSRequestBodyMemory(ctx context.Context) bool {
 		return false
 	}
 	r, _ := ctx.Value(bodyMemoryReservationKey{}).(*bodyMemoryReservation)
-	return r != nil && r.ws
+	return r != nil && r.conn != nil
 }
 
 // WSBodyMemoryOwner holds one independent allocation. Hold transfers a shared
@@ -172,10 +176,10 @@ func ReadWSBody(ctx context.Context, reader io.Reader, limit int64) (data []byte
 		return nil, nil, err
 	}
 	parent, _ := ctx.Value(bodyMemoryReservationKey{}).(*bodyMemoryReservation)
-	if parent == nil || !parent.ws {
+	if parent == nil || parent.conn == nil {
 		return nil, nil, ErrRequestBodyMemoryBudget
 	}
-	r := &bodyMemoryReservation{budget: parent.budget, ws: true}
+	r := &bodyMemoryReservation{budget: parent.budget, conn: parent.conn}
 	credit, _ := ctx.Value(wsReadCreditKey{}).(*wsReadCredit)
 	var prepaid int64
 	if credit != nil {

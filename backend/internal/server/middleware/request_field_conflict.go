@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"net/http"
 	"strings"
 
@@ -65,7 +66,21 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 
 		var field string
 		var conflict bool
-		if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 || isOpenAISpeechRoute(c.FullPath()) {
+		if observation := requestobservation.FromRequest(c.Request); observation != nil {
+			var input *requestobservation.Input
+			if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 || isOpenAISpeechRoute(c.FullPath()) {
+				scope, release := httputil.WithRequestBodyMemoryScope(c.Request.Context())
+				field, conflict, input, err = requestmodel.InspectResponsesInput(c.GetHeader("Content-Type"), body, func(n int64) error { return httputil.ReserveRequestBodyMemory(scope, n) })
+				release()
+			} else {
+				field, conflict, input, err = requestmodel.InspectResponsesInput(c.GetHeader("Content-Type"), body, nil)
+			}
+			observation.Receive(int64(len(body)), input)
+			if err != nil {
+				RejectRequestBodyMemoryOverload(c, err)
+				return
+			}
+		} else if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 || isOpenAISpeechRoute(c.FullPath()) {
 			scope, release := httputil.WithRequestBodyMemoryScope(c.Request.Context())
 			field, conflict, err = requestmodel.ConflictingFieldWithMemory(c.GetHeader("Content-Type"), body, func(n int64) error { return httputil.ReserveRequestBodyMemory(scope, n) })
 			release()

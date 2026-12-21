@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"net/http"
 	"net/url"
 	"strings"
@@ -1053,6 +1054,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			return rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), payload)
 		},
 	}
+	observation := requestobservation.From(ctx)
 	policyClientConn := &openAIWSPolicyEnforcingFrameConn{
 		inner: clientFrameConn,
 		// 注意线程安全：filter 仅在 runClientToUpstream 这一条
@@ -1078,8 +1080,21 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			// passthrough 原样转发 session.update 等所有客户端事件；任何帧内的重复
 			// 字段都会让网关（gjson 取首个、sjson 只改首个）与上游读到不同的值
 			// （GHSA-p3r4-jcm3-2hph），在读取任何字段之前拒绝。
-			if field, conflict := requestmodel.ConflictingField("application/json", payload); conflict {
-				return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
+			var field string
+			var conflict bool
+			var input *requestobservation.Input
+			rawBytes := int64(len(payload))
+			if observation != nil {
+				var scanErr error
+				field, conflict, input, scanErr = requestmodel.InspectResponsesInput("application/json", payload, nil)
+				if scanErr != nil {
+					return payload, nil, observation.Rejected(rawBytes, nil, scanErr)
+				}
+			} else {
+				field, conflict = requestmodel.ConflictingField("application/json", payload)
+			}
+			if conflict {
+				return payload, nil, observation.Rejected(rawBytes, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil))
 			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			isResponseCreate := eventType == "response.create"
@@ -1089,8 +1104,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				responseCreateAt = time.Now()
 				if !turnLifecycle.beginResponseCreate(clientFrameConn.markTurnStarted) {
 					err := errors.New("overlapping response.create is not supported")
-					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
+					return payload, nil, observation.Rejected(rawBytes, input, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err))
 				}
+				observation.BeginTurn(responseCreateAt)
+				observation.Receive(rawBytes, input)
+				observation.Confirm(rawBytes)
 				defer func() {
 					if !acceptedTurn {
 						turnLifecycle.cancelResponseCreate()
@@ -1298,6 +1316,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	}
 	upstreamFirstMessageSent := false
 	firstWriteCtx, cancelFirstWrite := context.WithTimeout(ctx, s.openAIWSWriteTimeout())
+	observation.Attempt("ws", int64(len(firstClientMessage)))
 	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, firstClientMessage)
 	cancelFirstWrite()
 	if firstWriteErr != nil {
@@ -1341,9 +1360,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		UpstreamConn:       relayUpstreamFrameConn,
 		FirstClientMessage: firstClientMessage,
 		Options: openaiwsv2.RelayOptions{
-			WriteTimeout:       s.openAIWSWriteTimeout(),
-			FirstTurnStartedAt: firstTurnStartedAt,
-			IsFirstTokenEvent:  openAIWSFirstTokenEventFunc(s.openAITTFTMode(ctx)),
+			WriteTimeout:          s.openAIWSWriteTimeout(),
+			FirstTurnStartedAt:    firstTurnStartedAt,
+			OnResponseCreateWrite: func(n int) { observation.Attempt("ws", int64(n)) },
+			IsFirstTokenEvent:     openAIWSFirstTokenEventFunc(s.openAITTFTMode(ctx)),
 			TakeNextTurnStartedAt: func() time.Time {
 				startedAt := acceptedTurnStartedAt.Swap(nil)
 				if startedAt == nil {
@@ -1376,7 +1396,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 				turnRequestModel, turnUpstreamModel := usageMeta.turnModels(turn.RequestModel)
 				turnResult := &OpenAIForwardResult{
-					RequestID: turn.RequestID,
+					RequestObservation:         observation.Freeze(),
+					RequestObservationResolved: true,
+					RequestID:                  turn.RequestID,
 					Usage: OpenAIUsage{
 						InputTokens:              turn.Usage.InputTokens,
 						ImageInputTokens:         turn.Usage.ImageInputTokens,
@@ -1443,6 +1465,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				// Match the handler close path and stay within the WebSocket control
 				// frame limit; an oversized reason makes coder/websocket skip the
 				// close frame, leaving the client with EOF instead of the status code.
+				if hooks != nil && hooks.BeforeQuotaClose != nil && IsWSConnectionOrUserBudgetExceeded(exit.Err) {
+					hooks.BeforeQuotaClose(exit.Err)
+				}
 				reason = truncateString(reason, 120)
 				_ = clientConn.Close(status, reason)
 				_ = clientConn.CloseNow()
@@ -1558,6 +1583,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		)
 		// 正常路径按 terminal 事件逐 turn 已回调；仅在零 turn 场景兜底回调一次。
 		if turnCount == 0 && hooks != nil && hooks.AfterTurn != nil {
+			result.RequestObservationResolved = true
+			if snap := observation.Freeze(); snap != nil && snap.WSTurn == 1 {
+				result.RequestObservation = snap
+			}
 			if hooks.TurnStarted != nil {
 				hooks.TurnStarted(1, time.Now().Add(-result.Duration))
 			}

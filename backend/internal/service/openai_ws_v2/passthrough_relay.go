@@ -71,6 +71,7 @@ type RelayExit struct {
 }
 
 type RelayOptions struct {
+	OnResponseCreateWrite           func(int)
 	WriteTimeout                    time.Duration
 	IdleTimeout                     time.Duration
 	UpstreamDrainTimeout            time.Duration
@@ -231,6 +232,9 @@ func Relay(
 			// Reset before the write so an immediate upstream response cannot race
 			// with the transport returning from WriteFrame.
 			state.turnWroteDownstream.Store(false)
+			if options.OnResponseCreateWrite != nil {
+				options.OnResponseCreateWrite(len(payload))
+			}
 		}
 		err := writeUpstream(msgType, payload)
 		if err != nil && isResponseCreate {

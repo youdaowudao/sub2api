@@ -370,6 +370,12 @@ export async function getBatchApiKeysUsage(
 }
 
 export interface WSIngressRuntimeStatus {
+  ws_connection_budget_limit_bytes?: number
+  ws_user_budget_limit_bytes?: number
+  accepted_connections_total?: number
+  message_size_closes_total?: number
+  http_bridge_rounds_total?: number
+  retry_metrics?: { retry_attempts_total: number; retry_backoff_ms_total: number; retry_exhausted_total: number; non_retryable_fast_fallback_total: number }
   sampled_at: string
   enabled: boolean
   config_state: 'ready' | 'degraded'

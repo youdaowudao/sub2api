@@ -5,7 +5,6 @@ const auth = vi.hoisted(() => ({ checkAuth: vi.fn(), isAuthenticated: false, isA
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ backendModeEnabled: false }) }))
 vi.mock('@/stores/adminSettings', () => ({ useAdminSettingsStore: () => ({}) }))
-vi.mock('@/stores/adminCompliance', () => ({ useAdminComplianceStore: () => ({}) }))
 vi.mock('@/composables/useNavigationLoading', () => ({
   useNavigationLoadingState: () => ({ startNavigation: vi.fn(), endNavigation: vi.fn() })
 }))

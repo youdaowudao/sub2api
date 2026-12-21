@@ -42,16 +42,12 @@ func RegisterAdminRoutes(
 		gin.HandlerFunc(adminAuth),
 		panelRateLimiter.Global(),
 		gin.HandlerFunc(auditLog),
-		middleware.AdminComplianceGuard(settingService),
 		h.Admin.Account.ScopedAdminKeyAccounts,
 	}
 	admin := v1.Group("/admin", common...)
 	accountAdmin := accountRouteGroup{group: v1.Group("/admin"), common: common, account: h.Admin.Account}
 	registerExistingScopedAccountRoutes(accountAdmin, h)
 	{
-		// 部署与运营合规确认
-		registerAdminComplianceRoutes(admin, h)
-
 		// 仪表盘
 		registerDashboardRoutes(admin, h)
 
@@ -177,14 +173,6 @@ func registerAuditLogRoutes(admin *gin.RouterGroup, h *handler.Handlers, _ middl
 		auditLogs.GET("/:id", h.Admin.AuditLog.Get)
 		// 清空需现场 TOTP 校验（在 handler 内强制），不复用 step-up sudo 窗口
 		auditLogs.POST("/clear", h.Admin.AuditLog.Clear)
-	}
-}
-
-func registerAdminComplianceRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
-	compliance := admin.Group("/compliance")
-	{
-		compliance.GET("", h.Admin.Compliance.GetStatus)
-		compliance.POST("/accept", h.Admin.Compliance.Accept)
 	}
 }
 

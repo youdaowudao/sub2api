@@ -100,18 +100,13 @@ describe('OpsErrorLogTable 账号屏蔽', () => {
     [{ code: 500, reason: 'USER_ACCOUNT_BLOCK_DURATION_READ_FAILED' }, '屏蔽未执行，请稍后重试'],
     [{ reason: 'USER_ACCOUNT_BLOCK_INVALID_ID' }, '用户或账号编号无效'],
     [{ code: 500, message: 'internal error' }, '暂时无法确认操作结果'],
-    [{ reason: 'ADMIN_COMPLIANCE_ACK_REQUIRED' }, ''],
   ])('handles failure %j and re-enables the action', async (error, message) => {
     mock.create.mockRejectedValue(error)
     const [button] = blockButtons(mountTable())
     await button.trigger('click')
     await flushPromises()
-    if (message) {
-      expect(mock.error).toHaveBeenCalledWith(expect.stringContaining(message))
-      expect(mock.error.mock.calls[0][0]).not.toContain('internal error')
-    } else {
-      expect(mock.error).not.toHaveBeenCalled()
-    }
+    expect(mock.error).toHaveBeenCalledWith(expect.stringContaining(message))
+    expect(mock.error.mock.calls[0][0]).not.toContain('internal error')
     expect(mock.success).not.toHaveBeenCalled()
     expect(button.attributes('disabled')).toBeUndefined()
   })

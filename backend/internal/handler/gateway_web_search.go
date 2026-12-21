@@ -140,6 +140,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 	var account *service.Account
 	var accountReleaseFunc func()
 	var nativeResp *websearch.SearchResponse
+	var upstreamHeaders http.Header
 	var providerName string
 	var err error
 
@@ -191,9 +192,9 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 		accountReleaseFunc = release
 
 		if isXSearch {
-			nativeResp, providerName, err = h.doGrokNativeXSearch(c.Request.Context(), c, account, req, searchModel, maxResults)
+			nativeResp, providerName, upstreamHeaders, err = h.doGrokNativeXSearch(c.Request.Context(), c, account, req, searchModel, maxResults)
 		} else {
-			nativeResp, providerName, err = h.doGrokNativeWebSearch(c.Request.Context(), c, account, req.Query, maxResults, searchModel)
+			nativeResp, providerName, upstreamHeaders, err = h.doGrokNativeWebSearch(c.Request.Context(), c, account, req.Query, maxResults, searchModel)
 		}
 		if err == nil {
 			break
@@ -245,10 +246,11 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 	h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 		if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 			Result: &service.ForwardResult{
-				RequestID:   searchRequestID,
-				Model:       "grok-" + strings.ReplaceAll(searchLabel, "_", "-"),
-				SearchCount: 1,
-				Duration:    0,
+				RequestID:       searchRequestID,
+				UpstreamHeaders: upstreamHeaders,
+				Model:           "grok-" + strings.ReplaceAll(searchLabel, "_", "-"),
+				SearchCount:     1,
+				Duration:        0,
 			},
 			APIKey:             apiKey,
 			User:               apiKey.User,
@@ -334,7 +336,7 @@ func (h *GatewayHandler) acquireWebSearchAccountSlot(
 
 // doGrokNativeWebSearch executes web search using the Grok account's native capability
 // by calling the responses endpoint with web_search tool, then normalizes sources to unified format.
-func (h *GatewayHandler) doGrokNativeWebSearch(ctx context.Context, c *gin.Context, account *service.Account, query string, maxResults int, model string) (*websearch.SearchResponse, string, error) {
+func (h *GatewayHandler) doGrokNativeWebSearch(ctx context.Context, c *gin.Context, account *service.Account, query string, maxResults int, model string) (*websearch.SearchResponse, string, http.Header, error) {
 	maxResults = normalizeGrokWebSearchMaxResults(maxResults)
 
 	// Build a minimal responses request that triggers Grok web search tool.
@@ -349,9 +351,9 @@ func (h *GatewayHandler) doGrokNativeWebSearch(ctx context.Context, c *gin.Conte
 	}
 	bodyBytes, _ := json.Marshal(searchBody)
 
-	respBytes, err := h.gatewayService.DoGrokNativeResponsesJSON(ctx, account, bodyBytes)
+	respBytes, headers, err := h.gatewayService.DoGrokNativeResponsesJSON(ctx, account, bodyBytes)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 
 	// Extract sources from Grok responses output.
@@ -361,24 +363,24 @@ func (h *GatewayHandler) doGrokNativeWebSearch(ctx context.Context, c *gin.Conte
 	return &websearch.SearchResponse{
 		Results: results,
 		Query:   query,
-	}, "grok-native", nil
+	}, "grok-native", headers, nil
 }
 
-func (h *GatewayHandler) doGrokNativeXSearch(ctx context.Context, c *gin.Context, account *service.Account, req grokStandaloneSearchRequest, model string, maxResults int) (*websearch.SearchResponse, string, error) {
+func (h *GatewayHandler) doGrokNativeXSearch(ctx context.Context, c *gin.Context, account *service.Account, req grokStandaloneSearchRequest, model string, maxResults int) (*websearch.SearchResponse, string, http.Header, error) {
 	maxResults = normalizeGrokWebSearchMaxResults(maxResults)
 	bodyBytes, err := buildGrokXSearchResponsesBody(req, model)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
-	respBytes, err := h.gatewayService.DoGrokNativeResponsesJSON(ctx, account, bodyBytes)
+	respBytes, headers, err := h.gatewayService.DoGrokNativeResponsesJSON(ctx, account, bodyBytes)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	results := extractGrokWebSearchSources(respBytes, maxResults)
 	return &websearch.SearchResponse{
 		Results: results,
 		Query:   req.Query,
-	}, "grok-native", nil
+	}, "grok-native", headers, nil
 }
 
 func normalizeGrokWebSearchMaxResults(maxResults int) int {

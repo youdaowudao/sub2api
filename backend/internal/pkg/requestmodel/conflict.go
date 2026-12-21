@@ -2,6 +2,8 @@ package requestmodel
 
 import (
 	"bytes"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"hash/maphash"
 	"io"
 	"mime"
@@ -72,12 +74,25 @@ func ConflictingField(contentType string, body []byte) (string, bool) {
 // ConflictingFieldWithMemory uses the same scanner with optional allocation
 // accounting for large video input; exhausted quota terminates the scan.
 func ConflictingFieldWithMemory(contentType string, body []byte, reserve func(int64) error) (string, bool, error) {
+	return inspectConflicts(contentType, body, reserve, nil)
+}
+
+// InspectResponsesInput collects the summary within the original conflict scan.
+func InspectResponsesInput(contentType string, body []byte, reserve func(int64) error) (string, bool, *requestobservation.Input, error) {
+	observation := &responsesScan{}
+	field, conflict, err := inspectConflicts(contentType, body, reserve, observation)
+	if !observation.complete || conflict || err != nil {
+		return field, conflict, nil, err
+	}
+	return field, conflict, observation.finish(), err
+}
+func inspectConflicts(contentType string, body []byte, reserve func(int64) error, observation *responsesScan) (string, bool, error) {
 	// 两种解读都要检查：JSON handler 不看请求头，按 JSON 读首个值；multipart
 	// handler 按 boundary 解析，并跳过首个 boundary 之前的前导内容（RFC 2046
 	// preamble），前导内容可以是任意 JSON。
 	looksJSON := LooksLikeJSON(TrimUTF8BOM(body))
 	if looksJSON {
-		field, conflict, err := scanDuplicateMemberWithMemory(TrimUTF8BOM(body), reserve)
+		field, conflict, err := scanDuplicateMemberWithMemory(TrimUTF8BOM(body), reserve, observation)
 		if err != nil || conflict {
 			return field, conflict, err
 		}
@@ -159,7 +174,12 @@ func scanDuplicateMember(body []byte) (string, bool) {
 	field, conflict, _ := scanDuplicateMemberWithMemory(body, nil)
 	return field, conflict
 }
-func scanDuplicateMemberWithMemory(body []byte, reserve func(int64) error) (string, bool, error) {
+func scanDuplicateMemberWithMemory(body []byte, reserve func(int64) error, observations ...*responsesScan) (string, bool, error) {
+	var observation *responsesScan
+	if len(observations) > 0 {
+		observation = observations[0]
+	}
+	complete := true
 	s := duplicateScanner{body: body, reserve: reserve}
 	s.hash.SetSeed(conflictHashSeed)
 	overflow := 0 // 超过 maxConflictDepth 后未闭合的括号数
@@ -168,19 +188,29 @@ func scanDuplicateMemberWithMemory(body []byte, reserve func(int64) error) (stri
 		case '{', '[':
 			if overflow > 0 || len(s.stack) >= maxConflictDepth {
 				overflow++
+				complete = false
 			} else {
 				s.push(c == '{')
+				if observation != nil && s.err == nil {
+					observation.push(&s, i)
+				}
 			}
 			i++
 		case '}', ']':
 			if overflow > 0 {
 				overflow--
 			} else if n := len(s.stack); n > 0 {
+				if observation != nil {
+					observation.pop(&s, i)
+				}
 				if top := s.stack[n-1]; top.object {
 					s.hashes = s.hashes[:top.hashStart]
 				}
 				s.stack = s.stack[:n-1]
 				if n == 1 {
+					if observation != nil {
+						observation.complete = complete
+					}
 					return "", false, nil
 				}
 			}
@@ -207,6 +237,8 @@ func scanDuplicateMemberWithMemory(body []byte, reserve func(int64) error) (stri
 					}
 					return path, true, nil
 				}
+			} else if observation != nil && overflow == 0 && n > 0 && s.stack[n-1].object {
+				observation.value(&s, body[i+1:end], escaped)
 			}
 			i = end + 1
 		default:

@@ -47,10 +47,21 @@ type wsMeasureText struct {
 type wsMeasureItem struct {
 	text      wsMeasureText
 	assistant int
+	image     bool
+	tool      bool
+	call      bool
+	callID    int
 }
 
 func wsMeasureAppendItem(dst []byte, item wsMeasureItem) []byte {
-	if item.assistant == 0 {
+	if item.call {
+		return fmt.Appendf(dst, `{"type":"custom_tool_call","name":"fixture","call_id":"call_fixture_%02d","input":"read"}`, item.callID)
+	}
+	if item.tool {
+		dst = fmt.Appendf(dst, `{"type":"custom_tool_call_output","call_id":"call_fixture_%02d","output":[{"type":"input_image","image_url":"data:image/png;base64,`, item.callID)
+	} else if item.image {
+		dst = append(dst, `{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,`...)
+	} else if item.assistant == 0 {
 		dst = append(dst, `{"type":"message","role":"user","content":"`...)
 	} else {
 		dst = fmt.Appendf(dst, `{"id":"msg_measure_%02d","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"`, item.assistant)
@@ -59,6 +70,9 @@ func wsMeasureAppendItem(dst []byte, item wsMeasureItem) []byte {
 	dst = dst[:start+item.text.size]
 	for i := start; i < len(dst); i++ {
 		dst[i] = item.text.letter
+	}
+	if item.image || item.tool {
+		return append(dst, `"}]}`...)
 	}
 	if item.assistant == 0 {
 		return append(dst, `"}`...)
@@ -75,6 +89,12 @@ func wsMeasureFrame(items []wsMeasureItem, previous string) []byte {
 	out = append(out, `{"type":"response.create","model":"gpt-5.1","stream":true`...)
 	if previous != "" {
 		out = fmt.Appendf(out, `,"previous_response_id":%q`, previous)
+	}
+	for _, item := range items {
+		if item.image || item.tool || item.call {
+			out = append(out, `,"tools":[{"type":"custom","name":"fixture"}]`...)
+			break
+		}
 	}
 	out = append(out, `,"input":[`...)
 	for i, item := range items {
@@ -108,7 +128,7 @@ func wsMeasureConversation() []wsMeasureItem {
 	return items
 }
 
-// The bridge's ordinary map re-encoding writes sorted keys. Independently
+// The bridge preserves the wire format of unchanged input items. Independently
 // generate the expected complete wire digest with only a small repeated block,
 // including every item, role, ID, output field and envelope byte.
 func wsMeasureExpectedBody(items []wsMeasureItem) (int64, [32]byte) {
@@ -116,14 +136,26 @@ func wsMeasureExpectedBody(items []wsMeasureItem) (int64, [32]byte) {
 	var length int64
 	write := func(part string) { n, _ := io.WriteString(h, part); length += int64(n) }
 	write(`{"input":[`)
+	hasTools := false
 	for i, item := range items {
 		if i != 0 {
 			write(",")
 		}
-		if item.assistant == 0 {
-			write(`{"content":"`)
+		if item.call {
+			hasTools = true
+			write(fmt.Sprintf(`{"arguments":"{\"input\":\"read\"}","call_id":"call_fixture_%02d","name":"fixture","type":"function_call"}`, item.callID))
+			continue
+		}
+		if item.tool {
+			hasTools = true
+			write(fmt.Sprintf(`{"call_id":"call_fixture_%02d","output":[{"type":"input_image","image_url":"data:image/png;base64,`, item.callID))
+		} else if item.image {
+			hasTools = true
+			write(`{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,`)
+		} else if item.assistant == 0 {
+			write(`{"type":"message","role":"user","content":"`)
 		} else {
-			write(`{"content":[{"annotations":[],"text":"`)
+			write(fmt.Sprintf(`{"id":"msg_measure_%02d","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"`, item.assistant))
 		}
 		block := strings.Repeat(string(item.text.letter), min(item.text.size, 32<<10))
 		for left := item.text.size; left > 0; {
@@ -131,13 +163,21 @@ func wsMeasureExpectedBody(items []wsMeasureItem) (int64, [32]byte) {
 			write(block[:n])
 			left -= n
 		}
-		if item.assistant == 0 {
-			write(`","role":"user","type":"message"}`)
+		if item.tool {
+			write(`"}],"type":"function_call_output"}`)
+		} else if item.image {
+			write(`"}]}`)
+		} else if item.assistant == 0 {
+			write(`"}`)
 		} else {
-			write(fmt.Sprintf(`","type":"output_text"}],"id":"msg_measure_%02d","role":"assistant","status":"completed","type":"message"}`, item.assistant))
+			write(`","annotations":[]}]}`)
 		}
 	}
-	write(`],"model":"gpt-5.1","stream":true}`)
+	write(`],"model":"gpt-5.1","stream":true`)
+	if hasTools {
+		write(`,"tools":[{"name":"fixture","parameters":{"type":"object","properties":{"input":{"type":"string","description":"The raw input for this tool, passed through verbatim."}},"required":["input"]},"type":"function"}]`)
+	}
+	write("}")
 	var sum [32]byte
 	copy(sum[:], h.Sum(nil))
 	return length, sum
@@ -281,21 +321,7 @@ func (c *wsMeasureCache) SetSessionAccountID(_ context.Context, _ int64, key str
 }
 
 func wsMeasureBudgetUsed(budget *pkghttputil.BodyMemoryBudget) int64 {
-	// Called only at a checkpoint with no concurrent body allocation. Probing
-	// reserves bookkeeping bytes, not physical memory, and immediately refunds.
-	ctx, release := pkghttputil.WithRequestBodyMemoryBudget(context.Background(), budget)
-	defer release()
-	lo, hi := int64(0), wsMeasureB
-	for lo < hi {
-		mid := lo + (hi-lo+1)/2
-		if pkghttputil.ReserveRequestBodyMemory(ctx, mid) == nil {
-			pkghttputil.ReleaseRequestBodyMemory(ctx, mid)
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	return wsMeasureB - lo
+	return budget.Snapshot().Used
 }
 
 func wsMeasureRSS() int64 {
@@ -338,9 +364,11 @@ func wsMeasureCgroupValue(t *testing.T, root, name string) string {
 }
 
 type wsMeasureSampler struct {
-	mu   sync.Mutex
-	heap uint64
-	rss  int64
+	mu     sync.Mutex
+	heap   uint64
+	rss    int64
+	wsPeak int64
+	budget *pkghttputil.BodyMemoryBudget
 }
 
 func (s *wsMeasureSampler) sample() {
@@ -350,16 +378,17 @@ func (s *wsMeasureSampler) sample() {
 	rss := wsMeasureRSS()
 	s.heap = max(s.heap, stats.HeapAlloc)
 	s.rss = max(s.rss, rss)
+	s.wsPeak = max(s.wsPeak, s.budget.Snapshot().WSUsed)
 	s.mu.Unlock()
 }
-func (s *wsMeasureSampler) reset() { s.mu.Lock(); s.heap = 0; s.rss = 0; s.mu.Unlock() }
-func (s *wsMeasureSampler) peak() (uint64, int64) {
+func (s *wsMeasureSampler) reset() { s.mu.Lock(); s.heap = 0; s.rss = 0; s.wsPeak = 0; s.mu.Unlock() }
+func (s *wsMeasureSampler) peak() (uint64, int64, int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.heap, s.rss
+	return s.heap, s.rss, s.wsPeak
 }
 
-func wsMeasureCheckpoint(t *testing.T, name string, budget *pkghttputil.BodyMemoryBudget, gc bool) {
+func wsMeasureCheckpoint(t *testing.T, name string, budget *pkghttputil.BodyMemoryBudget, connectionLimit int64, gc bool) {
 	t.Helper()
 	if gc {
 		runtime.GC()
@@ -367,7 +396,9 @@ func wsMeasureCheckpoint(t *testing.T, name string, budget *pkghttputil.BodyMemo
 	var stats runtime.MemStats
 	runtime.ReadMemStats(&stats)
 	used := wsMeasureBudgetUsed(budget)
-	require.LessOrEqual(t, used, wsMeasureB/2)
+	snapshot := budget.Snapshot()
+	require.LessOrEqual(t, snapshot.WSUsed, connectionLimit)
+	t.Logf("WS_MEMORY ledger total=%d/%d ws=%d connection_limit=%d", snapshot.Used, snapshot.Limit, snapshot.WSUsed, connectionLimit)
 	var inUse int64
 	if gc {
 		n, _ := runtime.MemProfile(nil, false)
@@ -385,28 +416,51 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 	if os.Getenv("SUB2API_WS_BODY_MEMORY_MEASURE") != "1" {
 		t.Skip("explicit bounded CI measurement only")
 	}
+	preset := os.Getenv("SUB2API_WS_BODY_MEMORY_PRESET")
+	total, ws, connection, user, readLimit, cgroupLimit := wsMeasureB, wsMeasureB/2, wsMeasureB/2, wsMeasureB/2, wsMeasureL, wsMeasureLimit
+	rounds, itemsPerRound := 4, 1
+	switch preset {
+	case "default":
+		total, ws, connection, user, readLimit, cgroupLimit = 3<<30, 2<<30, 768<<20, 1<<30, 256<<20, 4<<30
+		itemsPerRound = 4
+	case "large":
+		total, ws, connection, user, readLimit, cgroupLimit = 6<<30, 4608<<20, 1536<<20, 2304<<20, 256<<20, 4<<30
+		rounds, itemsPerRound = 6, 4
+	case "":
+	default:
+		t.Fatalf("unknown measurement preset %q", preset)
+	}
 	root := wsMeasureCgroup(t)
-	require.Equal(t, strconv.FormatInt(wsMeasureLimit, 10), wsMeasureCgroupValue(t, root, "memory.max"))
+	require.Equal(t, strconv.FormatInt(cgroupLimit, 10), wsMeasureCgroupValue(t, root, "memory.max"))
 	require.Equal(t, "0", wsMeasureCgroupValue(t, root, "memory.swap.max"))
 	cpu := strings.Fields(wsMeasureCgroupValue(t, root, "cpu.max"))
 	require.Len(t, cpu, 2)
 	require.Equal(t, cpu[1], cpu[0])
 	require.Equal(t, 1, runtime.GOMAXPROCS(0))
-	t.Logf("WS_MEMORY config go=%s memory_max=%d cpu_max=%s B=%d L=%d first_message_seconds=30", runtime.Version(), wsMeasureLimit, strings.Join(cpu, " "), wsMeasureB, wsMeasureL)
+	t.Logf("WS_MEMORY config go=%s memory_max=%d cpu_max=%s B=%d L=%d first_message_seconds=30 W=%d S=%d U=%d", runtime.Version(), cgroupLimit, strings.Join(cpu, " "), total, readLimit, ws, connection, user)
 	gin.SetMode(gin.TestMode)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	budget := pkghttputil.NewBodyMemoryBudget(wsMeasureB)
+	budget := pkghttputil.NewBodyMemoryBudget(total)
+	if preset != "" {
+		// This opt-in fixture shares helpers with RED tests that compile against
+		// the old public budget API. Only the new preset mode needs SetLimits.
+		setter, ok := any(budget).(interface {
+			SetLimits(int64, int64, int64, int64) bool
+		})
+		require.True(t, ok, "preset measurement requires independent WS limits")
+		require.True(t, setter.SetLimits(total, ws, connection, user))
+	}
 	fixtureCache := &wsMeasureCache{ctx: ctx, commits: make(chan chan struct{})}
 	upstream := &wsMeasureUpstream{ctx: ctx, observed: make(chan wsMeasureUpstreamObservation)}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Default.RateMultiplier = 1
-	cfg.Gateway.RequestBodyMemoryBudgetBytes = wsMeasureB
+	cfg.Gateway.RequestBodyMemoryBudgetBytes = total
 	cfg.Gateway.OpenAIWS.Enabled = true
 	cfg.Gateway.OpenAIWS.APIKeyEnabled = true
 	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
 	cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
-	cfg.Gateway.OpenAIWS.ClientReadLimitBytes = wsMeasureL
+	cfg.Gateway.OpenAIWS.ClientReadLimitBytes = readLimit
 	cfg.Gateway.OpenAIWS.ClientFirstMessageTimeoutSeconds = 30
 	cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 30
 	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 30
@@ -419,7 +473,7 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 	defer billingCache.Stop()
 	cache := &concurrencyCacheMock{acquireUserSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil }, acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil }}
 	concurrency := service.NewConcurrencyService(cache)
-	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 8)}
+	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 16)}
 	gateway := service.NewOpenAIGatewayService(accountRepo, usageRepo, nil, nil, nil, nil, fixtureCache, cfg, nil, concurrency, service.NewBillingService(cfg, nil), nil, billingCache, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
 	defer gateway.CloseOpenAIWSPool()
 	handler := &OpenAIGatewayHandler{cfg: cfg, gatewayService: gateway, billingCacheService: billingCache, apiKeyService: &service.APIKeyService{}, concurrencyHelper: NewConcurrencyHelper(concurrency, SSEPingFormatNone, time.Second)}
@@ -428,7 +482,7 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 	httpDone := make(chan struct{}, 1)
 	httpGates := make(chan *wsMeasureHTTPGate, 1)
 	router := gin.New()
-	router.Use(middleware.RequestBodyLimit(wsMeasureL, budget))
+	router.Use(middleware.RequestBodyLimit(readLimit, budget))
 	router.GET("/v1/responses", func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
@@ -464,7 +518,23 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 	// Keep fixture data in descriptors. The client writes each frame then drops
 	// its allocation; the same full-frame content is constructed for reconnect.
 	items := wsMeasureConversation()
-	require.Equal(t, wsMeasureBytes, len(wsMeasureFrame(items, "")))
+	if preset == "" {
+		require.Equal(t, wsMeasureBytes, len(wsMeasureFrame(items, "")))
+	} else {
+		items = nil
+		for round := 0; round < rounds; round++ {
+			if round > 0 {
+				items = append(items, wsMeasureOutput(round))
+			}
+			for i := 0; i < itemsPerRound; i++ {
+				tool := i == 0
+				if tool {
+					items = append(items, wsMeasureItem{call: true, callID: round + 1})
+				}
+				items = append(items, wsMeasureItem{text: wsMeasureText{letter: byte('a' + round*itemsPerRound + i), size: 10822360}, image: !tool, tool: tool, callID: round + 1})
+			}
+		}
+	}
 	httpProbe := func(overlap bool) error {
 		started := time.Now()
 		payload := wsMeasureFrame(items, "")
@@ -510,7 +580,7 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 		}
 		require.Zero(t, wsMeasureBudgetUsed(budget), "all body reservations returned")
 	}
-	sampler := &wsMeasureSampler{}
+	sampler := &wsMeasureSampler{budget: budget}
 	stopSamples := make(chan struct{})
 	var sampleWG sync.WaitGroup
 	sampleWG.Add(1)
@@ -528,12 +598,12 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 		}
 	}()
 	defer func() { close(stopSamples); sampleWG.Wait() }()
-	wsMeasureCheckpoint(t, "empty", budget, true)
+	wsMeasureCheckpoint(t, "empty", budget, connection, true)
 	conn := dial()
 	defer conn.CloseNow()
-	wsMeasureCheckpoint(t, "handshake", budget, true)
+	wsMeasureCheckpoint(t, "handshake", budget, connection, true)
 	closeConn(conn)
-	wsMeasureCheckpoint(t, "handshake_closed", budget, true)
+	wsMeasureCheckpoint(t, "handshake_closed", budget, connection, true)
 	conn = dial()
 	defer conn.CloseNow()
 	turn := func(conn *coderws.Conn, frameItems, expected []wsMeasureItem, previous string, index int, parallelHTTP bool) {
@@ -565,13 +635,22 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 		var obs wsMeasureUpstreamObservation
 		select {
 		case obs = <-upstream.observed:
+		case <-done:
+			readCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+			_, _, closeErr := conn.Read(readCtx)
+			stop()
+			t.Fatalf("fake upstream did not receive turn %d: client close %v, budget=%+v", index, closeErr, budget.Snapshot())
+		case <-time.After(60 * time.Second):
+			t.Fatalf("fake upstream did not receive turn %d within 60s, budget=%+v", index, budget.Snapshot())
 		case <-ctx.Done():
 			t.Fatal("fake upstream did not receive generation")
 		}
 		require.Equal(t, index, obs.turn)
-		want := make([]wsMeasureText, len(expected))
-		for i, item := range expected {
-			want[i] = item.text
+		want := make([]wsMeasureText, 0, len(expected))
+		for _, item := range expected {
+			if item.text.size >= 32 {
+				want = append(want, item.text)
+			}
 		}
 		require.Equal(t, want, obs.texts, "complete text and output history must be in order")
 		wantLength, wantHash := wsMeasureExpectedBody(expected)
@@ -590,7 +669,7 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 				t.Fatal("concurrent HTTP probe did not finish")
 			}
 		}
-		wsMeasureCheckpoint(t, fmt.Sprintf("turn_%d_active", index), budget, false)
+		wsMeasureCheckpoint(t, fmt.Sprintf("turn_%d_active", index), budget, connection, false)
 		close(obs.proceed)
 		readCtx, stop := context.WithTimeout(ctx, 30*time.Second)
 		defer stop()
@@ -608,32 +687,39 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("post-history commit checkpoint missing")
 		}
-		wsMeasureCheckpoint(t, fmt.Sprintf("turn_%d_idle", index), budget, true)
+		wsMeasureCheckpoint(t, fmt.Sprintf("turn_%d_idle", index), budget, connection, true)
 		if parallelHTTP {
 			require.NoError(t, httpProbe(false))
 		}
 		close(proceed)
-		heap, rss := sampler.peak()
-		t.Logf("WS_MEMORY turn=%d elapsed_ms=%d sampled_heap_peak_bytes=%d sampled_rss_peak_bytes=%d", index, time.Since(started).Milliseconds(), heap, rss)
+		heap, rss, wsPeak := sampler.peak()
+		t.Logf("WS_MEMORY turn=%d elapsed_ms=%d sampled_heap_peak_bytes=%d sampled_rss_peak_bytes=%d sampled_ws_peak_bytes=%d", index, time.Since(started).Milliseconds(), heap, rss, wsPeak)
 	}
-	for i := 0; i < 4; i++ {
+	start := 0
+	for i := 0; i < rounds; i++ {
 		previous := ""
 		if i > 0 {
 			previous = wsMeasureID(i)
 		}
-		turn(conn, items[i*2:i*2+1], items[:i*2+1], previous, i+1, i == 3)
+		end := start + itemsPerRound
+		if preset != "" {
+			end++
+		}
+		// The assistant item separates rounds and is not sent as part of an increment.
+		turn(conn, items[start:end], items[:end], previous, i+1, i == rounds-1)
+		start = end + 1
 	}
 	closeConn(conn)
-	wsMeasureCheckpoint(t, "incremental_closed", budget, true)
+	wsMeasureCheckpoint(t, "incremental_closed", budget, connection, true)
 	conn = dial()
 	defer conn.CloseNow()
-	turn(conn, items, items, "", 5, true)
+	turn(conn, items, items, "", rounds+1, true)
 	closeConn(conn)
-	wsMeasureCheckpoint(t, "reconnect_closed", budget, true)
-	require.Equal(t, 5, upstream.turn)
+	wsMeasureCheckpoint(t, "reconnect_closed", budget, connection, true)
+	require.Equal(t, rounds+1, upstream.turn)
 	peak, err := strconv.ParseInt(wsMeasureCgroupValue(t, root, "memory.peak"), 10, 64)
 	require.NoError(t, err)
-	require.Less(t, peak, wsMeasureLimit)
+	require.Less(t, peak, cgroupLimit)
 	events := wsMeasureCgroupValue(t, root, "memory.events")
 	require.Contains(t, "\n"+events+"\n", "\noom 0\n")
 	require.Contains(t, "\n"+events+"\n", "\noom_kill 0\n")
