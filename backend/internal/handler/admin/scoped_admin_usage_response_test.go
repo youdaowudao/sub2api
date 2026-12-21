@@ -67,7 +67,16 @@ func TestScopedAdminUsageListDoesNotGrantNestedResourceRead(t *testing.T) {
 					require.NotContains(t, item, field)
 				}
 			} else {
-				require.Contains(t, w.Body.String(), "private-api-key-secret")
+				require.NotContains(t, w.Body.String(), privateKey.Key)
+				var key struct {
+					ID   int64  `json:"id"`
+					Name string `json:"name"`
+					Key  string `json:"key"`
+				}
+				require.NoError(t, json.Unmarshal(item["api_key"], &key))
+				require.Equal(t, privateKey.ID, key.ID)
+				require.Equal(t, privateKey.Name, key.Name)
+				require.Equal(t, "priv********cret", key.Key)
 				require.Contains(t, w.Body.String(), "private-email@example.invalid")
 				require.Contains(t, item, "user")
 				require.Contains(t, item, "api_key")

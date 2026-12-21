@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -67,6 +69,89 @@ func setupAdminRouter() (*gin.Engine, *stubAdminService) {
 	router.GET("/api/v1/admin/redeem-codes/:id/stats", redeemHandler.GetStats)
 
 	return router, adminSvc
+}
+
+func TestAdminAPIKeyResponsesMaskCredential(t *testing.T) {
+	const original = "abcd-example-original-1234"
+	const masked = "abcd********1234"
+	tests := []struct {
+		name       string
+		path       string
+		body       string
+		restricted bool
+	}{
+		{name: "user_keys", path: "/api/v1/admin/users/1/api-keys"},
+		{name: "group_keys", path: "/api/v1/admin/groups/2/api-keys"},
+		{name: "restricted_group_keys", path: "/api/v1/admin/groups/2/api-keys", restricted: true},
+		{name: "bind", path: "/api/v1/admin/api-keys/10", body: `{"group_id":2}`},
+		{name: "unbind", path: "/api/v1/admin/api-keys/10", body: `{"group_id":0}`},
+		{name: "reset", path: "/api/v1/admin/api-keys/10", body: `{"reset_rate_limit_usage":true}`},
+		{name: "no_change", path: "/api/v1/admin/api-keys/10", body: `{}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router, svc := setupAdminRouter()
+			router.PUT("/api/v1/admin/api-keys/:id", NewAdminAPIKeyHandler(svc).UpdateGroup)
+			src := &svc.apiKeys[0]
+			src.Key = original
+			src.User = &svc.users[0]
+			src.Group = &svc.groups[0]
+			groupID := src.Group.ID
+			src.GroupID = &groupID
+			src.IPWhitelist = []string{"192.0.2.1"}
+			lastUsedIP := "192.0.2.2"
+			src.LastUsedIP = &lastUsedIP
+			method := http.MethodGet
+			if tt.body != "" {
+				method = http.MethodPut
+			}
+			req := httptest.NewRequest(method, tt.path, bytes.NewBufferString(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			if tt.restricted {
+				req = req.WithContext(adminaccess.WithPrincipal(req.Context(), &adminaccess.Principal{}))
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var resp struct {
+				Data struct {
+					Items  []dto.APIKey `json:"items"`
+					Total  int64        `json:"total"`
+					APIKey *dto.APIKey  `json:"api_key"`
+				} `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			key := resp.Data.APIKey
+			if method == http.MethodGet {
+				require.EqualValues(t, 1, resp.Data.Total)
+				require.Len(t, resp.Data.Items, 1)
+				key = &resp.Data.Items[0]
+			}
+			require.NotNil(t, key)
+			require.NotContains(t, rec.Body.String(), original)
+			require.Equal(t, src.ID, key.ID)
+			require.Equal(t, src.UserID, key.UserID)
+			require.Equal(t, src.Name, key.Name)
+			require.Equal(t, src.Status, key.Status)
+			if tt.name == "unbind" {
+				require.Nil(t, key.GroupID)
+			} else {
+				require.Equal(t, src.GroupID, key.GroupID)
+			}
+			if tt.restricted {
+				require.Empty(t, key.Key)
+				require.Nil(t, key.User)
+				require.Nil(t, key.Group)
+				require.Empty(t, key.IPWhitelist)
+				require.Nil(t, key.LastUsedIP)
+			} else {
+				require.Equal(t, masked, key.Key)
+				require.Equal(t, src.IPWhitelist, key.IPWhitelist)
+				require.Equal(t, src.LastUsedIP, key.LastUsedIP)
+			}
+			require.Equal(t, original, src.Key)
+		})
+	}
 }
 
 func TestUserHandlerEndpoints(t *testing.T) {
