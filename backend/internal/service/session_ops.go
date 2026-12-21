@@ -119,9 +119,10 @@ func SessionOpsEntry(kind, id, fact string, accountID, userID, keyID, groupID in
 	entry.InboundEndpoint = path
 	entry.Stream = true
 	entry.DurationMs = OpsAsyncDuration(start, time.Now())
-	if phase == "upstream" {
+	switch phase {
+	case "upstream":
 		entry.ErrorType = "upstream_error"
-	} else if phase == "request" {
+	case "request":
 		entry.ErrorType = "invalid_request_error"
 	}
 	return entry
