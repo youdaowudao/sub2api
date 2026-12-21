@@ -13,7 +13,7 @@ import (
 func RequestBodyLimit(maxBytes int64, budgets ...*pkghttputil.BodyMemoryBudget) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method == http.MethodPost && requestobservation.IsHTTPResponses(c.Request.URL.Path) {
-			if requestobservation.From(c.Request.Context()) == nil {
+			if requestobservation.FromRequest(c.Request) == nil {
 				observation := requestobservation.New("http")
 				id, _ := c.Request.Context().Value(ctxkey.RequestID).(string)
 				observation.Update(func(v *requestobservation.Snapshot) { v.GatewayRequestID = id })

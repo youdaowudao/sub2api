@@ -42,7 +42,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 	streamStarted := false
 
 	requestStart := time.Now()
-	observation := requestobservation.From(c.Request.Context())
+	observation := requestobservation.FromRequest(c.Request)
 	startResponsesObservation(c, observation, requestStart)
 
 	apiKey, subject := actor.key, actor.subject

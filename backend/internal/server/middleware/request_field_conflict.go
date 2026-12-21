@@ -66,7 +66,7 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 
 		var field string
 		var conflict bool
-		if observation := requestobservation.From(c.Request.Context()); observation != nil {
+		if observation := requestobservation.FromRequest(c.Request); observation != nil {
 			var input *requestobservation.Input
 			if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 || isOpenAISpeechRoute(c.FullPath()) {
 				scope, release := httputil.WithRequestBodyMemoryScope(c.Request.Context())

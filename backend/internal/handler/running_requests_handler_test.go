@@ -221,3 +221,16 @@ func TestRunningRequestsWSLongModelBeforeTurnPreservesReason(t *testing.T) {
 	observer.end()
 	require.Empty(t, concurrency.RunningTracker().Snapshot().Rows)
 }
+
+func TestRunningRequestsWSCompletedLocalTurnsDiscardMetadata(t *testing.T) {
+	observer := &runningWSObserver{}
+	for turn := 1; turn <= 100; turn++ {
+		observer.observe(turn, "fixture-model", "mapped-fixture-model")
+		observer.forget(turn)
+	}
+	require.Empty(t, observer.models)
+	observer.observe(101, "real-model", "mapped-real-model")
+	observer.begin(context.Background(), 101, &service.APIKey{ID: 1, UserID: 2}, service.RunningModelMetadataFromString("fallback"), true)
+	observer.end()
+	require.Equal(t, "real-model", observer.retryModel("fallback").Name)
+}

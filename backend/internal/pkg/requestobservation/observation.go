@@ -5,6 +5,7 @@ package requestobservation
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,14 @@ func From(ctx context.Context) *Observation {
 	}
 	o, _ := ctx.Value(contextKey{}).(*Observation)
 	return o
+}
+
+// FromRequest also supports optional request contexts in existing error logging.
+func FromRequest(r *http.Request) *Observation {
+	if r == nil {
+		return nil
+	}
+	return From(r.Context())
 }
 func (o *Observation) Update(edit func(*Snapshot)) {
 	if o == nil {

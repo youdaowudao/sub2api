@@ -478,7 +478,7 @@ func (h *GatewayHandler) submitDelegatedOpenAIUsage(c *gin.Context, in delegated
 	stampOpenAIRequestedReasoningEffort(res, c)
 	input := &service.OpenAIRecordUsageInput{
 		Result:             res,
-		RequestObservation: requestobservation.From(c.Request.Context()).Freeze(),
+		RequestObservation: requestobservation.FromRequest(c.Request).Freeze(),
 		APIKey:             in.APIKey,
 		User:               in.APIKey.User,
 		Account:            in.Account,

@@ -1396,7 +1396,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
-		entry.RequestObservation = requestobservation.From(c.Request.Context()).Freeze()
+		entry.RequestObservation = requestobservation.FromRequest(c.Request).Freeze()
 		if entry.RequestObservation != nil && entry.RequestObservation.GatewayRequestID == "" {
 			entry.RequestObservation.GatewayRequestID = entry.RequestID
 		}
@@ -1410,7 +1410,7 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 		return
 	}
 
-	entry := &service.OpsInsertErrorLogInput{StatusCode: finalStatus, RequestObservation: requestobservation.From(c.Request.Context()).Freeze()}
+	entry := &service.OpsInsertErrorLogInput{StatusCode: finalStatus, RequestObservation: requestobservation.FromRequest(c.Request).Freeze()}
 	applyOpsUpstreamFieldsFromContext(c, entry)
 	if len(entry.UpstreamErrors) > 0 {
 		visibleEvents := make([]*service.OpsUpstreamErrorEvent, 0, len(entry.UpstreamErrors))

@@ -340,7 +340,7 @@ func markOpsStreamError(c *gin.Context, streamErr OpsStreamError) {
 	}
 	snapshotOpsStreamErrorContext(c, &streamErr)
 	if c.Request != nil {
-		streamErr.RequestObservation = requestobservation.From(c.Request.Context()).Freeze()
+		streamErr.RequestObservation = requestobservation.FromRequest(c.Request).Freeze()
 	}
 	if GetOpenAIClientTransport(c) == OpenAIClientTransportWS {
 		if value, ok := c.Get(OpsStreamTurnKey); ok {

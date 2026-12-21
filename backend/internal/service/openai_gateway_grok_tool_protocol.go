@@ -117,8 +117,8 @@ func adaptResponsesClientToolsForFunctionUpstreamWithMemory(body []byte, upstrea
 		return body, mapping, nil
 	}
 	var rebuilt []byte
-	if rawInput {
-		rebuilt, err = wsEncodeRawInput(requestBody, requestBody["input"].([]any), mem, false)
+	if items, ok := requestBody["input"].([]any); rawInput && ok {
+		rebuilt, err = wsEncodeRawInput(requestBody, items, mem, false)
 	} else {
 		rebuilt, err = mem.encode(requestBody)
 	}

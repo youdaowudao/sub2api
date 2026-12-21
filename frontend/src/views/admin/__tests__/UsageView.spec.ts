@@ -565,6 +565,7 @@ describe('admin UsageView route filters', () => {
     const row = { id: 4, api_key_id: 12, session_id: 'session-fixture', input_tokens: 10, cache_read_tokens: 5, cache_creation_tokens: 0, model: 'gpt-5.1', created_at: '2026-12-21T08:00:00Z' }
     list.mockResolvedValueOnce({ items: [row], total: 1, pages: 1 })
     const wrapper = mount(UsageView, {
+      attachTo: document.body,
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
         UsageTable: UsageTableStub, UsageExportProgress: true, UsageCleanupDialog: true,
