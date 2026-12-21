@@ -126,7 +126,11 @@ image_storage:
   public_base_url: ""              # set to return public_base_url/key直链; empty → presigned URL
   presign_expiry_hours: 24         # presigned link TTL when public_base_url is empty
   max_download_bytes: 33554432     # cap when re-hosting an upstream image URL (32MB)
+
+image_task_result_ttl_seconds: 86400 # terminal task result retention; also accepts IMAGE_TASK_RESULT_TTL_SECONDS
 ```
+
+`image_task_result_ttl_seconds` controls how long a completed or failed task remains in Redis after it reaches a terminal state. It defaults to 24 hours; non-positive values use the default. It does not change the processing-task retention or the image execution timeout. The same duration is used for Redis expiration and the returned `expires_at`. Local originals still have a one-hour file retention period (`result_expires_at`). If the configured task TTL is shorter, the download authorization record expires first and the original link returns 404 until the file is removed by the existing cleanup.
 
 When a task completes, its delivered originals are uploaded to the bucket and `result.data[].url` points to a stored object using either `public_base_url/key` or a time-limited presigned URL. Images results have `b64_json` removed. An Images offload error marks the task as `failed`. Gemini results contain only the delivered URLs and can retain other valid originals when an individual upload fails. See the result and failure rules below.
 

@@ -53,7 +53,7 @@ func newLocalAsyncFixture(t *testing.T, cap int64) (*AsyncImageHandler, *asyncIm
 		return enabled
 	}, time.Second, 5*time.Millisecond)
 	store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}
-	tasks := service.ProvideImageTaskService(store, settings)
+	tasks := service.ProvideImageTaskService(store, settings, nil)
 	return &AsyncImageHandler{tasks: tasks}, store, settings, root
 }
 
