@@ -29,7 +29,6 @@ vi.mock('@/stores', () => ({
   useAppStore: () => app, useAuthStore: () => auth,
   useSubscriptionStore: () => ({ clear() {} }),
   useAnnouncementStore: () => announcements,
-  useAdminComplianceStore: () => ({ reset() {} }),
   useAdminSettingsStore: () => ({ customMenuItems: [] }),
 }))
 vi.mock('@/api/setup', () => ({ getSetupStatus: async () => ({ needs_setup: false }) }))
@@ -53,7 +52,7 @@ describe('retired ordinary user guide', () => {
     }] })
     await router.push('/keys?onboarding-preview=1')
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [router], stubs: {
-      Toast: true, NavigationProgress: true, AnnouncementPopup: true, AdminComplianceDialog: true,
+      Toast: true, NavigationProgress: true, AnnouncementPopup: true,
     } } })
     try {
       await flushPromises()

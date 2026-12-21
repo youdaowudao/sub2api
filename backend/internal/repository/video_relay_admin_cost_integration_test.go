@@ -73,7 +73,7 @@ func TestVideoRelayRepoVideoTaskListUsesOnlyNecessaryAdminChecks(t *testing.T) {
 	pass := func(c *gin.Context) { c.Next() }
 	list := &videoRelayAdminListProbe{VideoRelayRepository: repo}
 	routes.RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{
-		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(list, nil, nil)},
+		Admin: &handler.AdminHandlers{VideoTask: admin.NewVideoTaskHandler(list, nil, nil), Usage: &admin.UsageHandler{}},
 	}, auth, middleware.AuditLogMiddleware(pass), middleware.StepUpAuthMiddleware(pass), settings, middleware.NewPanelRateLimiter(redisClient, settings))
 	request := func(path, token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -91,15 +91,18 @@ func TestVideoRelayRepoVideoTaskListUsesOnlyNecessaryAdminChecks(t *testing.T) {
 	videoURL := "/api/v1/admin/video-tasks?task_id=" + task.TaskID
 	bucket := fmt.Sprintf("rate_limit:panel:global:user:%d", operator.ID)
 	resp := request(videoURL, token)
-	require.Equal(t, http.StatusOK, resp.Code, "video list must work without a compliance acknowledgement")
+	require.Equal(t, http.StatusOK, resp.Code, "video list must work with its existing lightweight admin checks")
 	require.Contains(t, resp.Body.String(), task.TaskID)
 	require.Zero(t, probe.panelReads)
 	require.Zero(t, probe.bindingReads)
 	require.ErrorIs(t, redisClient.Get(ctx, bucket).Err(), redis.Nil)
-	require.Equal(t, http.StatusLocked, request("/api/v1/admin/settings", token).Code)
+	ordinaryAdminURL := "/api/v1/admin/usage/stats?start_date=2026-99-99&end_date=2026-12-21"
+	ordinary := request(ordinaryAdminURL, token)
+	require.Equal(t, http.StatusBadRequest, ordinary.Code, ordinary.Body.String())
+	require.Contains(t, ordinary.Body.String(), "invalid start_date format")
 	require.Equal(t, 1, probe.panelReads)
 	require.Equal(t, "1", redisClient.Get(ctx, bucket).Val())
-	require.Equal(t, http.StatusTooManyRequests, request("/api/v1/admin/settings", token).Code)
+	require.Equal(t, http.StatusTooManyRequests, request(ordinaryAdminURL, token).Code)
 	require.Equal(t, "2", redisClient.Get(ctx, bucket).Val())
 	require.Equal(t, http.StatusOK, request(videoURL, token).Code)
 	require.Equal(t, 1, probe.panelReads)
@@ -112,7 +115,7 @@ func TestVideoRelayRepoVideoTaskListUsesOnlyNecessaryAdminChecks(t *testing.T) {
 	require.Equal(t, http.StatusOK, request(videoURL, token).Code)
 	require.NoError(t, probe.Delete(ctx, service.SettingKeySessionBindingEnabled))
 	require.Equal(t, http.StatusOK, request(videoURL, token).Code)
-	// Only the two requests to the existing settings route read the old
+	// Only the two requests to the ordinary admin route read the old
 	// standalone setting. The video route uses the snapshot with the user.
 	require.Equal(t, 2, probe.bindingReads)
 

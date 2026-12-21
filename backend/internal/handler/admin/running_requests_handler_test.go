@@ -202,8 +202,6 @@ func TestRunningRequestsActualAdminMiddlewareReadBudget(t *testing.T) {
 	users := &runningAdminUserRepo{user: user}
 	adminSettings := &runningAdminSettingsRepo{values: map[string]string{}, reads: map[string]int{}}
 	settings := service.NewSettingService(adminSettings, cfg)
-	_, err := settings.AcceptAdminCompliance(context.Background(), service.AdminComplianceAcceptInput{AdminUserID: user.ID, Phrase: service.AdminComplianceAckPhraseEN, Language: "en"})
-	require.NoError(t, err)
 	adminSettings.reads = map[string]int{}
 	adminSettings.writes = 0
 	auth := service.NewAuthService(nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
@@ -216,7 +214,6 @@ func TestRunningRequestsActualAdminMiddlewareReadBudget(t *testing.T) {
 	router.Use(gin.HandlerFunc(middleware.NewAdminAuthMiddleware(auth, userService, settings, nil)))
 	router.Use(middleware.NewPanelRateLimiter(nil, settings).Global())
 	router.Use(gin.HandlerFunc(middleware.NewAuditLogMiddleware(nil)))
-	router.Use(middleware.AdminComplianceGuard(settings))
 	router.Use((&AccountHandler{}).ScopedAdminKeyAccounts)
 	router.GET("/api/v1/admin/usage/running", NewOpsHandler(ops).ListRunningRequests)
 	for i := 1; i <= 2; i++ {
@@ -233,7 +230,7 @@ func TestRunningRequestsActualAdminMiddlewareReadBudget(t *testing.T) {
 		for _, n := range adminSettings.reads {
 			total += n
 		}
-		require.Equal(t, 2*i+1, total, "one compliance read and session setting read per request, one shared cold limit setting read")
+		require.Equal(t, i+1, total, "one session setting read per request, one shared cold limit setting read")
 		require.Zero(t, adminSettings.writes)
 	}
 }

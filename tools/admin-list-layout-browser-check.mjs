@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict'
 import { runBrowserSession } from './group-picker-browser-check.mjs'
 import { groupPickerFixtures } from './group-picker-fixtures.mjs'
+import { groupPickerFixtures as baselineGroupPickerFixtures } from '../.baseline-admin-list/tools/group-picker-fixtures.mjs'
 
 const baseline = new Map()
 const amount = 12_345_678
 
-function makeFixture() {
-  const fixture = groupPickerFixtures()
+function makeFixture(factory = groupPickerFixtures) {
+  const fixture = factory()
   fixture.account.name = 'Long account 名称 ' + 'UnbrokenAccountName'.repeat(12)
   fixture.account.extra = { ...fixture.account.extra, upstream_newapi_detected: fixture.account.credentials.base_url }
   fixture.userTableRows = [{
@@ -142,7 +143,7 @@ function checkNeighbors(actual, previous, column, firstDrag = false) {
 }
 
 await runBrowserSession(1, {
-  name: 'admin-list-layout-baseline', dist: '.baseline-admin-list/backend/internal/web/dist', fixture: makeFixture(),
+  name: 'admin-list-layout-baseline', dist: '.baseline-admin-list/backend/internal/web/dist', fixture: makeFixture(baselineGroupPickerFixtures),
   run: async context => {
     for (const scenario of scenarios) {
       context.fixture.layoutVirtualRows = !!scenario.virtual

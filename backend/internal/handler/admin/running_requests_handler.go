@@ -33,7 +33,7 @@ func runningRequestFilter(c *gin.Context) (service.RunningFilter, bool) {
 }
 
 // ListRunningRequests serves the administrator UI's only live detail query.
-// The original admin authentication and compliance middlewares remain in use;
+// The original admin authentication middleware remains in use;
 // scoped calls resolve current account metadata in one existing batch read.
 func (h *OpsHandler) ListRunningRequests(c *gin.Context) {
 	scoped := adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil

@@ -7,7 +7,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import zh from '@/i18n/locales/zh'
 import AppSidebar from '../AppSidebar.vue'
 
-const mocks = vi.hoisted(() => ({ rate: vi.fn(), warning: vi.fn() }))
+const mocks = vi.hoisted(() => ({ rate: vi.fn(), warning: vi.fn(), refreshBatchImageAccess: vi.fn() }))
 const auth = reactive({ isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active' } })
 const app = reactive({ sidebarCollapsed: false, mobileOpen: false, sidebarScrollTop: 0, backendModeEnabled: false, publicSettingsLoaded: true,
   siteName: 'Test', siteLogo: '', siteVersion: '', cachedPublicSettings: { affiliate_enabled: true, redeem_page_enabled: true, custom_menu_items: [] },
@@ -19,7 +19,7 @@ vi.mock('@/stores', () => ({ useAppStore: () => app, useAuthStore: () => auth, u
 vi.mock('@/stores/app', () => ({ useAppStore: () => app }))
 vi.mock('@/stores/pluginEntries', () => ({ usePluginEntriesStore: () => ({ forMount: () => [] }) }))
 vi.mock('@/api/user', () => ({ getAffiliateRebateRate: mocks.rate }))
-vi.mock('@/composables/useBatchImageAccess', () => ({ useBatchImageAccess: () => ({ canUseBatchImage: ref(false), refreshBatchImageAccess: vi.fn() }) }))
+vi.mock('@/composables/useBatchImageAccess', () => ({ useBatchImageAccess: () => ({ canUseBatchImage: ref(false), refreshBatchImageAccess: mocks.refreshBatchImageAccess }) }))
 enableAutoUnmount(afterEach)
 
 beforeEach(() => {
@@ -33,7 +33,16 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks() })
 
 async function create(initialPath = '/dashboard') {
-  const router = createRouter({ history: createMemoryHistory(), routes: ['/dashboard', '/admin/dashboard', '/affiliate', '/:pathMatch(.*)*'].map(path => ({ path, component: { template: '<div />' } })) })
+  const routes = ['/dashboard', '/admin/dashboard', '/affiliate', '/:pathMatch(.*)*'].map(path => ({
+    path, component: { template: '<div />' },
+  }))
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/admin/video-tasks', name: 'AdminVideoTasks', component: { template: '<div />' } },
+      ...routes,
+    ],
+  })
   await router.push(initialPath); await router.isReady()
   const wrapper = mount(AppSidebar, { global: { plugins: [createPinia(), router, createI18n({ legacy: false, locale: 'zh', messages: { zh } })], stubs: { VersionBadge: true, BrandName: true } } })
   await flushPromises()
@@ -167,5 +176,29 @@ describe('redemption page navigation', () => {
     await flushPromises()
     expect(personal()).toBe(true)
     expect(management()).toBe(role === 'admin')
+  })
+})
+
+
+describe('sidebar route-specific preloading', () => {
+  it('skips admin settings and batch image access on the video task route and restores them on exit', async () => {
+    auth.isAdmin = true
+    auth.user.role = 'admin'
+    const { router } = await create('/admin/video-tasks')
+
+    expect(admin.fetch).not.toHaveBeenCalled()
+    expect(mocks.refreshBatchImageAccess).not.toHaveBeenCalled()
+
+    await router.push('/admin/dashboard')
+    await flushPromises()
+
+    expect(admin.fetch).toHaveBeenCalledTimes(1)
+    expect(mocks.refreshBatchImageAccess).toHaveBeenCalledTimes(1)
+
+    await router.push('/admin/video-tasks')
+    await flushPromises()
+
+    expect(admin.fetch).toHaveBeenCalledTimes(1)
+    expect(mocks.refreshBatchImageAccess).toHaveBeenCalledTimes(1)
   })
 })

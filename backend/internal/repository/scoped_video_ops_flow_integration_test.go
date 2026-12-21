@@ -140,8 +140,6 @@ func TestScopedVideoOpsFullLifecycle(t *testing.T) {
 	t.Cleanup(func() { cleanupScopedVideoOperator(t, operator.ID) })
 	settings := service.NewSettingService(NewSettingRepository(client), nil)
 	settings.SetScopedAdminKeyRepository(NewScopedAdminKeyRepository(integrationDB))
-	_, err = settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{AdminUserID: operator.ID, Language: "en", Phrase: service.AdminComplianceAckPhraseEN})
-	require.NoError(t, err)
 	permissions := []string{"accounts.config.read", "accounts.model_config.write", "accounts.videos.write", "groups.pricing.read", "groups.pricing.write", "accounts.video_cost.preview", "video_tasks.read", "video_tasks.charge_check", "accounts.create", "accounts.credentials", "accounts.network", "accounts.status", "accounts.schedule", "groups.list.read", "groups.models.read", "groups.models.write"}
 	key, item, err := settings.CreateScopedAdminKey(ctx, service.ScopedAdminKeyInput{Name: "video-ops-fixture", Enabled: true, Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: permissions, GroupIDs: []int64{fixture.GroupID}, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"}}}}}, operator.ID)
 	require.NoError(t, err)

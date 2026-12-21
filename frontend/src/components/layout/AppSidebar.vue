@@ -1015,9 +1015,9 @@ if (
 
 // Fetch admin settings (for feature-gated nav items like Ops).
 watch(
-  [isAdmin, () => route.meta.skipAdminCompliance],
-  ([admin, skipCompliance]) => {
-    if (admin && !skipCompliance) {
+  [isAdmin, () => route.name === 'AdminVideoTasks'],
+  ([admin, skipPreload]) => {
+    if (admin && !skipPreload) {
       adminSettingsStore.fetch()
     }
   },
@@ -1027,7 +1027,7 @@ watch(
 onMounted(() => {
   window.addEventListener('storage', promoPreference.applyStorageEvent)
   watch(
-    () => route.meta.skipAdminCompliance,
+    () => route.name === 'AdminVideoTasks',
     (skip) => {
       if (!skip) void refreshBatchImageAccess()
     },

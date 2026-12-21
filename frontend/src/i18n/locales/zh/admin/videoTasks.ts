@@ -172,7 +172,7 @@ export default {
     chargeInvalidated: '最新核查发现同号冲突，上次结论已失效。',
     chargePreviousKept: '{reason} 本次未能确认，保留上次带时间的证据。',
     chargeChanged: '任务或核查记录已变化，请刷新列表后再决定是否重试。',
-    chargeNotAllowed: '核查未获授权，请检查管理员权限、运行模式及合规确认。',
+    chargeNotAllowed: '核查未获授权，请检查管理员权限及运行模式。',
     chargeRateLimited: '核查频率受限，请稍后重试。',
     chargeSaveFailed: '核查读取或保存失败，请刷新列表并稍后重试。',
     chargeReasons: {
