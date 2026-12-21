@@ -285,6 +285,54 @@ describe('API Client', () => {
   // --- 401 Token 刷新 ---
 
   describe('401 Token 刷新', () => {
+    it.each(['OPENAI_QUOTA_UPSTREAM_ERROR', 'OPENAI_QUOTA_RESET_UPSTREAM_ERROR'])(
+      '上游额度 401 (%s) 不刷新管理员会话，也不重试请求',
+      async (reason) => {
+        localStorage.setItem('auth_token', 'admin-token')
+        localStorage.setItem('refresh_token', 'admin-refresh')
+        const refresh = vi.spyOn(axios, 'post').mockRejectedValue(new Error('unexpected refresh'))
+        const url = '/admin/openai/accounts/42/quota/refresh'
+        const data = { code: 401, reason, message: 'Token revoked', metadata: { account_error_id: '42' } }
+        const adapter = vi.fn().mockRejectedValue({
+          response: { status: 401, data, headers: {} },
+          config: { url, headers: {} }
+        })
+        apiClient.defaults.adapter = adapter
+
+        await expect(apiClient.post(url)).rejects.toMatchObject({ status: 401, ...data })
+        expect(adapter).toHaveBeenCalledTimes(1)
+        expect(refresh).not.toHaveBeenCalled()
+        expect(localStorage.getItem('auth_token')).toBe('admin-token')
+        expect(localStorage.getItem('refresh_token')).toBe('admin-refresh')
+      }
+    )
+
+    it.each(['OPENAI_QUOTA_UPSTREAM_ERROR', 'OPENAI_QUOTA_RESET_UPSTREAM_ERROR'])(
+      '保留刷新成功后重试收到上游额度 401 (%s) 的管理员会话',
+      async (reason) => {
+        localStorage.setItem('auth_token', 'expired-token')
+        localStorage.setItem('refresh_token', 'admin-refresh')
+        localStorage.setItem('token_expires_at', String(Date.now() - 1))
+        localStorage.setItem('auth_user', JSON.stringify({ id: 7 }))
+        const url = '/admin/openai/accounts/42/quota/refresh'
+        const data = { code: 401, reason, message: 'Token revoked', metadata: { account_error_id: '42' } }
+        const adapter = vi.fn()
+          .mockImplementationOnce(async config => { throw { config, response: { status: 401, data: { code: 'TOKEN_EXPIRED' } } } })
+          .mockImplementationOnce(async config => { throw { config, response: { status: 401, data, headers: {} } } })
+        apiClient.defaults.adapter = adapter
+        const refresh = vi.spyOn(axios, 'post').mockResolvedValueOnce({ data: {
+          code: 0, data: { access_token: 'new-token', refresh_token: 'new-refresh', expires_in: 3600, token_type: 'Bearer' }
+        } })
+
+        await expect(apiClient.post(url)).rejects.toMatchObject({ status: 401, ...data })
+        expect(adapter).toHaveBeenCalledTimes(2)
+        expect(refresh).toHaveBeenCalledTimes(1)
+        expect(adapter.mock.calls[1][0].headers.get('Authorization')).toBe('Bearer new-token')
+        expect(localStorage.getItem('auth_token')).toBe('new-token')
+        expect(localStorage.getItem('refresh_token')).toBe('new-refresh')
+      }
+    )
+
     it('无 refresh_token 时 401 清除 localStorage', async () => {
       localStorage.setItem('auth_token', 'expired-token')
       // 不设置 refresh_token

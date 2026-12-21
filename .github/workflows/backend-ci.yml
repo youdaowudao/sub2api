@@ -29,7 +29,7 @@ jobs:
         run: make test-unit
       - name: Concurrent account snapshot and scheduling state
         working-directory: backend
-        run: go test -race -tags=unit -count=1 -v -timeout=90s -run '^TestAccountAvoidanceSnapshotConcurrent$' ./internal/service
+        run: go test -race -tags=unit -count=1 -v -timeout=90s -run '^(TestAccountAvoidanceSnapshotConcurrent|TestConcurrentAccountMappingReaders)$' ./internal/service
       - name: Integration tests
         working-directory: backend
         env:

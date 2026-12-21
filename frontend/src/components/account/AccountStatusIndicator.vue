@@ -2,20 +2,20 @@
   <div class="flex flex-col items-start gap-0.5" :class="{ 'md:-my-3': stacked }">
     <div v-if="!marker || stacked" class="flex items-center gap-2" :class="{ 'md:gap-1': stacked }">
     <!-- Rate Limit Display (429) - Two-line layout -->
-    <div v-if="isRateLimited" class="flex flex-col items-center gap-1" :class="{ 'md:gap-0.5': stacked }">
+    <div v-if="!hasError && isRateLimited" class="flex flex-col items-center gap-1" :class="{ 'md:gap-0.5': stacked }">
       <span class="badge text-xs badge-warning">{{ t('admin.accounts.status.rateLimited') }}</span>
       <span class="text-[11px] text-gray-400 dark:text-gray-500" :class="{ 'md:leading-[0.875rem]': stacked }">{{ rateLimitResumeText }}</span>
     </div>
 
     <!-- Overload Display (529) - Two-line layout -->
-    <div v-else-if="isOverloaded" class="flex flex-col items-center gap-1" :class="{ 'md:gap-0.5': stacked }">
+    <div v-else-if="!hasError && isOverloaded" class="flex flex-col items-center gap-1" :class="{ 'md:gap-0.5': stacked }">
       <span class="badge text-xs bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300">{{ t('admin.accounts.status.overloaded') }}</span>
       <span class="text-[11px] text-gray-400 dark:text-gray-500" :class="{ 'md:leading-[0.875rem]': stacked }">{{ overloadCountdown }}</span>
     </div>
 
     <!-- Main Status Badge (shown when not rate limited/overloaded) -->
     <template v-else>
-      <div v-if="isTempUnschedulable" class="flex flex-col items-center gap-1" :class="{ 'md:gap-0.5': stacked }">
+      <div v-if="!hasError && isTempUnschedulable" class="flex flex-col items-center gap-1" :class="{ 'md:gap-0.5': stacked }">
         <button
           type="button"
           :class="['badge text-xs', statusClass, 'cursor-pointer']"

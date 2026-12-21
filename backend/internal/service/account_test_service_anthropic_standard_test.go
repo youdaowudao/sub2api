@@ -68,7 +68,7 @@ func TestClaudeAccountTestAPIKeyUsesStandardAPI(t *testing.T) {
 
 			req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", nil)
 			require.NoError(t, err)
-			applyClaudeAccountTestHeaders(req, account, "test-api-key")
+			require.NoError(t, (&AccountTestService{}).applyClaudeAccountTestHeaders(req, account, "test-api-key", "claude-sonnet-4-6"))
 			require.Equal(t, "application/json", req.Header.Get("Content-Type"))
 			require.Equal(t, "2023-06-01", req.Header.Get("anthropic-version"))
 			require.Equal(t, "test-api-key", req.Header.Get("x-api-key"))
@@ -102,7 +102,7 @@ func TestClaudeAccountTestThirdPartyRelayAPIKeyPreservesClaudeCode(t *testing.T)
 
 			req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/messages?beta=true", nil)
 			require.NoError(t, err)
-			applyClaudeAccountTestHeaders(req, account, "relay-api-key")
+			require.NoError(t, (&AccountTestService{}).applyClaudeAccountTestHeaders(req, account, "relay-api-key", "claude-sonnet-4-6"))
 			require.Equal(t, "relay-api-key", req.Header.Get("x-api-key"))
 			require.Empty(t, req.Header.Get("Authorization"))
 			require.Equal(t, claude.APIKeyBetaHeader, req.Header.Get("anthropic-beta"))
@@ -131,7 +131,7 @@ func TestClaudeAccountTestOAuthPreservesClaudeCode(t *testing.T) {
 
 	req, err := http.NewRequest(http.MethodPost, testClaudeAPIURL, nil)
 	require.NoError(t, err)
-	applyClaudeAccountTestHeaders(req, account, "test-oauth-token")
+	require.NoError(t, (&AccountTestService{}).applyClaudeAccountTestHeaders(req, account, "test-oauth-token", "claude-sonnet-4-6"))
 	require.Equal(t, "Bearer test-oauth-token", req.Header.Get("Authorization"))
 	require.Empty(t, req.Header.Get("x-api-key"))
 	require.Equal(t, claude.DefaultBetaHeader, req.Header.Get("anthropic-beta"))
@@ -149,7 +149,7 @@ func TestClaudeAccountTestAPIKeyPreservesHeaderOverrides(t *testing.T) {
 		}}
 		req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", nil)
 		require.NoError(t, err)
-		applyClaudeAccountTestHeaders(req, account, "test-api-key")
+		require.NoError(t, (&AccountTestService{}).applyClaudeAccountTestHeaders(req, account, "test-api-key", "claude-sonnet-4-6"))
 		require.Equal(t, "standard-api-test", req.Header.Get("User-Agent"))
 		require.Equal(t, claude.BetaInterleavedThinking, getHeaderRaw(req.Header, "anthropic-beta"))
 		require.False(t, strings.Contains(getHeaderRaw(req.Header, "anthropic-beta"), claude.BetaClaudeCode))
@@ -163,7 +163,7 @@ func TestClaudeAccountTestAPIKeyPreservesHeaderOverrides(t *testing.T) {
 		}}
 		req, err := http.NewRequest(http.MethodPost, "https://cc-relay.example.com/v1/messages", nil)
 		require.NoError(t, err)
-		applyClaudeAccountTestHeaders(req, account, "relay-api-key")
+		require.NoError(t, (&AccountTestService{}).applyClaudeAccountTestHeaders(req, account, "relay-api-key", "claude-sonnet-4-6"))
 		require.Equal(t, "custom-relay-agent", req.Header.Get("User-Agent"))
 		require.Equal(t, claude.APIKeyBetaHeader, getHeaderRaw(req.Header, "anthropic-beta"))
 		require.Equal(t, "cli", req.Header.Get("X-App"))
