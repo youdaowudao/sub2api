@@ -1,5 +1,56 @@
 export default {
     ops: {
+      asyncTask: {
+        "title": "异步任务",
+        "taskId": "任务号",
+        "kindLabel": "任务类别",
+        "stageLabel": "失败环节",
+        "resultLabel": "任务结果",
+        "dispatchLabel": "发送情况",
+        "elapsed": "自受理至确认耗时",
+        "originalAccount": "原承接账号",
+        "logicalStatus": "任务结果状态",
+        "httpStatus": "上游实际 HTTP 状态",
+        "unknown": "未知",
+        "upstreamTask": "上游任务号",
+        "upstreamRequest": "上游提交请求号",
+        "observedRequest": "本次上游观测请求号",
+        "reasonCode": "原错误码",
+        "batchCounts": "成功 / 失败 / 总数",
+        "kind": {
+          "image": "异步图片",
+          "batch_image": "批量图片",
+          "video_relay": "主站视频",
+          "grok_video": "Grok 视频",
+          "seedance_video": "Seedance 视频",
+          "grok_realtime": "Grok 实时音频",
+          "openai_live": "OpenAI Live"
+        },
+        "stage": {
+          "account_auth": "账号认证",
+          "upload": "上传供应商输入",
+          "dispatch": "提交供应商",
+          "generation": "生成",
+          "delivery": "结果交付",
+          "storage": "归档存储",
+          "task_state": "任务状态保存",
+          "provider_result": "上游结果",
+          "settlement": "结算",
+          "session": "实时会话"
+        },
+        "state": {
+          "partial_failed": "部分失败",
+          "failed": "失败",
+          "expired": "过期",
+          "unknown": "结果未知",
+          "observed_error": "观察到错误"
+        },
+        "dispatch": {
+          "sent": "已发送",
+          "not_sent": "确认未发送",
+          "unknown": "发送结果未知"
+        }
+      },
       records: {
         recovery: {
           observation: "用量异步记录，不能确认真实恢复时间。",

@@ -106,6 +106,8 @@ type OpsErrorLogDetail struct {
 type OpsAdminErrorLogDetail struct {
 	*OpsErrorLogDetail
 	AdminDiagnostic *OpsAdminDiagnostic `json:"admin_diagnostic,omitempty"`
+	AsyncTask       *OpsAsyncTask       `json:"async_task,omitempty"`
+	DurationMs      *int64              `json:"duration_ms,omitempty"`
 }
 
 type OpsErrorLogFilter struct {

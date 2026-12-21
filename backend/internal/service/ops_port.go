@@ -66,6 +66,8 @@ type OpsRepository interface {
 }
 
 type OpsInsertErrorLogInput struct {
+	AsyncTask       *OpsAsyncTask
+	DurationMs      *int64
 	RequestID       string
 	ClientRequestID string
 

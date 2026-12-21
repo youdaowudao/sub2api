@@ -10,6 +10,8 @@ import (
 	"time"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/google/uuid"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -66,6 +68,7 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	// let the wait queue flush an SSE ping before the WebSocket handshake succeeds.
 	failed := map[int64]struct{}{}
 	bindOpsRunningRequest(c, apiKey, model, service.RunningLive)
+	setOpsRequestContext(c, model, false)
 	var selection *service.AccountSelectionResult
 	var release func()
 	var token string
@@ -88,12 +91,13 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		}
 		candidateSeen = true
 		account := candidate.Account
-		service.ObserveRunningAccount(c.Request.Context(), account)
+		observeOpsSelectedAccount(c, account)
 		var streamStarted bool
 		var slotStatus openAISlotAcquireResult
 		release, slotStatus = h.acquireResponsesAccountSlot(c, apiKey.GroupID, "", candidate, false, &streamStarted, reqLog)
 		if slotStatus != openAISlotAcquireOK {
 			if slotStatus == openAISlotAcquireFailed {
+				c.Set(opsAccountIDKey, int64(0))
 				return
 			}
 			failed[account.ID] = struct{}{}
@@ -118,6 +122,7 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 				statusCode = dialErr.StatusCode
 			}
 			h.gatewayService.HandleGrokRealtimeUpstreamError(c.Request.Context(), account, statusCode, []byte(openErr.Error()))
+			service.RecordGrokRealtimeDialFailure(c, account, openErr)
 			release()
 			release = nil
 			failed[account.ID] = struct{}{}
@@ -127,6 +132,16 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		break
 	}
 	if selection == nil || selection.Account == nil || release == nil || upstream == nil {
+		// A failed attempt can precede a local rejection of the next candidate.
+		// Attribute the final upstream failure to the last observed actual attempt.
+		raw, _ := c.Get(service.OpsUpstreamErrorsKey)
+		events, _ := raw.([]*service.OpsUpstreamErrorEvent)
+		if len(events) > 0 && events[len(events)-1] != nil {
+			c.Set(opsAccountIDKey, events[len(events)-1].AccountID)
+		} else {
+			c.Set(opsAccountIDKey, int64(0))
+			service.MarkOpsRequestScopedError(c, "api_error")
+		}
 		if !candidateSeen {
 			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
 		} else {
@@ -143,9 +158,42 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	}
 	defer func() { _ = conn.CloseNow() }()
 
+	sessionID := uuid.NewString()
+	evidence := &service.SessionEventEvidence{}
 	started := time.Now()
-	audioObserved, proxyErr := h.gatewayService.ProxyGrokRealtimeConn(c.Request.Context(), c, conn, upstream)
+	audioObserved, proxyErr := h.gatewayService.ProxyGrokRealtimeConn(service.WithSessionEvidence(c.Request.Context(), evidence), c, conn, upstream)
 	elapsed := time.Since(started)
+	if h.opsService != nil {
+		reporter := ProvideAsyncTaskErrorRecorder(h.opsService)
+		eventMessage, eventCode, lastMessage, lastCode := evidence.Snapshot()
+		upstreamFailure := service.IsUpstreamSessionFailure(proxyErr) && c.Request.Context().Err() == nil
+		localFailure := service.SessionErrorDirection(proxyErr) == "local_parse"
+		if eventMessage == "" && !upstreamFailure {
+			eventMessage, eventCode = lastMessage, lastCode
+		}
+		if eventMessage != "" {
+			entry := service.SessionOpsEntry("grok_realtime", sessionID, "session_event", selection.Account.ID, apiKey.UserID, apiKey.ID, derefGroupID(apiKey.GroupID), service.PlatformGrok, model, c.Request.URL.Path, "upstream", eventCode, eventMessage, http.StatusSwitchingProtocols, started)
+			actual := http.StatusSwitchingProtocols
+			entry.UpstreamStatusCode = &actual
+			reporter.Report(c.Request.Context(), c, entry)
+		}
+		if upstreamFailure || localFailure {
+			phase, status := "upstream", http.StatusBadGateway
+			msg, code := lastMessage, lastCode
+			if localFailure {
+				phase, status = "request", http.StatusBadRequest
+				msg, code = "", ""
+			}
+			if msg == "" {
+				msg = service.SafeAsyncTaskReason(proxyErr.Error())
+			}
+			entry := service.SessionOpsEntry("grok_realtime", sessionID, "session_terminal", selection.Account.ID, apiKey.UserID, apiKey.ID, derefGroupID(apiKey.GroupID), service.PlatformGrok, model, c.Request.URL.Path, phase, code, msg, status, started)
+			actual := http.StatusSwitchingProtocols
+			entry.UpstreamStatusCode = &actual
+			reporter.Report(c.Request.Context(), c, entry)
+			c.Set(opsDedicatedErrorRecordedKey, true)
+		}
+	}
 	if proxyErr != nil {
 		reqLog.Info("grok_realtime.proxy_failed", zap.Error(proxyErr))
 		if !isExpectedGrokRealtimeClose(proxyErr) {
@@ -282,7 +330,7 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			return
 		}
 		account := selection.Account
-		service.ObserveRunningAccount(c.Request.Context(), account)
+		observeOpsSelectedAccount(c, account)
 		var started bool
 		release, status := h.acquireResponsesAccountSlot(c, apiKey.GroupID, "", selection, false, &started, reqLog)
 		if status == openAISlotAcquireProfitVetoed {
@@ -312,7 +360,18 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			last = failoverErr
 			continue
 		}
-		// Non-failover errors: handleGrokMediaErrorResponse / transport already wrote response.
+		// Some local construction/read errors have no committed HTTP response.
+		if !c.Writer.Written() && !service.IsResponseCommitted(c) {
+			if failoverClientGone(c) {
+				return
+			}
+			if service.IsOpsRequestScopedError(c) {
+				c.Set(opsAccountIDKey, int64(0))
+				h.errorResponse(c, http.StatusBadGateway, "api_error", service.SafeAsyncTaskReason(forwardErr.Error()))
+			} else {
+				h.errorResponse(c, http.StatusBadGateway, "upstream_error", service.SafeAsyncTaskReason(forwardErr.Error()))
+			}
+		}
 		return
 	}
 	if last != nil {

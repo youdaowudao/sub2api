@@ -15,6 +15,7 @@ const (
 )
 
 type BatchImageBillingRecoveryService struct {
+	Ops        *AsyncTaskErrorRecorder
 	Repo       BatchImageRepository
 	Billing    UsageBillingRepository
 	AuthCache  APIKeyAuthCacheInvalidator
@@ -70,6 +71,9 @@ func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx conte
 			continue
 		}
 		job.Status = BatchImageJobStatusFailed
+		entry := batchImageOpsEntry(job, "generation", "SUBMIT_STALE_BEFORE_PROVIDER", msg, 0)
+		entry.AsyncTask.ResultState = "unknown"
+		s.Ops.Report(ctx, nil, entry)
 		if err := releaseBatchImageBalanceHold(ctx, s.Billing, job, batchImageDerefString(job.RequestHash)); err != nil {
 			// job 已转 failed、不会再进入 stale 列表：必须给释放失败留下
 			// 自动重试路径（入队后由 worker 的 releaseTerminalHold 兜底），

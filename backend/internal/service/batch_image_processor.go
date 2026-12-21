@@ -47,6 +47,7 @@ func (r *BatchImageAccountRepositoryResolver) ResolveBatchImageAccount(ctx conte
 }
 
 type BatchImageProviderProcessor struct {
+	Ops              *AsyncTaskErrorRecorder
 	Repo             BatchImageRepository
 	ProviderRegistry *BatchImageProviderRegistry
 	AccountResolver  BatchImageAccountResolver
@@ -154,6 +155,11 @@ func (p *BatchImageProviderProcessor) Process(ctx context.Context, batchID strin
 			return BatchImageProcessResult{}, err
 		}
 		job.Status = BatchImageJobStatusFailed
+		entry := batchImageOpsEntry(job, "generation", code, msg, status.HTTPStatus)
+		if status.InternalState == BatchProviderStateExpired {
+			entry.AsyncTask.ResultState = "expired"
+		}
+		p.Ops.Report(ctx, nil, entry)
 		if err := p.releaseTerminalHold(ctx, job); err != nil {
 			return BatchImageProcessResult{}, err
 		}
@@ -209,6 +215,7 @@ func (p *BatchImageProviderProcessor) indexAndSettle(ctx context.Context, job *B
 			return BatchImageProcessResult{}, transitionErr
 		}
 		job.Status = BatchImageJobStatusFailed
+		p.Ops.Report(ctx, nil, batchImageOpsEntry(job, "delivery", code, msg, 0))
 		if err := p.releaseTerminalHold(ctx, job); err != nil {
 			return BatchImageProcessResult{}, err
 		}
@@ -224,6 +231,20 @@ func (p *BatchImageProviderProcessor) indexAndSettle(ctx context.Context, job *B
 		},
 	}); err != nil {
 		return BatchImageProcessResult{}, err
+	}
+	if result.FailCount > 0 {
+		job.SuccessCount, job.FailCount = result.SuccessCount, result.FailCount
+		entry := batchImageOpsEntry(job, "generation", "BATCH_ITEM_FAILURE", fmt.Sprintf("%d of %d image items failed", result.FailCount, result.TotalCount), 0)
+		if result.SuccessCount > 0 {
+			entry.AsyncTask.ResultState = "partial_failed"
+		}
+		if result.AllFailuresRequestScoped {
+			entry.ErrorPhase = "request"
+			entry.ErrorType = "invalid_request_error"
+			entry.StatusCode = http.StatusBadRequest
+		}
+		entry.ErrorBody = result.FailureSummary
+		p.Ops.Report(ctx, nil, entry)
 	}
 	return BatchImageProcessResult{RequeueAfter: time.Millisecond}, nil
 }
@@ -274,9 +295,11 @@ func isBatchImageProcessorDoneStatus(status string) bool {
 }
 
 type BatchImageIndexResult struct {
-	SuccessCount int
-	FailCount    int
-	TotalCount   int
+	FailureSummary           string
+	AllFailuresRequestScoped bool
+	SuccessCount             int
+	FailCount                int
+	TotalCount               int
 }
 
 type BatchImageResultIndexer struct {
@@ -415,6 +438,16 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 		FailCount:    result.FailCount,
 	}); err != nil {
 		return nil, err
+	}
+	if result.FailCount > 0 {
+		result.FailureSummary = batchImageFailureSummary(items)
+		result.AllFailuresRequestScoped = true
+		for _, item := range items {
+			if item.Status == BatchImageItemStatusFailed && !batchImageRequestFailure(batchImageDerefString(item.ErrorCode)) {
+				result.AllFailuresRequestScoped = false
+				break
+			}
+		}
 	}
 	return result, nil
 }

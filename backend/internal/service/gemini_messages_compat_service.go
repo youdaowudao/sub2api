@@ -1406,7 +1406,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			}
 			async.Dispatched = true
 		}
+		observe := ObserveAsyncImageDispatch(upstreamReq, account, mappedModel, SupportsImageDispatchTrace(s.httpUpstream))
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+		observe(resp)
 		responseProof = captureAutoCooldownHTTPProof(ctx)
 		if err != nil {
 			if async != nil && async.Unsent {

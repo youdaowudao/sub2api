@@ -13,6 +13,7 @@ import (
 // OpsErrorRecordsFilter is a read-only projection; it never changes log ingestion.
 type OpsErrorRecordsFilter struct {
 	OpsErrorLogFilter
+	TaskID              string
 	Scope               string
 	Display             string
 	Finance             string

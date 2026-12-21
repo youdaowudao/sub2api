@@ -38,6 +38,7 @@ const relayRulePriceMissingMessage = "No price is configured for this resolution
 const VideoResolutionPriceMissingMessage = "This model has no video price for the requested resolution. 这个模型还没有配置该分辨率的视频价格，本次未扣费。"
 
 type VideoRelayService struct {
+	ops              *AsyncTaskErrorRecorder
 	repo             VideoRelayRepository
 	gateway          *OpenAIGatewayService
 	keys             *APIKeyService
@@ -73,7 +74,12 @@ func NewVideoRelayService(repo VideoRelayRepository, gateway *OpenAIGatewayServi
 // ProvideVideoRelayService keeps the original constructor available to
 // fixtures and non-storage callers, and attaches storage only in production.
 func ProvideVideoRelayService(repo VideoRelayRepository, gateway *OpenAIGatewayService, keys *APIKeyService, storage *ImageStorageSettingService) *VideoRelayService {
+	return ProvideVideoRelayServiceWithOps(repo, gateway, keys, storage, nil)
+}
+
+func ProvideVideoRelayServiceWithOps(repo VideoRelayRepository, gateway *OpenAIGatewayService, keys *APIKeyService, storage *ImageStorageSettingService, ops *AsyncTaskErrorRecorder) *VideoRelayService {
 	s := NewVideoRelayService(repo, gateway, keys)
+	s.ops = ops
 	s.storage = storage
 	s.storageWake = make(chan struct{}, 1)
 	return s
@@ -797,6 +803,7 @@ func (s *VideoRelayService) sendGrantedRequest(ctx, submitCtx context.Context, c
 		current = s.recordSubmission(ctx, sent, requestID, "")
 	}
 	body, bodyErr := observation.readBody()
+	s.reportLateVideoSubmission(ctx, sent, current, observation)
 	_ = resp.Body.Close()
 	bodyClosed = true
 	releaseNetwork()
@@ -830,6 +837,7 @@ func (s *VideoRelayService) sendGrantedRequest(ctx, submitCtx context.Context, c
 		return current, nil
 	}
 	current = s.recordSubmission(ctx, sent, requestID, reply.TaskID)
+	s.reportLateVideoSubmission(ctx, sent, current, observation)
 	if current.BillingState != VideoRelayHeld || current.UpstreamTaskID != reply.TaskID {
 		return current, nil
 	}
@@ -952,7 +960,7 @@ func (s *VideoRelayService) lookupSubmission(ctx context.Context, c *gin.Context
 		logs, err := route.queryCharges(readCtx, s.gateway.httpUpstream)
 		cancel()
 		if err == nil && len(logs) != 0 {
-			current, err = s.repo.ConfirmLookup(ctx, ticket, route.collection.EscapedPath(), logs)
+			current, err = s.confirmLookupWithOps(ctx, ticket, route.collection.EscapedPath(), logs)
 			if err != nil {
 				current = s.readPersisted(ctx, ticket)
 			} else if current != nil && ValidVideoRelayUpstreamTaskID(current.UpstreamTaskID) {
@@ -1098,10 +1106,14 @@ func (s *VideoRelayService) settleVideoRelay(ctx, cleanup context.Context, task 
 		}
 	}
 	updated, result, err := s.repo.Settle(ctx, task, change)
+	if err == nil && updated != nil && updated.LateRefundCorrectionApplied {
+		s.reportVideoFailure(ctx, task, updated, change, 2, "generation")
+	}
 	if err != nil || result == nil || !result.Applied {
 		return updated, result, err
 	}
 	if updated.BillingState == VideoRelayRefunded {
+		s.reportVideoFailure(ctx, task, updated, change, 0, "generation")
 		switch updated.FailureReason {
 		case VideoRelayUpstreamRejected, VideoRelayUpstreamFailed, VideoRelayNotSent:
 			logger.LegacyPrintf("service.video_relay", "background video %s: settled failure reason=%s detail=%s", updated.TaskID, updated.FailureReason, VideoRelayTaskFailureMessage(updated))
