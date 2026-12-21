@@ -769,6 +769,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 				inflightEstimate = videoReadInflightEstimate(reqModel, body)
 			} else {
 				inflightEstimate = tokenInflightEstimate(reqModel, body)
+				inflightEstimate.ImageOutput = imageIntent
 			}
 		}
 		inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightEstimate)
@@ -3164,14 +3165,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 	// 余额模式在途预留（会话级）：按首帧估算一次，会话期间续期；每轮计费任务接管引用，
 	// 会话结束且所有轮次扣减落地后释放。
-	inflightCtx, inflightDone, inflightErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, firstMessage))
+	initialEstimate := tokenInflightEstimate(reqModel, firstMessage)
+	initialEstimate.ImageOutput = imageIntent
+	inflightCtx, inflightDone, inflightErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, initialEstimate)
 	if inflightErr != nil {
 		reqLog.Info("openai.websocket_inflight_reservation_rejected", zap.Error(inflightErr))
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 		return
 	}
 	if standardMode {
-		logicalAdmission.save(openAIWSLogicalTurnRecord{number: 1, key: apiKey, subscription: subscription, platform: service.QuotaPlatform(ctx, apiKey), model: reqModel, reservationCtx: inflightCtx, reservationDone: inflightDone, checked: true, admitted: true})
+		logicalAdmission.save(openAIWSLogicalTurnRecord{number: 1, key: apiKey, subscription: subscription, platform: service.QuotaPlatform(ctx, apiKey), model: reqModel, imageOutput: imageIntent, reservationCtx: inflightCtx, reservationDone: inflightDone, checked: true, admitted: true})
 		defer logicalAdmission.close()
 	} else {
 		defer inflightDone()
@@ -3635,6 +3638,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if turnImageIntent && !service.GroupAllowsImageGeneration(turnKey.Group) {
 						return rejectAdmission(403, "ACCESS_DENIED", service.ImageGenerationPermissionMessage(), 0, false)
 					}
+					if rec.imageOutput != turnImageIntent {
+						rec.imageOutput = turnImageIntent
+						logicalAdmission.save(rec)
+					}
 				}
 				// 分组级模型白名单：后续 turn 同样校验客户端模型（省略 model 时
 				// 沿用会话实际生效模型，含 session.update 轮换后的模型），不通过
@@ -3977,7 +3984,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if estimateModel == "" {
 					estimateModel = originalModel
 				}
-				resCtx, done, err := reserveInflightBalanceCtx(rec.pricingCtx, h.billingCacheService, h.gatewayService, rec.key, rec.subscription, tokenInflightEstimate(estimateModel, payload))
+				estimate := tokenInflightEstimate(estimateModel, payload)
+				estimate.ImageOutput = rec.imageOutput
+				resCtx, done, err := reserveInflightBalanceCtx(rec.pricingCtx, h.billingCacheService, h.gatewayService, rec.key, rec.subscription, estimate)
 				if err != nil {
 					return rejectBilling(err)
 				}

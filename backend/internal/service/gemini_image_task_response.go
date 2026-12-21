@@ -153,7 +153,7 @@ func (a *GeminiImageTaskResponse) read(c *gin.Context, resp *http.Response, acco
 		}
 	}
 	if counter := geminiImageOutputCounterFromContext(c); counter != nil {
-		counter.count = countGeminiAsyncImageParts(root.Get("candidates"), a.SVG)
+		counter.count = countGeminiImageParts(root.Get("candidates"))
 	}
 	if sig, ok := detectGeminiResponseObjectSignal(root); ok {
 		sig.Message = RedactGeminiImageTaskError(sig.Message)
@@ -162,5 +162,5 @@ func (a *GeminiImageTaskResponse) read(c *gin.Context, resp *http.Response, acco
 	} else if isGeminiEmptyResponseObject(root) {
 		s.markGeminiEmptyResponse(c, account, false, requestID)
 	}
-	return extractGeminiUsageResult(root.Get("usageMetadata")), nil
+	return extractGeminiUsageResult(geminiUsageField(root, "usageMetadata", "usage_metadata")), nil
 }

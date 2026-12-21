@@ -2283,7 +2283,7 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
       credentials.model_mapping_order = order
       credentialsChanged = true
     }
-    if (props.selectedPlatforms.includes('ollama_cloud')) {
+    if (props.selectedPlatforms.includes('ollama_cloud') || props.selectedPlatforms.includes('typesafe')) {
       ensureExtra().allowed_models = null
     }
   }

@@ -19,6 +19,7 @@ type openAIWSLogicalTurnRecord struct {
 	subscription                *service.UserSubscription
 	platform                    string
 	model                       string
+	imageOutput                 bool
 	pricingCtx                  context.Context
 	pricingAt                   time.Time
 	reservationCtx              context.Context

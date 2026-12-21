@@ -545,6 +545,13 @@ func TestOpenAIImageSizeTierUnsupported(t *testing.T) {
 	_, unsupported = svc.OpenAIImageSizeTierUnsupported(context.Background(), &groupID, "gpt-image-2", "3840x2160", "", OpenAIImagesCapabilityNative)
 	require.False(t, unsupported)
 
+	// Billing gained 8K, but the existing three-bucket account routing
+	// still accepts the same large-dimension requests.
+	_, unsupported = svc.OpenAIImageSizeTierUnsupported(context.Background(), &groupID, "gpt-image-2", "7680x4320", "", OpenAIImagesCapabilityNative)
+	require.False(t, unsupported)
+	_, unsupported = svc.OpenAIImageSizeTierUnsupported(context.Background(), &groupID, "gpt-image-2", "8K", "", OpenAIImagesCapabilityNative)
+	require.False(t, unsupported)
+
 	svc.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{textOnly}}
 	_, unsupported = svc.OpenAIImageSizeTierUnsupported(context.Background(), &groupID, "gpt-image-2", "3840x2160", "", OpenAIImagesCapabilityNative)
 	require.False(t, unsupported, "no account serves the model: leave classification to model_not_found")

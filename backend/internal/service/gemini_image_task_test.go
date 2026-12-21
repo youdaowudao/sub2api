@@ -28,7 +28,7 @@ const geminiTaskSVG = `<svg xmlns="http://www.w3.org/2000/svg"><g id="layer"><re
 
 func TestGeminiImageTaskForwardNativePreservesUsageAndBody(t *testing.T) {
 	body := `{"contents":[{"role":"user","parts":[{"text":"原文"},{"inlineData":{"mimeType":"image/png","data":"cGlj"},"imageMetadata":{"referenceType":"BASE_IMAGE"}},{"inlineData":{"mimeType":"image/png","data":"bWFzaw=="},"imageMetadata":{"referenceType":"MASK"}}]}],"generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":{"imageSize":"8K","aspectRatio":"16:9","background":"TRANSPARENT","task":"UPSCALE"}}}`
-	payload := `{"modelVersion":"nano-banana-3","candidates":[{"content":{"parts":[{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":11,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":7}]}}`
+	payload := `{"modelVersion":"nano-banana-3","candidates":[{"content":{"parts":[{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},{"inlineData":{"mimeType":"image/svg+xml","data":"PHN2Zz48L3N2Zz4="}}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":11,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":7}]}}`
 	serviceSync, _ := newGeminiSkippedWriteService(http.StatusOK, payload)
 	serviceAsync, upstream := newGeminiSkippedWriteService(http.StatusOK, payload)
 	c, recorder := newGeminiNativeTestContext(t)
@@ -44,7 +44,7 @@ func TestGeminiImageTaskForwardNativePreservesUsageAndBody(t *testing.T) {
 	require.Equal(t, "8K", async.ImageSize)
 	require.Equal(t, syncResult.ImageSize, async.ImageSize)
 	require.Equal(t, syncResult.ImageCount, async.ImageCount)
-	require.Equal(t, 2, async.ImageCount)
+	require.Equal(t, 1, async.ImageCount)
 	require.Equal(t, syncResult.UpstreamResponseModel, async.UpstreamResponseModel)
 	require.True(t, response.HasResponse())
 	require.Zero(t, recorder.Body.Len())

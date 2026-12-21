@@ -38,10 +38,14 @@ func ClassifyImageBillingTier(size string) (string, bool) {
 		return ImageBillingSize2K, true
 	case "4k":
 		return ImageBillingSize4K, true
+	case "8k":
+		return ImageBillingSize8K, true
 	case "2048x2048", "2048x1152":
 		return ImageBillingSize2K, true
 	case "3840x2160", "2160x3840":
 		return ImageBillingSize4K, true
+	case "7680x4320", "4320x7680", "8192x8192":
+		return ImageBillingSize8K, true
 	}
 
 	width, height, ok := parseImageBillingDimensions(trimmed)
@@ -57,8 +61,10 @@ func ClassifyImageBillingTier(size string) (string, bool) {
 		return ImageBillingSize1K, true
 	case maxEdge <= 2048:
 		return ImageBillingSize2K, true
-	default:
+	case maxEdge <= 4096:
 		return ImageBillingSize4K, true
+	default:
+		return ImageBillingSize8K, true
 	}
 }
 
@@ -136,17 +142,18 @@ func ApplyOpenAIImageBillingResolution(result *OpenAIForwardResult) {
 	)
 }
 
+// A model-name-only Gemini image count keeps its legacy default tier when
+// no 8K output was observed. The original requested size remains available.
+func geminiRequestImageBillingSize(inputSize string, observed bool) (string, string) {
+	tier := NormalizeImageBillingTierOrDefault(inputSize)
+	if tier == ImageBillingSize8K && !observed {
+		return ImageBillingSize2K, ImageSizeSourceDefault
+	}
+	return tier, ""
+}
+
 func ApplyForwardImageBillingResolution(result *ForwardResult) {
 	if result == nil || result.ImageCount <= 0 {
-		return
-	}
-	// 仅原生 Gemini 观测到图片时标记 8K，兼容入口也可能带原始 8K 输入。
-	if result.ImageSize == ImageBillingSize8K {
-		applyImageBillingResolution(
-			&result.ImageSize, &result.ImageInputSize, &result.ImageOutputSize,
-			&result.ImageSizeSource, &result.ImageSizeBreakdown,
-			ImageBillingSizeResolution{BillingSize: ImageBillingSize8K, InputSize: ImageBillingSize8K, Source: ImageSizeSourceInput},
-		)
 		return
 	}
 	inputSize := strings.TrimSpace(result.ImageInputSize)
@@ -156,6 +163,9 @@ func ApplyForwardImageBillingResolution(result *ForwardResult) {
 	outputSizes := result.ImageOutputSizes
 	if len(outputSizes) == 0 && strings.TrimSpace(result.ImageOutputSize) != "" {
 		outputSizes = []string{result.ImageOutputSize}
+	}
+	if result.ImageSizeSource == ImageSizeSourceDefault && len(outputSizes) == 0 && result.ImageSize == ImageBillingSize2K && NormalizeImageBillingTierOrDefault(inputSize) == ImageBillingSize8K {
+		return
 	}
 	resolved := ResolveImageBillingSize(inputSize, outputSizes)
 	applyImageBillingResolution(
@@ -233,6 +243,8 @@ func imageTierRank(tier string) int {
 		return 2
 	case ImageBillingSize4K:
 		return 3
+	case ImageBillingSize8K:
+		return 4
 	default:
 		return 0
 	}
@@ -243,7 +255,7 @@ func normalizeImageSizeBreakdown(in map[string]int) map[string]int {
 		return nil
 	}
 	out := make(map[string]int, len(in))
-	for _, tier := range []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K} {
+	for _, tier := range []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K, ImageBillingSize8K} {
 		if count := in[tier]; count > 0 {
 			out[tier] = count
 		}
