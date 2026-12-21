@@ -618,6 +618,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				// A later successful terminal is authoritative over a pending bare
 				// error. Keep its usage and terminal visible to the client.
 				sawBareError = false
+				ClearOpsOpenAISafety(c)
 				sawFailedEvent = false
 				failedRequestScoped = false
 				terminalFailurePending = false
@@ -644,6 +645,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				responseID = extractOpenAIResponseIDFromJSONBytes(dataBytes)
 			}
 			forceFlushFailedEvent := false
+			if eventType == "response.incomplete" {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, dataBytes, upstreamRequestID)
+			}
 			cyberHit := false
 			if eventType == "response.failed" || eventType == "error" {
 				// Only a new actual error replaces the old failure decision.
@@ -739,6 +743,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 							markOpenAINativeHTTP2StreamError(c, account.ID, kind, openAIHTTP2ErrorAfterOutputReason)
 						}
 					}
+				}
+				if !cyberHit {
+					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, dataBytes, upstreamRequestID)
 				}
 				if !legacyStarted {
 					if !cyberHit && !sawBareError {
@@ -2215,6 +2222,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	}
 	usage := &usageValue
 	logOpenAISuccessMissingUsage(ctx, c, account, resp, usage, "json", false)
+	MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
 
 	// Replace model in response if needed
 	if originalModel != mappedModel {
@@ -2302,10 +2310,17 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		if failoverErr := s.nonStreamingTerminalFailureFailover(c, resp, account, false, terminalType, terminalPayload, msg, mappedModel); failoverErr != nil {
 			return nil, failoverErr
 		}
+		parsedUsage := s.parseSSEUsageFromBody(bodyText)
+		if !markOpenAICyberPolicyEvent(c, terminalPayload, http.StatusOK, parsedUsage) {
+			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, terminalPayload, resp.Header.Get("x-request-id"))
+		}
 		return nil, s.writeOpenAINonStreamingProtocolError(resp, c, account, terminalPayload, msg)
 	}
 	finalResponse, ok := extractCodexFinalResponse(bodyText)
 	if !ok && terminalOK {
+		if terminalType == "response.incomplete" {
+			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, terminalPayload, resp.Header.Get("x-request-id"))
+		}
 		finalResponse, ok = extractOpenAINonCompletedTerminalResponse(terminalType, terminalPayload)
 	}
 

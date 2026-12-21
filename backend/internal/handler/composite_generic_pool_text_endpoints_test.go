@@ -3,14 +3,20 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -413,5 +419,206 @@ func openAIResponsesOKResponse(model string, inputTokens, outputTokens int) *htt
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Request-Id": []string{"req-resp-pool"}},
 		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+// The moderation service gets a real, non-network email service. Reading the
+// empty SMTP configuration would expose an unexpected send attempt.
+type refusalEmailSettings struct {
+	staticHandlerSettingRepo
+	reads atomic.Int32
+}
+
+func (r *refusalEmailSettings) GetMultiple(ctx context.Context, keys []string) (map[string]string, error) {
+	r.reads.Add(1)
+	return r.staticHandlerSettingRepo.GetMultiple(ctx, keys)
+}
+
+type refusalUserRepo struct {
+	service.UserRepository
+	reads, updates atomic.Int32
+}
+
+func (r *refusalUserRepo) GetByID(_ context.Context, id int64) (*service.User, error) {
+	r.reads.Add(1)
+	return &service.User{ID: id, Status: service.StatusActive}, nil
+}
+
+func (r *refusalUserRepo) Update(context.Context, *service.User, service.UserUpdateFields) error {
+	r.updates.Add(1)
+	return nil
+}
+
+func TestCompositeGenericRefusalGovernanceAndUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body string
+		claude           bool
+		invoke           func(*GatewayHandler, *gin.Context)
+	}{
+		{"responses_adaptive_cn", "/v1/responses", strings.Replace(poolResponsesBody(), `"stream":false`, `"stream":true`, 1), false, (*GatewayHandler).Responses},
+		{"messages_native_cn", "/v1/messages", strings.Replace(poolMessagesBody(), `"stream":false`, `"stream":true`, 1), false, (*GatewayHandler).Messages},
+		{"chat_native_cn", "/v1/chat/completions", strings.Replace(poolChatCompletionsBody(), `"stream":false`, `"stream":true`, 1), false, (*GatewayHandler).ChatCompletions},
+		{"responses_native_claude", "/v1/responses", strings.Replace(poolResponsesBody(), `"stream":false`, `"stream":true`, 1), true, (*GatewayHandler).Responses},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := poolZhipuAdaptiveAccount(42901, 41011, 0)
+			model := "glm-4.7"
+			if tc.claude {
+				account = poolAnthropicAccount(42901, 41011, 0)
+				model = "claude-sonnet-4-5"
+			} else if tc.path != "/v1/responses" {
+				account.Credentials["api_protocol"] = service.APIProtocolAnthropic
+				account.Credentials["base_url"] = "https://zhipu-native.example"
+			}
+			publicModel := "claude-mirror"
+			if tc.claude {
+				publicModel = "my-model"
+			}
+			account.Credentials["model_mapping"] = map[string]any{publicModel: model}
+			body := strings.Replace(tc.body, `"my-model"`, `"`+publicModel+`"`, 1)
+			billing := &compatStreamUsageBillingRepo{}
+			cache := testutil.NewRedisGatewayCache(t)
+			settingsRepo := &staticHandlerSettingRepo{values: map[string]string{
+				service.SettingKeyRiskControlEnabled:          "true",
+				service.SettingKeyCyberSessionBlockEnabled:    "true",
+				service.SettingKeyCyberSessionBlockTTLSeconds: "60",
+				service.SettingKeyContentModerationConfig:     `{"enabled":false,"all_groups":true,"auto_ban_enabled":true,"ban_threshold":1,"violation_window_hours":24}`,
+			}}
+			settings := service.NewSettingService(settingsRepo, nil)
+			h := newCompositePoolMessagesHarness(t, []*service.Account{account}, compositePoolStandardFixture{billingRepo: billing, cache: cache, settings: settings})
+			moderationRepo := &captureModerationRepo{}
+			userRepo := &refusalUserRepo{}
+			mailSettings := &refusalEmailSettings{}
+			moderation := service.NewContentModerationService(settingsRepo, moderationRepo, nil, nil, userRepo, nil, nil, service.NewEmailService(mailSettings, nil))
+			t.Cleanup(moderation.Stop)
+			h.handler.contentModerationService = moderation
+			h.gwUpstream.respond = func(compositePoolUpstreamCall, int) *http.Response {
+				sse := strings.Join([]string{
+					"event: message_start",
+					fmt.Sprintf(`data: {"type":"message_start","message":{"id":"msg_refusal","type":"message","role":"assistant","model":%q,"content":[],"usage":{"input_tokens":12,"cache_read_input_tokens":9,"cache_creation_input_tokens":3,"output_tokens":1}}}`, model),
+					"", "event: message_delta",
+					`data: {"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":5}}`,
+					"", "event: message_stop", `data: {"type":"message_stop"}`, "",
+				}, "\n")
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}, "X-Request-Id": {"req-generic-refusal"}}, Body: io.NopCloser(strings.NewReader(sse))}
+			}
+			c, rec := h.newRequest(t, tc.path, body, service.PlatformAnthropic, service.PlatformZhipu)
+			c.Request.Header.Set("Session-Id", "550e8400-e29b-41d4-a716-446655440000")
+			key, ok := middleware.GetAPIKeyFromContext(c)
+			require.True(t, ok)
+			key.User.Email = "user@example.test"
+			key.User.Status = service.StatusActive
+			tc.invoke(h.handler, c)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Len(t, h.gwUpstream.snapshot(), 1)
+			require.Equal(t, model, gjson.GetBytes(h.gwUpstream.snapshot()[0].Body, "model").String())
+			require.Empty(t, h.openAIUpstream.snapshot())
+			require.Eventually(t, func() bool { return len(moderationRepo.snapshot()) == 1 }, 2*time.Second, 10*time.Millisecond)
+			risk := moderationRepo.snapshot()[0]
+			blockKey := service.CyberSessionExplicitBlockKey(key.ID, c, []byte(body))
+			require.NotEmpty(t, blockKey)
+			blocked, err := cache.(service.CyberSessionBlockStore).FindCyberSessionBlocked(context.Background(), []string{blockKey})
+			require.NoError(t, err)
+			if tc.claude {
+				require.Equal(t, service.ContentModerationActionClaudeSafeguard, risk.Action)
+				require.Equal(t, blockKey, blocked)
+				require.NotNil(t, service.GetOpsCyberPolicy(c))
+				require.EqualValues(t, 1, userRepo.updates.Load())
+			} else {
+				require.Equal(t, service.ContentModerationActionOpenAISafety, risk.Action)
+				require.Equal(t, service.ContentModerationModeRiskControlLogOnly, risk.Mode)
+				require.Equal(t, service.PlatformZhipu, risk.Provider)
+				require.Nil(t, service.GetOpsCyberPolicy(c))
+				require.Empty(t, blocked)
+				require.Zero(t, risk.ViolationCount)
+				require.False(t, risk.AutoBanned)
+				require.False(t, risk.EmailSent)
+				moderationRepo.mu.Lock()
+				countCalls, emailUpdates := moderationRepo.countCalls, moderationRepo.emailUpdates
+				moderationRepo.mu.Unlock()
+				require.Zero(t, countCalls)
+				require.Zero(t, emailUpdates)
+				require.Zero(t, userRepo.reads.Load())
+				require.Zero(t, userRepo.updates.Load())
+				require.Zero(t, mailSettings.reads.Load())
+			}
+			logs := h.usageRepo.snapshot()
+			require.Len(t, logs, 1)
+			require.Equal(t, 12, logs[0].InputTokens)
+			require.Equal(t, 9, logs[0].CacheReadTokens)
+			require.Equal(t, 3, logs[0].CacheCreationTokens)
+			require.Equal(t, 5, logs[0].OutputTokens)
+			billing.mu.Lock()
+			commands := append([]*service.UsageBillingCommand(nil), billing.commands...)
+			billing.mu.Unlock()
+			require.Len(t, commands, 1)
+			require.Equal(t, 9, commands[0].CacheReadTokens)
+			require.Equal(t, 3, commands[0].CacheCreationTokens)
+			require.Positive(t, commands[0].BalanceCost)
+		})
+	}
+}
+
+func TestOpenAIResponsesSafeguardUsesRealPartialUsageOnce(t *testing.T) {
+	for _, partial := range []bool{true, false} {
+		t.Run(fmt.Sprintf("partial_%t", partial), func(t *testing.T) {
+			accounts := routeCapabilityTestAccounts(1)
+			accounts[0].Platform = service.PlatformKimi
+			accounts[0].Credentials["api_protocol"] = service.APIProtocolAnthropic
+			accounts[0].Credentials["model_mapping"] = map[string]any{"claude-sonnet-4-5": "claude-sonnet-4-5"}
+			upstream := &compositePoolFakeUpstream{respond: func(compositePoolUpstreamCall, int) *http.Response {
+				errorBody := `{"type":"error","error":{"type":"invalid_request_error","message":"This request triggered cyber-related safeguards."}}`
+				header := http.Header{"X-Request-Id": {"req-native-safeguard"}, "Content-Type": {"application/json"}}
+				if !partial {
+					return &http.Response{StatusCode: http.StatusBadRequest, Header: header, Body: io.NopCloser(strings.NewReader(errorBody))}
+				}
+				header.Set("Content-Type", "text/event-stream")
+				body := "event: message_start\n" + `data: {"type":"message_start","message":{"id":"msg_partial","type":"message","model":"claude-sonnet-4-5","role":"assistant","content":[],"usage":{"input_tokens":12,"cache_read_input_tokens":9,"cache_creation_input_tokens":3,"output_tokens":1}}}` + "\n\n" + "event: error\ndata: " + errorBody + "\n\n"
+				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(body))}
+			}}
+			h, billing, usage := newNativeHTTP2RecoveryHandler(t, openAIImagesFailoverAccountRepo{accounts: accounts}, upstream, 1, nil)
+			c, rec := newOpenAIResponsesFailoverTestContext(t, nil)
+			prepareNativeHTTP2RecoveryAuth(c)
+			key, ok := middleware.GetAPIKeyFromContext(c)
+			require.True(t, ok)
+			key.Group.Platform = service.PlatformKimi
+			c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"claude-sonnet-4-5","stream":true,"input":"hello"}`))
+			h.Responses(c)
+			require.Len(t, upstream.snapshot(), 1, rec.Body.String())
+			require.Contains(t, upstream.snapshot()[0].Path, "/v1/messages")
+			require.NotNil(t, service.GetOpsCyberPolicy(c))
+			var log *service.UsageLog
+			select {
+			case log = <-usage.created:
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing policy usage record")
+			}
+			require.NotNil(t, log)
+			if partial {
+				require.Equal(t, 12, log.InputTokens)
+				require.Equal(t, 9, log.CacheReadTokens)
+				require.Equal(t, 3, log.CacheCreationTokens)
+				require.Equal(t, 1, log.OutputTokens)
+				require.Equal(t, "req-native-safeguard", log.RequestID)
+			} else {
+				require.Zero(t, log.InputTokens)
+				require.Zero(t, log.OutputTokens)
+			}
+			select {
+			case duplicate := <-usage.created:
+				t.Fatalf("duplicate synthetic and/or actual usage: %+v", duplicate)
+			case <-time.After(150 * time.Millisecond):
+			}
+			billing.mu.Lock()
+			commands := append([]*service.UsageBillingCommand(nil), billing.commands...)
+			billing.mu.Unlock()
+			if partial {
+				require.Len(t, commands, 1)
+				require.Equal(t, 9, commands[0].CacheReadTokens)
+				require.Equal(t, 3, commands[0].CacheCreationTokens)
+			} else {
+				require.LessOrEqual(t, len(commands), 1)
+			}
+		})
 	}
 }
