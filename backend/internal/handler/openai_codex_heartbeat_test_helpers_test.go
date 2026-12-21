@@ -1,5 +1,3 @@
-//go:build !red_old
-
 package handler
 
 import "github.com/Wei-Shaw/sub2api/internal/service"

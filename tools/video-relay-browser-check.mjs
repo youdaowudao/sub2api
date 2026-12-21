@@ -1845,7 +1845,8 @@ try {
   // ownership evidence (those belong to the PostgreSQL integration tests).
   Object.assign(settings,{backend_mode_enabled:false,payment_enabled:true,subscription_enabled:true,available_channels_enabled:true,affiliate_enabled:true})
   const retiredGuideDraft=JSON.stringify({schemaVersion:1,modules:[{id:'keys',enabled:true},{id:'quick-start',enabled:true,menuId:'draft-target'}]})
-  const oldSimpleHidden=['/batch-image','/usage','/available-channels','/subscriptions','/purchase','/orders','/redeem','/affiliate']
+  const simpleHidden=['/batch-image','/usage','/subscriptions','/purchase','/orders','/redeem','/affiliate']
+  const standardEntries=[...simpleHidden,'/available-channels']
   const navLink=path=>`aside nav > .sidebar-section > a[href="${path}"]`
   async function ordinaryNavPaths(){
     return evaluate(`(()=>[...document.querySelectorAll('aside nav > .sidebar-section > a')].filter(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'}).map(e=>e.getAttribute('href')))()`)
@@ -1870,7 +1871,7 @@ try {
       await until(()=>fixtureMeCalls.includes(fixtureUser.id)&&fixtureKeyCalls.some(call=>call.userID===fixtureUser.id&&call.page_size==='100'&&call.status==='active'),'ordinary user auth/me and batch-image access did not execute')
       await until(async()=>{
         const paths=await ordinaryNavPaths()
-        return oldSimpleHidden.every(path=>paths.includes(path))
+        return standardEntries.every(path=>paths.includes(path))
       },'fixture did not expose the original standard-mode entries, including eligible Batch Images')
       releaseMe?.()
       fixtureMeGate=undefined
@@ -1879,21 +1880,21 @@ try {
       await until(()=>evaluate(`(()=>{const current=JSON.parse(localStorage.getItem('auth_user')||'null');return current?.id===${fixtureUser.id}&&current?.username===${JSON.stringify(fixtureUser.username)}&&current?.role==='user'&&!Object.hasOwn(current,'run_mode')})()`),'ordinary user auth/me was not applied')
       if(mode==='simple')await until(async()=>{
         const paths=await ordinaryNavPaths()
-        return oldSimpleHidden.every(path=>!paths.includes(path))
-      },'simple mode did not hide old standard-only links after auth/me')
+        return simpleHidden.every(path=>!paths.includes(path))&&paths.includes('/available-channels')
+      },'simple mode did not apply channel visibility and standard-only links after auth/me')
       assert(await evaluate('!document.querySelector("#s2o-launcher,#s2o-continuation,#s2o-replay-picker,[data-s2o-step]")'),'old preview draft restored the retired ordinary user guide')
       const paths=await ordinaryNavPaths()
       assert(paths.includes('/keys')&&paths.includes('/my-videos')&&!paths.some(path=>path.startsWith('/admin/')),'ordinary user needs a top-level My Videos link, not an admin menu')
       assert(await rowText(navLink('/my-videos'),'My Videos'),'ordinary user navigation label is missing')
-      if(mode==='standard')assert(paths.indexOf('/batch-image')<paths.indexOf('/my-videos')&&paths.indexOf('/my-videos')<paths.indexOf('/usage')&&oldSimpleHidden.every(path=>paths.includes(path)),'standard sidebar My Videos order')
-      else assert(oldSimpleHidden.every(path=>!paths.includes(path)),'simple sidebar restored previously hidden entries')
+      if(mode==='standard')assert(paths.indexOf('/batch-image')<paths.indexOf('/my-videos')&&paths.indexOf('/my-videos')<paths.indexOf('/usage')&&standardEntries.every(path=>paths.includes(path)),'standard sidebar My Videos order')
+      else assert(simpleHidden.every(path=>!paths.includes(path))&&paths.includes('/available-channels'),'simple sidebar did not preserve channel visibility and hidden entries')
       await pointerClick(navLink('/my-videos'))
       await until(()=>evaluate('location.pathname==="/my-videos"'),'ordinary user sidebar click did not navigate to My Videos')
       await requireVideoLayout(activeVideos,'en',1440,'ordinary '+mode+' My Videos destination')
       assert(await evaluate(`document.querySelector(${JSON.stringify(navLink('/my-videos'))})?.classList.contains('sidebar-link-active')`),'ordinary user destination link is not active')
       if(mode==='simple'){
         const destinationPaths=await ordinaryNavPaths()
-        assert(oldSimpleHidden.every(path=>!destinationPaths.includes(path)),'simple-mode navigation restored old hidden links')
+        assert(simpleHidden.every(path=>!destinationPaths.includes(path))&&destinationPaths.includes('/available-channels'),'simple-mode navigation did not preserve the enabled channel link and hidden entries')
         assert(await evaluate('!document.querySelector("[data-testid=video-models-tab]")'),'simple mode must not show the specifications tab')
       }else{
         const before=videoListCalls.length

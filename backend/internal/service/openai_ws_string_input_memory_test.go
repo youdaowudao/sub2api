@@ -160,7 +160,8 @@ func TestWSOAuthPromptCacheBreakpointMemory(t *testing.T) {
 	// Constrain the remaining capacity so the nested edits cannot all be
 	// materialized. Any intermediate reservations must be returned on failure.
 	headroom := int64(len(body))
-	filler, err := pkghttputil.ReserveWSBodyMemoryOwner(ctx, (1<<20)-initialUsed-headroom)
+	snapshot := budget.Snapshot()
+	filler, err := pkghttputil.ReserveWSBodyMemoryOwner(ctx, snapshot.WSLimit-snapshot.WSUsed-headroom)
 	require.NoError(t, err)
 	defer filler.Drop()
 	beforeFailure := budget.Snapshot().Used
