@@ -279,10 +279,10 @@ gateway:
   # Per-instance ingress allocation budget. Unreferenced intermediates are released after each phase.
   # Final bodies (and still-referenced preread buffers) remain charged until the handler returns.
   # Include all concurrent long-lived requests and upload/decode workspace; see EDGE_SECURITY.md.
-  # Unset (default): 1/4 of the memory limit (min of RAM, cgroup limit, GOMEMLIMIT), at least 1 GiB.
+  # Unset: fixed 3 GiB total / 2 GiB WS default; explicit total values remain supported.
   # 实例级请求体分配预算；超出返回 503 + Retry-After，0 禁用。
-  # 不配置时自动取内存上限（物理内存/cgroup 限额/GOMEMLIMIT 的最小值）的 1/4，最低 1GiB；显式配置后不再自适应。
-  # request_body_memory_budget_bytes: 1073741824
+  # 未配置时固定默认总预算3GiB、WS预算2GiB；显式配置总预算仍有效。
+  # request_body_memory_budget_bytes: 3221225472
   # Individual socket read/write idle deadlines, not the entire SSE lifetime; 0 disables.
   # 上传单次读取、下游单次写入/flush 超时（秒），不会限制正常长流的总时长；0 禁用。
   # Keep below the reverse proxy's `client_body_timeout` so the application's structured 408 is the one the client sees.
@@ -403,8 +403,9 @@ gateway:
     client_first_message_timeout_seconds: 120
     # Close a client WebSocket that stays idle between completed turns (seconds). Set 0 to disable.
     ingress_inter_turn_idle_timeout_seconds: 300
-    # Limit live client WebSocket ingress sessions per API key across all instances. Set 0 to disable.
-    max_ingress_connections_per_api_key: 64
+    # Default: follow user generation concurrency (at least 64 connections per key).
+    # Set an explicit fixed limit, or 0 to disable this connection protection.
+    # max_ingress_connections_per_api_key: 64
     # 全局总开关，默认 true；关闭时所有请求保持原有 HTTP/SSE 路由
     enabled: true
     # 按账号类型细分开关

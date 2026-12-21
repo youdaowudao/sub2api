@@ -27,6 +27,25 @@ jobs:
         env:
           GOFLAGS: -v
         run: make test-unit
+      - name: Bounded Responses WebSocket memory acceptance
+        if: github.ref_name == 'ws-memory-observation'
+        working-directory: backend
+        run: |
+          set -eu
+          go test -tags=unit -run '^$' -bench '^BenchmarkResponsesObservationScan$' -benchmem -benchtime=3x ./internal/pkg/requestmodel
+          measure_bin="$RUNNER_TEMP/ws-body-memory.test"
+          trap 'test ! -e "$measure_bin" || unlink "$measure_bin"' EXIT
+          go test -c -tags=unit -o "$measure_bin" ./internal/handler
+          for preset in default large; do
+            sudo systemd-run --wait --pipe --collect --quiet \
+              --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+              -p MemoryMax=4096M -p MemorySwapMax=0 -p CPUQuota=100% \
+              -p PrivateNetwork=yes -p RuntimeMaxSec=610s \
+              --setenv=SUB2API_WS_BODY_MEMORY_MEASURE=1 \
+              --setenv=SUB2API_WS_BODY_MEMORY_PRESET="$preset" \
+              --setenv=GOMAXPROCS=1 --setenv=GOMEMLIMIT=3072MiB \
+              "$measure_bin" -test.v -test.run='^TestOpenAIWSBodyMemoryLocalMeasure$' -test.timeout=600s
+          done
       - name: Concurrent account snapshot and scheduling state
         working-directory: backend
         run: go test -race -tags=unit -count=1 -v -timeout=90s -run '^TestAccountAvoidanceSnapshotConcurrent$' ./internal/service

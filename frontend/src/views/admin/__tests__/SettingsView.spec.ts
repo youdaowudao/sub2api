@@ -855,6 +855,63 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("allows the larger inherited message limit and fixed key preset in one settings save", async () => {
+    const MiB = 1024 ** 2;
+    const overrides = {
+      enabled: null, budget_mode: "manual", budget_bytes: 1024 * MiB,
+      first_message_timeout_seconds: null, client_read_limit_bytes: null,
+      max_ingress_connections_per_api_key: null,
+    };
+    const deployed = {
+      enabled: true, budget_mode: "auto", budget_bytes: 3072 * MiB,
+      ws_budget_bytes: 2048 * MiB, ws_connection_budget_bytes: 768 * MiB, ws_user_budget_bytes: 1024 * MiB,
+      first_message_timeout_seconds: 120, client_read_limit_bytes: 64 * MiB,
+      max_ingress_connections_per_api_key: 64, key_connection_follow_user_concurrency: true,
+    };
+    const config = {
+      overrides, deployment: deployed,
+      effective: { ...deployed, budget_mode: "manual", budget_bytes: 1024 * MiB, ws_budget_bytes: 512 * MiB,
+        ws_connection_budget_bytes: 256 * MiB, ws_user_budget_bytes: 256 * MiB },
+      automatic_budget_bytes: deployed.budget_bytes, manual_budget_max_bytes: 8192 * MiB,
+      default_ws_budget_bytes: 2048 * MiB, default_ws_connection_budget_bytes: 768 * MiB, default_ws_user_budget_bytes: 1024 * MiB,
+      http_body_limit_bytes: 256 * MiB, message_limit_max_bytes: 127 * MiB,
+      config_state: "ready",
+    };
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ws_ingress_config: config });
+    updateWSIngressSettings.mockImplementation(async (request) => ({
+      ...config, overrides: request,
+      effective: { ...deployed, client_read_limit_bytes: request.client_read_limit_bytes,
+        max_ingress_connections_per_api_key: request.max_ingress_connections_per_api_key, key_connection_follow_user_concurrency: false },
+      message_limit_max_bytes: 383 * MiB,
+    }));
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const card = wrapper.get('[data-testid="ws-ingress-settings"]');
+    expect(Number(card.get('#ws-message-mib').attributes('max'))).toBe(127);
+    await card.get('#ws-budget-mode').setValue('auto');
+    expect(Number(card.get('#ws-message-mib').attributes('max'))).toBeGreaterThanOrEqual(256);
+    const messagePreset = card.findAll('button').find(button => button.text() === '256 MiB')!;
+    expect((messagePreset.element as HTMLButtonElement).disabled).toBe(false);
+    await messagePreset.trigger('click');
+    await card.get('#ws-key-mode').setValue('fixed');
+    for (const count of ['64', '128', '256', '512', '1024']) {
+      const button = card.findAll('button').find(item => item.text() === count)!;
+      expect(button.exists()).toBe(true);
+      expect((button.element as HTMLButtonElement).disabled).toBe(false);
+    }
+    await card.findAll('button').find(button => button.text() === '512')!.trigger('click');
+    await card.get('[data-testid="ws-settings-save"]').trigger('click');
+    await flushPromises();
+    expect(updateWSIngressSettings).toHaveBeenCalledTimes(1);
+    expect(updateWSIngressSettings).toHaveBeenCalledWith(expect.objectContaining({
+      budget_mode: 'auto', budget_bytes: null, client_read_limit_bytes: 256 * MiB,
+      max_ingress_connections_per_api_key: 512, key_connection_follow_user_concurrency: false,
+    }));
+    expect(updateSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("allows a deliberate same-value repair of degraded WS configuration and preserves effective values on failure", async () => {
     const overrides = {
       enabled: null, budget_mode: "inherit", budget_bytes: null,

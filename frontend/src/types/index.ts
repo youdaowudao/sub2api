@@ -1995,7 +1995,60 @@ export interface UsageLogAccountSummary {
   name: string
 }
 
+export interface RequestObservation {
+  received_at?: string
+  gateway_request_id?: string
+  ws_turn?: number
+  client_transport: 'http' | 'ws'
+  body_bytes?: number
+  input_items?: number
+  input_images?: number
+  inline_images?: number
+  inline_image_bytes?: number
+  max_inline_image_bytes?: number
+  has_previous_response?: boolean
+  has_compaction_item?: boolean
+  inbound_encoding?: string
+  inbound_encoded_bytes?: number
+  inbound_decoded_bytes?: number
+  upstream_transport?: 'http' | 'ws'
+  upstream_body_bytes?: number
+  attempted_body_bytes?: number
+  send_attempts: number
+  upstream_encoding?: string
+  upstream_encoded_bytes?: number
+  upstream_decoded_bytes?: number
+  history_replay?: boolean
+  replay_input_items?: number
+  upstream_retries: number
+  account_switches: number
+  bridge_reason?: string
+  memory_budget?: {
+    requested_bytes: number
+    total_used: number
+    total_limit: number
+    ws_used?: number
+    ws_limit?: number
+    connection_used?: number
+    connection_limit?: number
+    user_used?: number
+    user_limit?: number
+    total_exceeded: boolean
+    ws_exceeded: boolean
+    connection_exceeded: boolean
+    user_exceeded: boolean
+  }
+  failure_stage?: string
+  ws_close_code?: number
+  declared_bytes?: number
+  failure_kind?: string
+  read_limit?: number
+  bytes_read?: number
+}
+
 export interface AdminUsageLog extends UsageLog {
+  request_observation?: RequestObservation
+  session_id?: string | null
   upstream_model?: string | null
   upstream_reasoning_effort?: string | null
   upstream_response_model?: string | null

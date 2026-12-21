@@ -139,6 +139,10 @@
 
       </div>
 
+      <div v-if="detail.request_observation" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
+        <h3 class="mb-2 font-semibold">{{ t('admin.usage.observation.title') }}</h3>
+        <RequestObservationDetails :observation="detail.request_observation" />
+      </div>
       <div v-if="explanation" class="rounded-xl bg-amber-50 p-6 dark:bg-amber-900/10" data-testid="admin-error-explanation">
         <h3 class="text-sm font-black tracking-wider text-amber-900 dark:text-amber-200">{{ t('admin.ops.errorExplanation.title') }}</h3>
         <div class="mt-3 space-y-3 text-sm text-amber-900 dark:text-amber-100">
@@ -308,6 +312,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import RequestObservationDetails from '@/components/admin/usage/RequestObservationDetails.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores'
 import { opsAPI, type OpsErrorDetail, type OpsErrorRecord } from '@/api/admin/ops'

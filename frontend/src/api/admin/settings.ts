@@ -429,6 +429,10 @@ export interface WSIngressOverrides {
   enabled: boolean | null;
   budget_mode: 'inherit' | 'auto' | 'manual';
   budget_bytes: number | null;
+  ws_budget_bytes?: number | null;
+  ws_connection_budget_bytes?: number | null;
+  ws_user_budget_bytes?: number | null;
+  key_connection_follow_user_concurrency?: boolean | null;
   first_message_timeout_seconds: number | null;
   client_read_limit_bytes: number | null;
   max_ingress_connections_per_api_key: number | null;
@@ -438,6 +442,10 @@ export interface WSIngressConfig {
   enabled: boolean;
   budget_mode: 'auto' | 'manual';
   budget_bytes: number;
+  ws_budget_bytes?: number;
+  ws_connection_budget_bytes?: number;
+  ws_user_budget_bytes?: number;
+  key_connection_follow_user_concurrency?: boolean;
   first_message_timeout_seconds: number;
   client_read_limit_bytes: number;
   max_ingress_connections_per_api_key: number;
@@ -449,6 +457,12 @@ export interface WSIngressConfigView {
   effective: WSIngressConfig;
   automatic_budget_bytes: number;
   manual_budget_max_bytes: number;
+  default_ws_budget_bytes?: number;
+  default_ws_connection_budget_bytes?: number;
+  default_ws_user_budget_bytes?: number;
+  detected_memory_limit_bytes?: number;
+  http_body_limit_bytes?: number;
+  message_limit_max_bytes?: number;
   config_state: 'ready' | 'degraded';
   config_error?: string;
 }

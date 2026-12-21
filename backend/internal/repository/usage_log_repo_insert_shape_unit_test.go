@@ -129,7 +129,7 @@ func TestPrepareUsageLogInsert_UpstreamRequestIDArgWiring(t *testing.T) {
 	})
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
 
-	idx := len(prepared.args) - 7
+	idx := len(prepared.args) - 8
 	arg, ok := prepared.args[idx].(sql.NullString)
 	require.True(t, ok, "upstream_request_id arg should be sql.NullString, got %T", prepared.args[idx])
 	require.True(t, arg.Valid)
@@ -158,7 +158,7 @@ func TestPricingMissingModelInsertShape(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			log := &service.UsageLog{UserID: 1, APIKeyID: 2, AccountID: 3, RequestID: "missing-" + tt.name, Model: "model", PricingMissingModel: tt.value}
 			prepared := prepareUsageLogInsert(log)
-			idx := len(prepared.args) - 2
+			idx := len(prepared.args) - 3
 			require.Equal(t, "text", usageLogInsertArgTypes[idx])
 			require.Equal(t, tt.expected, prepared.args[idx])
 			key := usageLogBatchKey(log.RequestID, log.APIKeyID)

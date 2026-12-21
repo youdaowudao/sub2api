@@ -271,7 +271,10 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 			gateway.markWSIngressConfigFailure()
 			return ErrWSIngressSettingsInvalid
 		}
-		gateway.publishWSIngressConfig(view)
+		if !gateway.publishWSIngressConfig(view) {
+			gateway.markWSIngressConfigFailure()
+			return ErrWSIngressSettingsNotApplied
+		}
 	}
 	return nil
 }

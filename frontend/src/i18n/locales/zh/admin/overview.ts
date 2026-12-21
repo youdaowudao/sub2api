@@ -2,6 +2,18 @@ export default {
     // Dashboard
     dashboard: {
       wsRuntime: {
+        retryBackoff: "累计重试退避",
+        fastFallback: "不可重试快速回退",
+        retryScope: "重试统计来自现有上游 WS 重试循环，累计量按本实例启动以来统计。",
+
+        connectionBudget: "单连接额度",
+        userBudget: "单用户 WS 额度",
+        accepted: "累计成功握手",
+        sizeCloses: "消息大小超限关闭",
+        bridgeRounds: "HTTP 桥接轮次",
+        retries: "上游重试",
+        retryExhausted: "重试耗尽",
+
         title: "WebSocket 接入状态 · 本实例",
         trigger: "查看 WebSocket 接入状态",
         loading: "正在读取…",

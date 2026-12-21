@@ -118,11 +118,19 @@ func TestOpenAIResponsesWebSocket_AdvertisesClientMessageLimit(t *testing.T) {
 // RED: two ordinary successful turns retain complete replay and return the
 // shared body budget after the client closes. The fixture never fills capacity.
 func TestOpenAIResponsesWebSocket_BodyBudgetOwnershipAndRefund(t *testing.T) {
+	runWSBodyBudgetTurns(t, 8<<20, 64<<10, []wsMeasureItem{{text: wsMeasureText{'a', 24 << 10}}, {text: wsMeasureText{'b', 24 << 10}}})
+}
+
+// A valid ordinary request fits the real storage budget. The old unconditional
+// 6x candidate reservation rejects it before account selection.
+func TestOpenAIResponsesWebSocket_ModelAdmissionDoesNotReserveWholeFrame(t *testing.T) {
+	runWSBodyBudgetTurns(t, 1<<20, 128<<10, []wsMeasureItem{{text: wsMeasureText{'a', 96 << 10}}})
+}
+
+func runWSBodyBudgetTurns(t *testing.T, budgetBytes, limit int64, items []wsMeasureItem) {
 	gin.SetMode(gin.TestMode)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	const budgetBytes = int64(8 << 20)
-	const limit = int64(64 << 10)
 	budget := pkghttputil.NewBodyMemoryBudget(budgetBytes)
 	fixtureCache := &wsMeasureCache{ctx: ctx, commits: make(chan chan struct{})}
 	upstream := &wsMeasureUpstream{ctx: ctx, observed: make(chan wsMeasureUpstreamObservation)}
@@ -168,15 +176,13 @@ func TestOpenAIResponsesWebSocket_BodyBudgetOwnershipAndRefund(t *testing.T) {
 	conn, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/responses", nil)
 	require.NoError(t, err)
 	defer conn.CloseNow()
-	first := wsMeasureItem{text: wsMeasureText{'a', 24 << 10}}
-	second := wsMeasureItem{text: wsMeasureText{'b', 24 << 10}}
 	var used [2]int64
-	for i, item := range []wsMeasureItem{first, second} {
+	for i, item := range items {
 		previous := ""
-		expected := []wsMeasureItem{first}
+		expected := []wsMeasureItem{items[0]}
 		if i == 1 {
 			previous = wsMeasureID(1)
-			expected = append(expected, wsMeasureOutput(1), second)
+			expected = append(expected, wsMeasureOutput(1), items[1])
 		}
 		require.NoError(t, conn.Write(ctx, coderws.MessageText, wsMeasureFrame([]wsMeasureItem{item}, previous)))
 		var obs wsMeasureUpstreamObservation
@@ -209,7 +215,9 @@ func TestOpenAIResponsesWebSocket_BodyBudgetOwnershipAndRefund(t *testing.T) {
 	wsBodyBudgetWaitDone(t, done)
 	require.Zero(t, wsBodyBudgetUsedAtLimit(budget, budgetBytes))
 	require.Positive(t, used[0], "committed history holds a reservation")
-	require.Greater(t, used[1], used[0], "new unique history is accounted")
+	if len(items) > 1 {
+		require.Greater(t, used[1], used[0], "new unique history is accounted")
+	}
 }
 
 // A configuration whose allowed WS share cannot hold one reading credit

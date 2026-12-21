@@ -186,7 +186,7 @@ func TestOpenAIWSIdleConnectionsLocalMeasure(t *testing.T) {
 	events := wsMeasureCgroupValue(t, root, "memory.events")
 	require.Contains(t, "\n"+events+"\n", "\noom 0\n")
 	require.Contains(t, "\n"+events+"\n", "\noom_kill 0\n")
-	heap, rss := sampler.peak()
+	heap, rss, _ := sampler.peak()
 	t.Logf("WS_IDLE cgroup_peak_bytes=%d heap_peak_bytes=%d rss_peak_bytes=%d events=%q", peak, heap, rss, events)
 }
 

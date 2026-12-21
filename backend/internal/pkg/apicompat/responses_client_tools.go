@@ -230,6 +230,15 @@ func copyClientTool(tool map[string]any) map[string]any {
 	return copy
 }
 
+// ResponsesRawItemRequiresToolDecode covers the shared history-rewrite and
+// discovery contracts, including nested tool calls and namespace-qualified calls.
+// False positives use the ordinary decoder; raw items otherwise remain opaque.
+func ResponsesRawItemRequiresToolDecode(item []byte) bool {
+	return bytes.Contains(item, []byte("custom_tool_call")) ||
+		bytes.Contains(item, []byte("tool_search_")) ||
+		bytes.Contains(item, []byte("namespace"))
+}
+
 func rewriteClientToolHistory(value any, adapter *ResponsesClientToolMapping, memories ...*ResponsesToolMemory) (bool, error) {
 	mem := firstResponsesToolMemory(memories)
 	changed := false

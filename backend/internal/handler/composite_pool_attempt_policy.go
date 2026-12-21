@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"net/http"
 	"strconv"
 	"time"
@@ -477,6 +478,7 @@ func (h *GatewayHandler) submitDelegatedOpenAIUsage(c *gin.Context, in delegated
 	stampOpenAIRequestedReasoningEffort(res, c)
 	input := &service.OpenAIRecordUsageInput{
 		Result:             res,
+		RequestObservation: requestobservation.From(c.Request.Context()).Freeze(),
 		APIKey:             in.APIKey,
 		User:               in.APIKey.User,
 		Account:            in.Account,

@@ -82,6 +82,7 @@ export interface CreateUsageCleanupTaskRequest {
 }
 
 export interface AdminUsageQueryParams extends UsageQueryParams {
+  session_id?: string
   start_time?: string
   end_time?: string
   user_id?: number

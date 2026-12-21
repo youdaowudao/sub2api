@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"strings"
 	"time"
 )
@@ -102,6 +103,7 @@ func ApplyLegacyRequestFields(requestType RequestType, fallbackStream bool, fall
 }
 
 type UsageLog struct {
+	RequestObservation *requestobservation.Snapshot `json:"-"`
 	// PricingMissingModel is set only when the adopted cost fell back for missing pricing.
 	PricingMissingModel *string `json:"-"`
 	ID                  int64

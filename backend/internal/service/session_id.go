@@ -85,3 +85,8 @@ func sanitizeSessionID(raw string) string {
 	}
 	return trimmed
 }
+
+// ValidPersistedSessionID applies the same contract to the administrator lookup.
+func ValidPersistedSessionID(value string) bool {
+	return value != "" && sanitizeSessionID(value) == value
+}

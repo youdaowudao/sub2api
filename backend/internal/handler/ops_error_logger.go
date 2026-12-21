@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"log"
 	"net"
 	"net/http"
@@ -1395,6 +1396,10 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
+		entry.RequestObservation = requestobservation.From(c.Request.Context()).Freeze()
+		if entry.RequestObservation != nil && entry.RequestObservation.GatewayRequestID == "" {
+			entry.RequestObservation.GatewayRequestID = entry.RequestID
+		}
 		applyOpsAdminDiagnostic(c, entry)
 		enqueueOpsErrorLogWithUploadProgress(ops, entry, uploadProgress)
 	}
@@ -1405,7 +1410,7 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 		return
 	}
 
-	entry := &service.OpsInsertErrorLogInput{StatusCode: finalStatus}
+	entry := &service.OpsInsertErrorLogInput{StatusCode: finalStatus, RequestObservation: requestobservation.From(c.Request.Context()).Freeze()}
 	applyOpsUpstreamFieldsFromContext(c, entry)
 	if len(entry.UpstreamErrors) > 0 {
 		visibleEvents := make([]*service.OpsUpstreamErrorEvent, 0, len(entry.UpstreamErrors))
@@ -1637,8 +1642,9 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 	}
 
 	entry := &service.OpsInsertErrorLogInput{
-		RequestID:       requestID,
-		ClientRequestID: clientRequestID,
+		RequestObservation: streamErr.RequestObservation,
+		RequestID:          requestID,
+		ClientRequestID:    clientRequestID,
 
 		AccountID: accountID,
 		Platform:  platform,

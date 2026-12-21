@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"io"
 	"net/http"
 	"runtime/debug"
@@ -464,6 +465,8 @@ func (h *OpenAIGatewayHandler) responsesForGroupProbe(c *gin.Context, actor gate
 }
 
 func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActor, streamStarted *bool, requestStart time.Time) {
+	observation := requestobservation.From(c.Request.Context())
+	startResponsesObservation(c, observation, requestStart)
 	apiKey, subject := actor.key, actor.subject
 	groupID, group := actor.groupID, actor.group
 	reqLog := requestLogger(
@@ -526,6 +529,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 	}
 
 	// 使用 gjson 只读提取字段做校验，避免完整 Unmarshal
+	observation.Confirm(int64(len(sessionHashBody)))
 	service.MarkOpenAIRequestBodyJSONValidated(c)
 	ingressFields := parseOpenAIResponsesIngressFields(body)
 	if !ingressFields.ModelValid {
@@ -1215,6 +1219,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			channelUsageFields := clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, res.UpstreamModel)
+			requestObservation := observation.Freeze()
 			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 					Result:             res,
@@ -1234,6 +1239,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 					PricingAt:          pricingAt,
 					CyberBlocked:       cyberBlocked,
 					NativeCompactionV2: nativeV2,
+					RequestObservation: requestObservation,
 				}); err != nil {
 					logger.L().With(
 						zap.String("component", "handler.openai_gateway.responses"),
@@ -1312,6 +1318,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 							sameAccountRetryCount[account.ID]++
+							requestobservation.From(c.Request.Context()).Update(func(v *requestobservation.Snapshot) { v.UpstreamRetries++ })
 							retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 							retryFields := appendUpstreamRetryAfterField([]zap.Field{
 								zap.Int64("account_id", account.ID),
@@ -1341,6 +1348,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 						return
 					}
 					switchCount++
+					requestobservation.From(c.Request.Context()).Update(func(v *requestobservation.Snapshot) { v.AccountSwitches++ })
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						h.handleFailoverExhausted(c, failoverErr, *streamStarted)
 						return
@@ -2037,6 +2045,7 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 							sameAccountRetryCount[account.ID]++
+							requestobservation.From(c.Request.Context()).Update(func(v *requestobservation.Snapshot) { v.UpstreamRetries++ })
 							retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 							retryFields := appendUpstreamRetryAfterField([]zap.Field{
 								zap.Int64("account_id", account.ID),
@@ -2065,6 +2074,7 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 						return
 					}
 					switchCount++
+					requestobservation.From(c.Request.Context()).Update(func(v *requestobservation.Snapshot) { v.AccountSwitches++ })
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
 						return
@@ -3200,6 +3210,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return
 	}
 	setOpenAIClientTransportWS(c)
+	observation := requestobservation.New("ws")
+	c.Request = c.Request.WithContext(requestobservation.With(c.Request.Context(), observation))
+	startResponsesObservation(c, observation, time.Now())
 
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok {
@@ -3231,10 +3244,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		h.errorResponse(c, http.StatusUpgradeRequired, "temporarily_unavailable", "WebSocket ingress is paused; use HTTP Responses instead or reconnect later")
 		return
 	}
+	if h.gatewayService.ConsumeWSQuotaFallback(c) {
+		// This handshake is a transport hint following an already reported
+		// quota failure, not a new memory rejection.
+		c.Set(service.OpsSkipPassthroughKey, true)
+		h.errorResponse(c, http.StatusUpgradeRequired, "temporarily_unavailable", "WebSocket body memory quota reached; use HTTP Responses instead")
+		return
+	}
 	clientReadLimit := ingressConfig.ClientReadLimitBytes
 	ingressCtx := service.WithWSIngressConfig(c.Request.Context(), ingressConfig)
-	clientLifecycleCtx, releaseWSMemory, memoryErr := pkghttputil.BeginWSRequestBodyMemory(ingressCtx, clientReadLimit)
+	clientLifecycleCtx, releaseWSMemory, memoryErr := pkghttputil.BeginWSRequestBodyMemory(ingressCtx, clientReadLimit, subject.UserID)
 	if memoryErr != nil {
+		pkghttputil.RecordBodyObservationFailure(ingressCtx, memoryErr, "ws_read", 0)
 		h.errorResponse(c, http.StatusUpgradeRequired, "temporarily_unavailable", "WebSocket request memory is temporarily unavailable; use HTTP Responses instead")
 		return
 	}
@@ -3243,6 +3264,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	c.Request = c.Request.WithContext(clientLifecycleCtx)
 	ctx := clientLifecycleCtx
 	maxIngressConnections := ingressConfig.MaxIngressConnectionsPerAPIKey
+	if ingressConfig.KeyConnectionFollowUserConcurrency && maxIngressConnections > 0 {
+		maxIngressConnections = max(64, subject.Concurrency)
+	}
 	ingressLease, ingressLeaseAcquired, ingressLeaseErr := h.concurrencyHelper.AcquireOpenAIWSIngressLease(ctx, apiKey.ID, maxIngressConnections)
 	if ingressLeaseErr != nil {
 		reqLog.Error("openai.websocket_ingress_lease_acquire_failed", zap.Error(ingressLeaseErr))
@@ -3283,6 +3307,20 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		_ = wsConn.CloseNow()
 	}()
 	wsConn.SetReadLimit(clientReadLimit)
+	var quotaHintOnce sync.Once
+	recordQuotaFailure := func(err error) {
+		if service.IsWSConnectionOrUserBudgetExceeded(err) {
+			quotaHintOnce.Do(func() { h.gatewayService.MarkWSQuotaFallback(c) })
+		}
+	}
+	closeMemoryFailure := func(err error) {
+		recordQuotaFailure(err)
+		pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_proxy", 0)
+		observation.Update(func(v *requestobservation.Snapshot) { v.WSCloseCode = int(coderws.StatusTryAgainLater) })
+		reqLog.Warn("openai.websocket_proxy_failed", zap.Error(err), zap.Any("request_observation", observation.Freeze()))
+
+		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, service.WSBodyMemoryCloseReason(err))
+	}
 
 	firstMessageTimeout := time.Duration(ingressConfig.FirstMessageTimeoutSeconds) * time.Second
 	msgType, firstMessage, firstMessageOwner, err := service.ReadOpenAIWSClientMessageWithBodyMemory(
@@ -3302,10 +3340,23 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		var clientClose *service.OpenAIWSClientCloseError
 		if errors.As(err, &clientClose) && (clientClose.StatusCode() == coderws.StatusTryAgainLater || clientClose.StatusCode() == coderws.StatusMessageTooBig) {
+			recordQuotaFailure(err)
+			observation.Update(func(v *requestobservation.Snapshot) { v.WSCloseCode = int(clientClose.StatusCode()) })
+			if clientClose.StatusCode() == coderws.StatusMessageTooBig {
+				h.gatewayService.RecordWSIngressSizeClose()
+				pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_read", clientReadLimit)
+			} else {
+				pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_read", 0)
+			}
+			reqLog.Warn("openai.websocket_read_first_message_failed", zap.Error(err), zap.Any("request_observation", observation.Freeze()))
 			closeOpenAIClientWS(wsConn, clientClose.StatusCode(), clientClose.Reason())
 			return
 		}
 		if errors.Is(err, coderws.ErrMessageTooBig) {
+			h.gatewayService.RecordWSIngressSizeClose()
+			observation.Update(func(v *requestobservation.Snapshot) { v.WSCloseCode = int(coderws.StatusMessageTooBig) })
+			pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_read", clientReadLimit)
+			reqLog.Warn("openai.websocket_read_first_message_failed", zap.Error(err), zap.Any("request_observation", observation.Freeze()))
 			closeOpenAIClientWS(wsConn, coderws.StatusMessageTooBig, "websocket message exceeds configured size limit")
 			return
 		}
@@ -3321,6 +3372,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return
 	}
 	firstTurnStartedAt := time.Now()
+	observation.BeginTurn(firstTurnStartedAt)
+	observation.Receive(int64(len(firstMessage)), nil)
 	if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "unsupported websocket message type")
 		return
@@ -3338,17 +3391,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 必须在合成路由解析和上游模型映射之前执行。
 	// 与 HTTP 准入一致：帧内重复 model 键/大小写变体可能被上游按末值绑定，
 	// 全部候选值逐一校验，任一未命中即拒绝。
-	// Two legacy candidate scans each copy the raw JSON and can unescape
-	// a string while retaining the candidate from the prior scan. Cover the
-	// complete single step conservatively; no parsing algorithm changes.
-	candidateMemory, candidateErr := pkghttputil.ReserveWSBodyMemoryOwner(clientLifecycleCtx, 6*int64(len(firstMessage))+8192)
+	blockedFirstModel, candidateErr := checkWSModelAllowlist(clientLifecycleCtx, apiKey.Group, "", firstMessage)
 	if candidateErr != nil {
-		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP")
+		closeMemoryFailure(candidateErr)
 		return
 	}
-	firstModelCandidates := requestmodel.FromBodyCandidates("", "application/json", firstMessage)
-	blockedFirstModel := blockedModelAllowlistCandidate(apiKey.Group, firstModelCandidates)
-	candidateMemory.Drop()
 	if blocked := blockedFirstModel; blocked != "" {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 		middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
@@ -3360,7 +3407,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 放行，因为网关的 sjson 改写只动首个（GHSA-p3r4-jcm3-2hph）。与 HTTP 入口
 	// （RejectConflictingRequestFields）同一规则，对所有分组生效。放在白名单
 	// 之后，白名单的拒绝原因保持不变。
-	if field, conflict := requestmodel.ConflictingField("application/json", firstMessage); conflict {
+	field, conflict, firstInput, scanErr := requestmodel.InspectResponsesInput("application/json", firstMessage, nil)
+	if scanErr != nil {
+		closeMemoryFailure(scanErr)
+		return
+	}
+	observation.Receive(int64(len(firstMessage)), firstInput)
+	observation.Confirm(int64(len(firstMessage)))
+	if conflict {
 		middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
 		return
@@ -3426,7 +3480,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	firstMessageToolCoverage, coverageErr := service.AnalyzeWSBodyToolCoverage(clientLifecycleCtx, firstMessage)
 	if coverageErr != nil {
-		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP")
+		closeMemoryFailure(coverageErr)
 		return
 	}
 	previousResponseCanMove := !firstMessageToolCoverage.HasFunctionCallOutput || firstMessageToolCoverage.ContextCoversAllCallIDs
@@ -3451,7 +3505,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 	imageIntent, imageIntentErr := service.IsWSExplicitImageGenerationIntent(clientLifecycleCtx, "/v1/responses", reqModel, firstMessage)
 	if imageIntentErr != nil {
-		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP")
+		closeMemoryFailure(imageIntentErr)
 		return
 	}
 	if imageIntent && !service.GroupAllowsImageGeneration(apiKey.Group) {
@@ -3639,7 +3693,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		openAIWSIngressFallbackSessionSeed(subject.UserID, apiKey.ID, apiKey.GroupID),
 	)
 	if hashErr != nil {
-		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP")
+		closeMemoryFailure(hashErr)
 		return
 	}
 	ctx = service.WithOpenAIGuardianParentAffinity(ctx, c, firstMessage, reqModel)
@@ -3660,6 +3714,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		sameAccountRetryCount[account.ID]++
+		requestobservation.From(c.Request.Context()).Update(func(v *requestobservation.Snapshot) { v.UpstreamRetries++ })
 		retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 		retryFields := appendUpstreamRetryAfterField([]zap.Field{
 			zap.Int64("account_id", account.ID),
@@ -3698,6 +3753,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return false
 		}
 		switchCount++
+		requestobservation.From(c.Request.Context()).Update(func(v *requestobservation.Snapshot) { v.AccountSwitches++ })
 		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
@@ -3994,6 +4050,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		hooks := &service.OpenAIWSIngressHooks{
+			BeforeQuotaClose: recordQuotaFailure,
 			ObserveRunningModel: func(turn int, requested, upstream string) {
 				runningWS.observe(attemptBase+turn, requested, upstream)
 			},
@@ -4078,14 +4135,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 则关闭整条连接，与推理强度 deny 一致。实际生效模型始终参与校验；
 				// 帧内重复 model 键/大小写变体/嵌套 session.model 额外逐一校验，
 				// 防止候选集非空时掩盖被轮换掉的禁用模型。
-				candidateMemory, candidateErr := pkghttputil.ReserveWSBodyMemoryOwner(clientLifecycleCtx, 6*int64(len(payload))+8192)
+				blockedFrameModel, candidateErr := checkWSModelAllowlist(clientLifecycleCtx, turnKey.Group, model, payload)
 				if candidateErr != nil {
 					return service.NewOpenAIWSBodyMemoryCloseError(candidateErr)
 				}
-				frameModelCandidates := requestmodel.FromBodyCandidates("", "application/json", payload)
-				candidates := append([]string{model}, frameModelCandidates...)
-				blockedFrameModel := blockedModelAllowlistCandidate(turnKey.Group, candidates)
-				candidateMemory.Drop()
 				if blocked := blockedFrameModel; blocked != "" {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
@@ -4347,6 +4400,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				nativeV2 := service.HasCompactionTriggerInInput(cyberBlockBody)
 				billingResult := result.UsageSnapshotWithoutWSReplay()
+				requestObservation := result.RequestObservation
+				if requestObservation == nil && !result.RequestObservationResolved {
+					requestObservation = observation.Freeze()
+				}
 				task := func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 						Result:             billingResult,
@@ -4364,6 +4421,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						SessionID:          sessionID,
 						ChannelUsageFields: turnUsageFields,
 						NativeCompactionV2: nativeV2,
+						RequestObservation: requestObservation,
 						PricingAt:          turnRecordPricingAt,
 						CyberBlocked:       cyberBlocked,
 					}); err != nil {
@@ -4438,7 +4496,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						var reserveErr error
 						retryPayload, retryOwner, reserveErr = pkghttputil.CloneWSBody(clientLifecycleCtx, retryPayload)
 						if reserveErr != nil {
-							closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP")
+							closeMemoryFailure(reserveErr)
 							return
 						}
 					}
@@ -4581,8 +4639,33 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			} else if account.ProxyID != nil {
 				proxyFailedFields = append(proxyFailedFields, zap.Int64p("proxy_id", account.ProxyID))
 			}
+			if hasClientCloseErr && closeErr.StatusCode() == coderws.StatusMessageTooBig {
+				h.gatewayService.RecordWSIngressSizeClose()
+				pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_read", clientReadLimit)
+			} else {
+				pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_proxy", 0)
+			}
+			if hasClientCloseErr {
+				observation.Update(func(v *requestobservation.Snapshot) { v.WSCloseCode = int(closeErr.StatusCode()) })
+			}
+			failureObservation := observation.Freeze()
+			var rejectedFrame *requestobservation.RejectedFrame
+			if errors.As(err, &rejectedFrame) && rejectedFrame.Snapshot != nil {
+				rejected := *rejectedFrame.Snapshot
+				if failureObservation != nil && failureObservation.FailureKind != "" {
+					rejected.Memory = failureObservation.Memory
+					rejected.FailureKind = failureObservation.FailureKind
+					rejected.ReadLimit = failureObservation.ReadLimit
+				}
+				failureObservation = &rejected
+				if hasClientCloseErr {
+					failureObservation.WSCloseCode = int(closeErr.StatusCode())
+				}
+			}
+			proxyFailedFields = append(proxyFailedFields, zap.Any("request_observation", failureObservation))
 			reqLog.Warn("openai.websocket_proxy_failed", proxyFailedFields...)
 			if hasClientCloseErr {
+				recordQuotaFailure(err)
 				closeOpenAIClientWS(wsConn, closeErr.StatusCode(), closeErr.Reason())
 				return
 			}
@@ -5260,19 +5343,40 @@ func isOpenAIWSUpgradeRequest(r *http.Request) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(r.Header.Get("Connection"))), "upgrade")
 }
 
-// blockedModelAllowlistCandidate 对全部候选模型逐一校验分组白名单，返回第一个
-// 未命中的值（全部命中或白名单未开启返回空串）。WS 帧与 HTTP 请求体共用该
-// 规则：重复 model 键/大小写变体可能被上游按末值绑定，任一未命中即拒绝。
-func blockedModelAllowlistCandidate(group *service.Group, candidates []string) string {
+// checkWSModelAllowlist retains the existing effective-model and candidate order.
+func checkWSModelAllowlist(ctx context.Context, group *service.Group, effective string, payload []byte) (string, error) {
 	if group == nil || !group.ModelAllowlistEnabled() {
-		return ""
+		return "", nil
 	}
-	for _, candidate := range candidates {
-		if !group.ModelAllowlist.Allows(candidate) {
-			return candidate
+	scope, release := pkghttputil.WithRequestBodyMemoryScope(ctx)
+	defer release()
+	var allowErr error
+	allowed := func(model string) bool {
+		// The shared matcher lowercases and canonicalizes the actual candidate,
+		// including temporary Fields/Split headers for model aliases. Charge
+		// this concurrently reachable workspace only for the selected model
+		// string. Sequential canonicalization allocations become garbage;
+		// this reservation is not a cumulative TotalAlloc bound.
+		n := 32*int64(len(model)) + 8192
+		if allowErr = pkghttputil.ReserveRequestBodyMemory(scope, n); allowErr != nil {
+			return false
 		}
+		defer pkghttputil.ReleaseRequestBodyMemory(scope, n)
+		return group.ModelAllowlist.Allows(model)
 	}
-	return ""
+	if effective != "" && !allowed(effective) {
+		return effective, allowErr
+	}
+	blocked, err := requestmodel.BlockedWSModelCandidate(payload, allowed, func(n int64) (func(), error) {
+		if err := pkghttputil.ReserveRequestBodyMemory(scope, n); err != nil {
+			return nil, err
+		}
+		return func() { pkghttputil.ReleaseRequestBodyMemory(scope, n) }, nil
+	})
+	if allowErr != nil {
+		return "", allowErr
+	}
+	return blocked, err
 }
 
 // openAIWSUserSlotWait bounds how long a WebSocket turn waits for a user
@@ -5792,6 +5896,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 		}
 	}
 	var quotaPlatform string
+	requestObservation := requestobservation.From(c.Request.Context()).Freeze()
 	var settlementContext context.Context
 	releaseReservation := func() {}
 	if len(wsTurns) > 0 && wsTurns[0] != nil {
@@ -5848,6 +5953,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 				RequestPayloadHash: requestPayloadHash,
 				APIKeyService:      apiKeySvc,
 				NativeCompactionV2: nativeCompactionV2,
+				RequestObservation: requestObservation,
 				QuotaPlatform:      quotaPlatform,
 				ChannelUsageFields: channelFields,
 			})

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"strings"
 	"time"
 
@@ -67,6 +68,7 @@ func writeOpenAIWSIngressPayload(ctx context.Context, lease *openAIWSConnLease, 
 		return err
 	}
 	defer releaseEncoder()
+	requestobservation.From(ctx).Attempt("ws", int64(len(upstreamPayload)))
 	if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), timeout); err != nil {
 		return wrapOpenAIWSIngressTurnError("write_upstream", fmt.Errorf("write upstream websocket request: %w", err), false)
 	}

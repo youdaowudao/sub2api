@@ -18,20 +18,20 @@ import (
 )
 
 func TestAutoRequestBodyMemoryBudget(t *testing.T) {
-	require.Equal(t, int64(1<<30), autoRequestBodyMemoryBudget(0))
-	require.Equal(t, int64(1<<30), autoRequestBodyMemoryBudget(2<<30))
-	require.Equal(t, int64(2<<30), autoRequestBodyMemoryBudget(8<<30))
-	require.Equal(t, int64(32<<30), autoRequestBodyMemoryBudget(128<<30))
-	require.Equal(t, int64(math.MaxUint64/4), autoRequestBodyMemoryBudget(math.MaxUint64))
+	require.Equal(t, int64(3<<30), autoRequestBodyMemoryBudget(0))
+	require.Equal(t, int64(3<<30), autoRequestBodyMemoryBudget(2<<30))
+	require.Equal(t, int64(3<<30), autoRequestBodyMemoryBudget(8<<30))
+	require.Equal(t, int64(3<<30), autoRequestBodyMemoryBudget(128<<30))
+	require.Equal(t, int64(3<<30), autoRequestBodyMemoryBudget(math.MaxUint64))
 }
 
 func TestLoadRequestBodyMemoryBudget(t *testing.T) {
-	t.Run("auto-sized from memory limit when unset", func(t *testing.T) {
+	t.Run("fixed default when unset", func(t *testing.T) {
 		resetViperWithJWTSecret(t)
 		stubMemoryLimit(t, 128<<30)
 		cfg, err := Load()
 		require.NoError(t, err)
-		require.Equal(t, int64(32<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
+		require.Equal(t, int64(3<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	})
 
 	t.Run("explicit environment value wins, including 0", func(t *testing.T) {
@@ -49,10 +49,10 @@ func TestLoadRequestBodyMemoryBudget(t *testing.T) {
 		t.Setenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES", "")
 		cfg, err := Load()
 		require.NoError(t, err)
-		require.Equal(t, int64(32<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
+		require.Equal(t, int64(3<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	})
 
-	t.Run("explicit environment value wins over auto-sizing", func(t *testing.T) {
+	t.Run("explicit environment value wins over default", func(t *testing.T) {
 		resetViperWithJWTSecret(t)
 		stubMemoryLimit(t, 128<<30)
 		t.Setenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES", "2147483648")
@@ -72,7 +72,7 @@ func TestLoadRequestBodyMemoryBudget(t *testing.T) {
 		require.Zero(t, cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	})
 
-	t.Run("config file without the key is auto-sized", func(t *testing.T) {
+	t.Run("config file without the key uses fixed default", func(t *testing.T) {
 		resetViperWithJWTSecret(t)
 		stubMemoryLimit(t, 128<<30)
 		configFile := filepath.Join(t.TempDir(), "config.yaml")
@@ -80,7 +80,7 @@ func TestLoadRequestBodyMemoryBudget(t *testing.T) {
 		t.Setenv("CONFIG_FILE", configFile)
 		cfg, err := Load()
 		require.NoError(t, err)
-		require.Equal(t, int64(32<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
+		require.Equal(t, int64(3<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	})
 
 	t.Run("explicit config file value wins", func(t *testing.T) {
@@ -281,7 +281,7 @@ func TestLoadHTTPIngressSafetyDefaults(t *testing.T) {
 	require.False(t, cfg.Server.TrustedProxiesConfigured)
 	require.True(t, cfg.TrustForwardedIPForAPIKeyACL())
 	require.Equal(t, int64(32*1024*1024), cfg.Gateway.TextMaxBodySize)
-	require.Equal(t, int64(1<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
+	require.Equal(t, int64(3<<30), cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	require.Equal(t, 120, cfg.Gateway.RequestBodyReadTimeoutSeconds)
 	require.Equal(t, 120, cfg.Gateway.DownstreamWriteTimeoutSeconds)
 	require.Equal(t, 500<<20, cfg.Gateway.MaxLineSize)

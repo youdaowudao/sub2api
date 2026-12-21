@@ -102,6 +102,35 @@ func setWSBodyInput(ctx context.Context, payload []byte, items []json.RawMessage
 		out, err := setOpenAIWSPayloadInputSequence(payload, items, exists)
 		return out, nil, err
 	}
+	mem := newWSMaterializer(ctx)
+	defer mem.close()
+	input := mem.get(payload, "input")
+	if input.IsArray() && json.Valid(payload) {
+		valid := true
+		for _, item := range items {
+			if !json.Valid(item) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			if _, err := mem.reserveText(int64(len(items)) * 16); err != nil {
+				return nil, nil, err
+			}
+			raw := make([]string, len(items))
+			for i, item := range items {
+				raw[i] = openAIWSPayloadStringView(item)
+			}
+			out := replaceOpenAIRawInput(payload, input, raw, mem)
+			if mem.err != nil {
+				return nil, nil, mem.err
+			}
+			return out, mem.take(out), nil
+		}
+	}
+	if mem.err != nil {
+		return nil, nil, mem.err
+	}
 	if items == nil {
 		items = []json.RawMessage{}
 	}

@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -116,7 +117,7 @@ func TestWSIngressRuntimeConfigValidation(t *testing.T) {
 	repo := newRuntimeSettingRepoStub()
 	ops := &OpsService{settingRepo: repo, cfg: cfg, openAIGatewayService: gateway}
 	ops.initRuntimeSettings(ctx)
-	bad := int64(5 << 30)
+	bad := int64(9 << 30)
 	_, err := ops.SaveWSIngressSettings(ctx, WSIngressOverrides{BudgetMode: "manual", BudgetBytes: &bad})
 	require.ErrorIs(t, err, ErrWSIngressSettingsInvalid)
 	require.Zero(t, repo.setCalls)
@@ -421,4 +422,41 @@ func TestWSIngressRuntimeFrozenLimitAcrossProxyModes(t *testing.T) {
 			require.Zero(t, gateway.RequestBodyMemoryBudget().Snapshot().Used)
 		})
 	}
+}
+
+// This exercises the existing settings entry through the persisted JSON
+// protocol so the old implementation fails the same business assertion.
+func TestWSIngressIndependentBudgetsAndLargeMessage(t *testing.T) {
+	ctx := context.Background()
+	cfg := testWSIngressCfg()
+	gateway := &OpenAIGatewayService{cfg: cfg}
+	ops := &OpsService{settingRepo: newRuntimeSettingRepoStub(), cfg: cfg, openAIGatewayService: gateway}
+	raw := []byte(`{"enabled":null,"budget_mode":"manual","budget_bytes":6442450944,"ws_budget_bytes":4831838208,"ws_connection_budget_bytes":1610612736,"ws_user_budget_bytes":2415919104,"first_message_timeout_seconds":null,"client_read_limit_bytes":268435456,"max_ingress_connections_per_api_key":null,"key_connection_follow_user_concurrency":true}`)
+	overrides, err := DecodeWSIngressOverrides(raw, true)
+	require.NoError(t, err)
+	view, err := ops.SaveWSIngressSettings(ctx, overrides)
+	require.NoError(t, err)
+	require.Equal(t, int64(6<<30), view.Effective.BudgetBytes)
+	require.Equal(t, int64(256<<20), view.Effective.ClientReadLimitBytes)
+	status, err := ops.WSIngressRuntimeStatus()
+	require.NoError(t, err)
+	require.Equal(t, int64(4608<<20), status.WSBudgetLimitBytes)
+	encoded, err := json.Marshal(status)
+	require.NoError(t, err)
+	require.Equal(t, int64(1536<<20), gjson.GetBytes(encoded, "ws_connection_budget_limit_bytes").Int())
+	require.Equal(t, int64(2304<<20), gjson.GetBytes(encoded, "ws_user_budget_limit_bytes").Int())
+}
+
+// Reserve against the actual default gateway ledger without allocating a
+// huge buffer. One connection must never be able to claim this 800 MiB.
+func TestWSIngressDefaultConnectionCannotConsumeSharedPool(t *testing.T) {
+	gateway := &OpenAIGatewayService{cfg: testWSIngressCfg()}
+	root, done := httputil.WithRequestBodyMemoryBudget(context.Background(), gateway.RequestBodyMemoryBudget())
+	defer done()
+	conn, release, err := httputil.BeginWSRequestBodyMemory(root, 64<<20)
+	require.NoError(t, err)
+	defer release()
+	require.ErrorIs(t, httputil.ReserveRequestBodyMemory(conn, 800<<20), httputil.ErrRequestBodyMemoryBudget)
+	release()
+	require.Zero(t, gateway.RequestBodyMemoryBudget().Snapshot().Used)
 }

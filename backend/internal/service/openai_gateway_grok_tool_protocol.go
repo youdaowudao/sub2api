@@ -59,9 +59,30 @@ func adaptResponsesClientToolsForFunctionUpstreamWithMemory(body []byte, upstrea
 	if mem == nil {
 		return adaptResponsesClientToolsForFunctionUpstreamWithMapping(body, upstream, inherited, inheritedLoweredTools...)
 	}
+	skeleton, replay, rawInput, err := wsRawInputSkeleton(body, mem)
+	if err != nil {
+		return body, apicompat.ResponsesClientToolMapping{}, err
+	}
+	defer replay.drop()
 	var requestBody map[string]any
-	if err := mem.decode(body, &requestBody); err != nil {
+	if err := mem.decode(skeleton, &requestBody); err != nil {
 		return body, apicompat.ResponsesClientToolMapping{}, fmt.Errorf("decode %s Responses client tools: %w", upstream, err)
+	}
+	if rawInput {
+		if _, err := mem.reserveText(int64(len(replay.items)) * 40); err != nil {
+			return body, apicompat.ResponsesClientToolMapping{}, err
+		}
+		items := make([]any, len(replay.items))
+		for i, raw := range replay.items {
+			if apicompat.ResponsesRawItemRequiresToolDecode(raw) || wsRawItemNeedsNormalization(raw) {
+				if err := mem.decode(raw, &items[i]); err != nil {
+					return body, apicompat.ResponsesClientToolMapping{}, err
+				}
+			} else {
+				items[i] = raw
+			}
+		}
+		requestBody["input"] = items
 	}
 	toolMemory := &apicompat.ResponsesToolMemory{
 		EncodeText: func(value any) (string, error) {
@@ -95,7 +116,12 @@ func adaptResponsesClientToolsForFunctionUpstreamWithMemory(body []byte, upstrea
 	if !changed {
 		return body, mapping, nil
 	}
-	rebuilt, err := mem.encode(requestBody)
+	var rebuilt []byte
+	if rawInput {
+		rebuilt, err = wsEncodeRawInput(requestBody, requestBody["input"].([]any), mem, false)
+	} else {
+		rebuilt, err = mem.encode(requestBody)
+	}
 	if err != nil {
 		return body, apicompat.ResponsesClientToolMapping{}, fmt.Errorf("encode %s Responses client tools: %w", upstream, err)
 	}

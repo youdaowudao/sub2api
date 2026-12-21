@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"log/slog"
 	"math/rand"
 	"net/http"
@@ -248,9 +249,11 @@ type OpenAIUsage struct {
 
 // OpenAIForwardResult represents the result of forwarding
 type OpenAIForwardResult struct {
-	AutoCooldownCompleted bool
-	RequestID             string
-	ResponseID            string
+	RequestObservationResolved bool
+	RequestObservation         *requestobservation.Snapshot
+	AutoCooldownCompleted      bool
+	RequestID                  string
+	ResponseID                 string
 	// UpstreamHeaders 是直接上游的响应头，用于按账户配置解析上游请求标识。
 	UpstreamHeaders http.Header
 	Usage           OpenAIUsage
@@ -496,9 +499,13 @@ type OpenAIGatewayService struct {
 	imageLimiter          ImageConcurrencyLimiter
 	requestBodyBudgetOnce sync.Once
 	requestBodyBudget     *httputil.BodyMemoryBudget
+	wsQuotaFallback       wsQuotaFallbackHints
 	wsIngressMu           sync.RWMutex
 	wsIngressView         *WSIngressConfigView
 	wsIngressConnections  int64
+	wsIngressAccepted     uint64
+	wsIngressSizeClosed   uint64
+	wsIngressBridgeRounds uint64
 	wsIngressWaiting      int64
 
 	userAccountBlocks     *UserAccountBlockService
@@ -1443,6 +1450,9 @@ func (s *OpenAIGatewayService) RequestBodyMemoryBudget() *httputil.BodyMemoryBud
 	if s == nil || s.cfg == nil {
 		return nil
 	}
-	s.requestBodyBudgetOnce.Do(func() { s.requestBodyBudget = httputil.NewBodyMemoryBudget(s.cfg.Gateway.RequestBodyMemoryBudgetBytes) })
+	s.requestBodyBudgetOnce.Do(func() {
+		deployment := wsIngressDeploymentConfig(s.cfg).Deployment
+		s.requestBodyBudget = httputil.NewBodyMemoryBudgetWithLimits(deployment.BudgetBytes, deployment.WSBudgetBytes, deployment.WSConnectionBudgetBytes, deployment.WSUserBudgetBytes)
+	})
 	return s.requestBodyBudget
 }

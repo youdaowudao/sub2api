@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"strings"
 	"time"
 
@@ -56,9 +57,10 @@ INSERT INTO ops_error_logs (
   time_to_first_token_ms,
   created_at,
   api_key_prefix,
-  admin_diagnostic
+  admin_diagnostic,
+  request_observation
 ) VALUES (
-  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39
+  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40
 )`
 
 func NewOpsRepository(db *sql.DB) service.OpsRepository {
@@ -169,6 +171,7 @@ func opsInsertErrorLogArgs(input *service.OpsInsertErrorLogInput) []any {
 		input.CreatedAt,
 		opsNullString(input.APIKeyPrefix),
 		opsNullString(service.NormalizeOpsAdminDiagnostic(input.AdminDiagnostic)),
+		requestobservation.Encode(input.RequestObservation),
 	}
 }
 
@@ -397,24 +400,24 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 }
 
 func (r *opsRepository) GetErrorLogByID(ctx context.Context, id int64) (*service.OpsErrorLogDetail, error) {
-	detail, _, err := r.getErrorLogByID(ctx, id, false)
+	detail, _, _, err := r.getErrorLogByID(ctx, id, false)
 	return detail, err
 }
 
 func (r *opsRepository) GetAdminErrorLogByID(ctx context.Context, id int64) (*service.OpsAdminErrorLogDetail, error) {
-	detail, diagnostic, err := r.getErrorLogByID(ctx, id, true)
+	detail, diagnostic, observation, err := r.getErrorLogByID(ctx, id, true)
 	if err != nil {
 		return nil, err
 	}
-	return &service.OpsAdminErrorLogDetail{OpsErrorLogDetail: detail, AdminDiagnostic: diagnostic}, nil
+	return &service.OpsAdminErrorLogDetail{OpsErrorLogDetail: detail, AdminDiagnostic: diagnostic, RequestObservation: observation}, nil
 }
 
-func (r *opsRepository) getErrorLogByID(ctx context.Context, id int64, withAdminDiagnostic bool) (*service.OpsErrorLogDetail, *service.OpsAdminDiagnostic, error) {
+func (r *opsRepository) getErrorLogByID(ctx context.Context, id int64, withAdminDiagnostic bool) (*service.OpsErrorLogDetail, *service.OpsAdminDiagnostic, *requestobservation.Snapshot, error) {
 	if r == nil || r.db == nil {
-		return nil, nil, fmt.Errorf("nil ops repository")
+		return nil, nil, nil, fmt.Errorf("nil ops repository")
 	}
 	if id <= 0 {
-		return nil, nil, fmt.Errorf("invalid id")
+		return nil, nil, nil, fmt.Errorf("invalid id")
 	}
 
 	q := `
@@ -466,7 +469,7 @@ SELECT
   COALESCE(ak.name, ''),
   ak.deleted_at`
 	if withAdminDiagnostic {
-		q += ",\n  e.admin_diagnostic"
+		q += ",\n  e.admin_diagnostic, e.request_observation"
 	}
 	q += `
 FROM ops_error_logs e
@@ -495,7 +498,7 @@ LIMIT 1`
 	var requestType sql.NullInt64
 	var detailAPIKeyName string
 	var detailAPIKeyDeletedAt sql.NullTime
-	var adminDiagnostic sql.NullString
+	var adminDiagnostic, observation sql.NullString
 
 	destinations := []any{
 		&out.ID,
@@ -546,11 +549,11 @@ LIMIT 1`
 		&detailAPIKeyDeletedAt,
 	}
 	if withAdminDiagnostic {
-		destinations = append(destinations, &adminDiagnostic)
+		destinations = append(destinations, &adminDiagnostic, &observation)
 	}
 	err := r.db.QueryRowContext(ctx, q, id).Scan(destinations...)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	out.StatusCode = int(statusCode.Int64)
@@ -620,9 +623,9 @@ LIMIT 1`
 	}
 
 	if withAdminDiagnostic {
-		return &out, service.DecodeOpsAdminDiagnostic(adminDiagnostic.String), nil
+		return &out, service.DecodeOpsAdminDiagnostic(adminDiagnostic.String), requestobservation.Decode(observation.String), nil
 	}
-	return &out, nil, nil
+	return &out, nil, nil, nil
 }
 
 func (r *opsRepository) UpdateErrorResolution(ctx context.Context, errorID int64, resolved bool, resolvedByUserID *int64, resolvedAt *time.Time) error {

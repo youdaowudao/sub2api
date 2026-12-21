@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"io"
 	"net/http"
 	"slices"
@@ -374,12 +375,16 @@ func prepareOpenAIWSHTTPBridgeBody(account *Account, payload []byte) ([]byte, er
 	if body == nil {
 		return nil, errors.New("response.create payload must be a JSON object")
 	}
+	prepareOpenAIWSHTTPBridgeObject(account, body)
+	return json.Marshal(body)
+}
+
+func prepareOpenAIWSHTTPBridgeObject(account *Account, body map[string]any) {
 	delete(body, "type")
 	delete(body, "generate")
 	delete(body, "previous_response_id")
 	deleteOpenAIResponsesNoneReasoningEffortFromObject(account, body)
 	body["stream"] = true
-	return json.Marshal(body)
 }
 
 func prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx context.Context, account *Account, payload []byte) ([]byte, *pkghttputil.WSBodyMemoryOwner, error) {
@@ -387,24 +392,42 @@ func prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx context.Context, account *Accou
 		body, err := prepareOpenAIWSHTTPBridgeBody(account, payload)
 		return body, nil, err
 	}
-	release, err := wsJSONDecodeScope(ctx, payload)
+	mem := newWSMaterializer(ctx)
+	defer mem.close()
+	skeleton, replay, rawInput, err := wsRawInputSkeleton(payload, mem)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer release()
+	defer replay.drop()
 	var body map[string]any
-	if err := decodeOpenAIJSONUseNumber(payload, &body); err != nil {
+	if err := mem.decode(skeleton, &body); err != nil {
 		return nil, nil, err
 	}
 	if body == nil {
 		return nil, nil, errors.New("response.create payload must be a JSON object")
 	}
-	delete(body, "type")
-	delete(body, "generate")
-	delete(body, "previous_response_id")
-	deleteOpenAIResponsesNoneReasoningEffortFromObject(account, body)
-	body["stream"] = true
-	return marshalWSJSON(ctx, body, true)
+	prepareOpenAIWSHTTPBridgeObject(account, body)
+	if !rawInput {
+		return marshalWSJSON(ctx, body, true)
+	}
+	if _, err := mem.reserveText(int64(len(replay.items)) * 40); err != nil {
+		return nil, nil, err
+	}
+	items := make([]any, len(replay.items))
+	for i, raw := range replay.items {
+		if wsRawItemNeedsNormalization(raw) {
+			if err := mem.decode(raw, &items[i]); err != nil {
+				return nil, nil, err
+			}
+		} else {
+			items[i] = raw
+		}
+	}
+	out, err := wsEncodeRawInput(body, items, mem, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, mem.take(out), nil
 }
 
 type openAIWSToolCallReplayCollector struct {
@@ -684,10 +707,14 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		stageCodexFingerprintIDs(c, fpIDs)
 	}
-	grokIntentSourceBody := body
-	intentOwner := bodyOwner.Hold()
+	_, grokExplicitToolsField := openAIWSHTTPBridgeRawField(body, "tools")
+	var grokIntentSourceBody []byte
+	var intentOwner *pkghttputil.WSBodyMemoryOwner
+	if account.Platform == PlatformGrok {
+		grokIntentSourceBody = body
+		intentOwner = bodyOwner.Hold()
+	}
 	defer func() { intentOwner.Drop() }()
-	_, grokExplicitToolsField := openAIWSHTTPBridgeRawField(grokIntentSourceBody, "tools")
 	intentMemory := newWSMaterializer(ctx)
 	grokExplicitToolIntent := account.Platform == PlatformGrok && hasGrokResponsesToolIntent(grokIntentSourceBody, intentMemory)
 	if intentMemory != nil && intentMemory.err != nil {
@@ -838,10 +865,20 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	turnStart := time.Now()
 	rejectedFieldRetryState := newOpenAIResponsesRejectedFieldRetryState(body)
 	var resp *http.Response
+	bridgeAttempted := false
 	for {
 		upstreamReq, buildErr := buildUpstreamRequest(body)
 		if buildErr != nil {
 			return nil, buildErr
+		}
+		observation := requestobservation.From(ctx)
+		if !bridgeAttempted {
+			if observation == nil || observation.StartBridgeRound() {
+				s.recordWSIngressBridgeRound()
+			}
+			bridgeAttempted = true
+		} else {
+			observation.Update(func(v *requestobservation.Snapshot) { v.UpstreamRetries++ })
 		}
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		if err != nil {

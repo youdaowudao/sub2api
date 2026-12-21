@@ -145,8 +145,8 @@ const UsageFiltersStub = defineComponent({
   template: '<div><span data-test="user-filter-label">{{ userKeyword }}</span><slot name="after-reset" /></div>',
 })
 const UsageTableStub = {
-  props: ['columns'],
-  emits: ['userClick'],
+  props: ['columns', 'data'],
+  emits: ['userClick', 'viewSession'],
   template: '<div data-test="usage-table"><button class="user-click" @click="$emit(\'userClick\', 2)">user</button></div>',
 }
 const UserTokenRankingStub = {
@@ -561,6 +561,40 @@ describe('admin UsageView route filters', () => {
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ user_id: 42 }), expect.anything())
     expect(wrapper.find('[data-test="user-filter-label"]').text()).toBe('42')
   })
+  it('opens only the selected session and keeps ordinary statistics idle', async () => {
+    const row = { id: 4, api_key_id: 12, session_id: 'session-fixture', input_tokens: 10, cache_read_tokens: 5, cache_creation_tokens: 0, model: 'gpt-5.1', created_at: '2026-12-21T08:00:00Z' }
+    list.mockResolvedValueOnce({ items: [row], total: 1, pages: 1 })
+    const wrapper = mount(UsageView, {
+      global: { stubs: {
+        AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+        UsageTable: UsageTableStub, UsageExportProgress: true, UsageCleanupDialog: true,
+        UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
+        DateRangePicker: true, Icon: true, TokenUsageTrend: true, ModelDistributionChart: true,
+        GroupDistributionChart: true, EndpointDistributionChart: true, UserTokenRanking: true,
+      } },
+    })
+    await flushPromises()
+    const statsCount = getStats.mock.calls.length
+    let resolveSession!: (value: { items: typeof row[]; total: number; pages: number }) => void
+    list.mockImplementationOnce(() => new Promise(resolve => { resolveSession = resolve }))
+    const table = wrapper.findComponent(UsageTableStub)
+    table.vm.$emit('viewSession', row)
+    await wrapper.vm.$nextTick()
+    expect(table.props('data')).toEqual([])
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ session_id: 'session-fixture', api_key_id: 12, sort_order: 'asc' }), expect.anything())
+    resolveSession({ items: [row], total: 1, pages: 1 })
+    await flushPromises()
+    expect(table.props('data')).toEqual([row])
+    expect(getStats).toHaveBeenCalledTimes(statsCount)
+    expect(wrapper.findComponent(UsageFiltersStub).exists()).toBe(true)
+    expect(wrapper.findComponent(UsageFiltersStub).isVisible()).toBe(false)
+    await wrapper.findAll('button').find(button => button.text() === 'admin.usage.observation.clearSession')!.trigger('click')
+    await flushPromises()
+    expect(list.mock.calls.at(-1)?.[0].session_id).toBeUndefined()
+    expect(wrapper.findComponent(UsageFiltersStub).isVisible()).toBe(true)
+    wrapper.unmount()
+  })
+
 })
 
 describe('admin UsageView native compaction filter', () => {

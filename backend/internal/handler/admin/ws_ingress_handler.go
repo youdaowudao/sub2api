@@ -38,6 +38,8 @@ func (h *SettingHandler) UpdateWSIngressSettings(c *gin.Context) {
 		switch {
 		case errors.Is(err, service.ErrWSIngressSettingsInvalid):
 			response.BadRequest(c, err.Error())
+		case errors.Is(err, service.ErrWSIngressSettingsNotApplied):
+			response.Error(c, http.StatusServiceUnavailable, err.Error())
 		case errors.Is(err, service.ErrWSIngressSettingsUnavailable):
 			response.Error(c, http.StatusServiceUnavailable, "WebSocket ingress settings unavailable")
 		default:

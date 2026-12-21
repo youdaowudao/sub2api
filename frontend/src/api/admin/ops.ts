@@ -969,6 +969,7 @@ export interface OpsAdminDiagnostic {
 }
 
 export interface OpsErrorDetail extends OpsErrorLog {
+  request_observation?: import("@/types").RequestObservation
   // Only the existing administrator single-detail endpoints return this field.
   admin_diagnostic?: OpsAdminDiagnostic
 

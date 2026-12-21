@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"net/http"
 	"strconv"
 	"strings"
@@ -41,6 +42,8 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 	streamStarted := false
 
 	requestStart := time.Now()
+	observation := requestobservation.From(c.Request.Context())
+	startResponsesObservation(c, observation, requestStart)
 
 	apiKey, subject := actor.key, actor.subject
 	groupID, group := actor.groupID, actor.group
@@ -76,6 +79,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		return
 	}
 
+	observation.Confirm(int64(len(body)))
 	if actor.probe == nil && h.openAIGatewayService != nil && openaivideo.MayContainVideoReference(body) {
 		if _, matched, _ := openaivideo.Reference(body); matched &&
 			(h.openAIGatewayService.IsCodexVideoReadBridgeEnabled(c.Request.Context(), nil, apiKey) ||
@@ -663,6 +667,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			setActualUpstreamEndpoint(c, EndpointGeminiModels)
 			accountPrepared := *prepared
 			accountPrepared.Body = forwardBody
+			observation.UnobservedAttempt()
 			result, err = h.geminiCompatService.ForwardPreparedAsResponses(attemptCtx, c, account, &accountPrepared)
 		} else if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
@@ -673,6 +678,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				return
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
+			observation.UnobservedAttempt()
 			result, err = h.antigravityGatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
 		} else if compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesResponsesToOpenAI(account) {
 			// 纯 OpenAI 族 / 原生 Responses 账号在池激活时委派 OpenAI 网关 Responses
@@ -686,6 +692,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			result = adaptOpenAIForwardResultToForwardResult(openAIResult)
 			err = delegateErr
 		} else {
+			observation.UnobservedAttempt()
 			result, err = h.gatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
 		}
 		nonStreamDrain.noteForward(account, result, err)
@@ -800,7 +807,14 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 					h.handleResponsesFailoverExhausted(c, failoverErr, true)
 					return
 				}
+				previousSwitches, previousRetries := fs.SwitchCount, fs.SameAccountRetryCount[account.ID]
 				action := fs.HandleFailoverError(requestCtx, h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
+				if action == FailoverContinue {
+					observation.Update(func(v *requestobservation.Snapshot) {
+						v.AccountSwitches += fs.SwitchCount - previousSwitches
+						v.UpstreamRetries += fs.SameAccountRetryCount[account.ID] - previousRetries
+					})
+				}
 				switch action {
 				case FailoverContinue:
 					continue

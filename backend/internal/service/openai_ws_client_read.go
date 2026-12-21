@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"time"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
@@ -127,7 +128,17 @@ func readOpenAIWSClientMessageWithMemory(controlCtx, memoryCtx context.Context, 
 	for {
 		select {
 		case result := <-readDone:
-			return result.messageType, result.payload, result.owner, result.err
+			err := result.err
+			if errors.Is(err, coderws.ErrMessageTooBig) || errors.Is(err, pkghttputil.ErrWSBodySizeLimit) || errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
+				if errors.Is(err, coderws.ErrMessageTooBig) {
+					var closeErr *OpenAIWSClientCloseError
+					if !errors.As(err, &closeErr) {
+						err = NewOpenAIWSClientCloseError(coderws.StatusMessageTooBig, "websocket message exceeds configured size limit", err)
+					}
+				}
+				err = requestobservation.From(controlCtx).Rejected(-1, nil, err)
+			}
+			return result.messageType, result.payload, result.owner, err
 		case <-timeoutStart:
 			startTimeout()
 		case <-timeoutCh:
@@ -149,5 +160,12 @@ func readOpenAIWSClientMessageWithMemory(controlCtx, memoryCtx context.Context, 
 // NewOpenAIWSBodyMemoryCloseError is local capacity pressure, never upstream
 // health/failover or a claim that the client's message exceeded the limit.
 func NewOpenAIWSBodyMemoryCloseError(cause error) error {
-	return NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP", cause)
+	return NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, WSBodyMemoryCloseReason(cause), cause)
+}
+
+func WSBodyMemoryCloseReason(cause error) string {
+	if IsWSConnectionOrUserBudgetExceeded(cause) {
+		return "WebSocket connection or user body memory quota reached; use HTTP Responses or reduce input"
+	}
+	return "WebSocket request memory is temporarily unavailable; please reconnect or use HTTP"
 }
