@@ -545,7 +545,9 @@ func (h *OpenAIGatewayHandler) chatCompletionsForActor(c *gin.Context, actor gat
 					reqLog.Warn("openai_chat_completions.upstream_failover_switching", switchFields...)
 					continue
 				}
-				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
+				if shouldReportOpenAIHTTPAccountFailure(c, err) {
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
+				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 				wroteFallback := false
 				if !upstreamErrorAlreadyCommunicated {

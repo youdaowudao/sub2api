@@ -1729,6 +1729,105 @@ func extractOpenAIRequestMetaFromBody(body []byte) (model string, stream bool, p
 	return view.Model, view.Stream, view.PromptCacheKey
 }
 
+func collectOpenAIContentBreakpointEdits(content gjson.Result, edits *[]jsonSpanEdit, wsMem *wsMaterializer) error {
+	if !content.IsArray() {
+		return nil
+	}
+	var editErr error
+	wsMem.forEachArray(content, func(_, part gjson.Result) bool {
+		if !part.IsObject() || !wsMem.resultGet(part, "prompt_cache_breakpoint").Exists() {
+			return true
+		}
+		cleaned, err := deleteJSONSpanField(part.Raw, "prompt_cache_breakpoint", wsMem)
+		if err != nil {
+			editErr = err
+			return false
+		}
+		edit, ok := newJSONSpanEdit(part, cleaned)
+		if !ok {
+			editErr = fmt.Errorf("locate prompt_cache_breakpoint content part")
+			return false
+		}
+		*edits = append(*edits, edit)
+		return true
+	})
+	if wsMem != nil && wsMem.err != nil {
+		return wsMem.err
+	}
+	return editErr
+}
+
+func stripOpenAIInputFieldsAndContentBreakpoints(body []byte, wsMem *wsMaterializer, itemKeys ...string) ([]byte, bool, error) {
+	input := rawJSONFieldView(body, "input", wsMem)
+	if !input.IsArray() {
+		return body, false, nil
+	}
+	var edits []jsonSpanEdit
+	var editErr error
+	wsMem.forEachArray(input, func(_, item gjson.Result) bool {
+		if !item.IsObject() {
+			return true
+		}
+		raw := item.Raw
+		itemChanged := false
+		for _, key := range itemKeys {
+			if !wsMem.resultGet(item, key).Exists() {
+				continue
+			}
+			var err error
+			raw, err = deleteJSONSpanField(raw, key, wsMem)
+			if err != nil {
+				editErr = err
+				return false
+			}
+			itemChanged = true
+		}
+		if itemChanged {
+			var innerEdits []jsonSpanEdit
+			// Borrow the immutable rewritten item; copying it again would duplicate large content.
+			rawBytes := unsafe.Slice(unsafe.StringData(raw), len(raw))
+			if err := collectOpenAIContentBreakpointEdits(rawJSONFieldView(rawBytes, "content", wsMem), &innerEdits, wsMem); err != nil {
+				editErr = err
+				return false
+			}
+			if len(innerEdits) > 0 {
+				next, ok := applyJSONSpanEdits(rawBytes, innerEdits, wsMem)
+				if !ok {
+					editErr = fmt.Errorf("apply prompt_cache_breakpoint edits on content")
+					return false
+				}
+				raw = openAIWSPayloadStringView(next)
+			}
+			edit, ok := newJSONSpanEdit(item, raw)
+			if !ok {
+				editErr = fmt.Errorf("locate input item edit")
+				return false
+			}
+			edits = append(edits, edit)
+			return true
+		}
+		if err := collectOpenAIContentBreakpointEdits(wsMem.resultGet(item, "content"), &edits, wsMem); err != nil {
+			editErr = err
+			return false
+		}
+		return true
+	})
+	if wsMem != nil && wsMem.err != nil {
+		return nil, false, wsMem.err
+	}
+	if editErr != nil {
+		return nil, false, editErr
+	}
+	if len(edits) == 0 {
+		return body, false, nil
+	}
+	out, ok := applyJSONSpanEdits(body, edits, wsMem)
+	if !ok {
+		return nil, false, fmt.Errorf("apply input field edits")
+	}
+	return out, true, nil
+}
+
 func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bool {
 	if reqBody == nil {
 		return false
@@ -1747,6 +1846,11 @@ func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bo
 		delete(reqBody, "commands")
 		changed = true
 	}
+	// ChatGPT's Codex endpoint rejects explicit prompt_cache_breakpoint hints.
+	if _, exists := reqBody["prompt_cache_breakpoint"]; exists {
+		delete(reqBody, "prompt_cache_breakpoint")
+		changed = true
+	}
 	// Codex can attach internal message metadata when a custom provider is
 	// named OpenAI. ChatGPT rejects this field on input items (#7066).
 	input, _ := reqBody["input"].([]any)
@@ -1758,6 +1862,21 @@ func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bo
 		if _, exists := item["internal_chat_message_metadata_passthrough"]; exists {
 			delete(item, "internal_chat_message_metadata_passthrough")
 			changed = true
+		}
+		if _, exists := item["prompt_cache_breakpoint"]; exists {
+			delete(item, "prompt_cache_breakpoint")
+			changed = true
+		}
+		content, _ := item["content"].([]any)
+		for _, partValue := range content {
+			part, ok := partValue.(map[string]any)
+			if !ok {
+				continue
+			}
+			if _, exists := part["prompt_cache_breakpoint"]; exists {
+				delete(part, "prompt_cache_breakpoint")
+				changed = true
+			}
 		}
 	}
 	return changed
@@ -1771,9 +1890,9 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte, memories ...*ws
 	}
 	normalized := body
 	changed := false
-	prompt := parseRawJSONView(normalized).Get("prompt")
+	prompt := rawJSONFieldView(normalized, "prompt", wsMem)
 	if prompt.Exists() {
-		input := parseRawJSONView(normalized).Get("input")
+		input := rawJSONFieldView(normalized, "input", wsMem)
 		if prompt.Type != gjson.Null && (!input.Exists() || input.Type == gjson.Null) {
 			next, err := wsMem.setRaw(normalized, "input", wsMem.rawView(prompt.Raw))
 			if err != nil {
@@ -1788,7 +1907,7 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte, memories ...*ws
 		normalized = next
 		changed = true
 	}
-	if parseRawJSONView(normalized).Get("commands").Exists() {
+	if rawJSONFieldView(normalized, "commands", wsMem).Exists() {
 		next, err := wsMem.delete(normalized, "commands")
 		if err != nil {
 			return body, false, fmt.Errorf("normalize oauth responses delete commands: %w", err)
@@ -1796,40 +1915,27 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte, memories ...*ws
 		normalized = next
 		changed = true
 	}
-	// Only remove the input-item field, never same-named user content.
-	input := parseRawJSONView(normalized).Get("input")
-	if !input.IsArray() {
-		return normalized, changed, nil
-	}
-	const field = "internal_chat_message_metadata_passthrough"
-	hasMetadata := false
-	wsMem.forEachArray(input, func(_, item gjson.Result) bool {
-		hasMetadata = item.IsObject() && wsMem.resultGet(item, field).Exists()
-		return !hasMetadata
-	})
-	if !hasMetadata {
-		return normalized, changed, nil
-	}
-
-	// Clean each item locally, then rebuild the request once. Deleting by
-	// input.N on the full body copies the entire history for every message.
-	var items []string
-	var normalizeErr error
-	wsMem.forEachArray(input, func(_, item gjson.Result) bool {
-		raw := item.Raw
-		if item.IsObject() && wsMem.resultGet(item, field).Exists() {
-			raw, normalizeErr = sjson.Delete(raw, field)
-			if normalizeErr != nil {
-				return false
-			}
+	mayEscape := JSONMayEscapePlainASCII(normalized)
+	hasBreakpoint := mayEscape || bytes.Contains(normalized, []byte("prompt_cache_breakpoint"))
+	if hasBreakpoint && rawJSONFieldView(normalized, "prompt_cache_breakpoint", wsMem).Exists() {
+		next, err := wsMem.delete(normalized, "prompt_cache_breakpoint")
+		if err != nil {
+			return body, false, fmt.Errorf("normalize oauth responses delete prompt_cache_breakpoint: %w", err)
 		}
-		items = append(items, raw)
-		return true
-	})
-	if normalizeErr != nil {
-		return body, false, fmt.Errorf("normalize oauth input metadata: %w", normalizeErr)
+		normalized = next
+		changed = true
 	}
-	return replaceOpenAIRawInput(normalized, input, items, wsMem), true, nil
+	// Only remove compatibility fields on input items or content parts, never same-named user content.
+	if hasBreakpoint || bytes.Contains(normalized, []byte("internal_chat_message_metadata_passthrough")) {
+		next, inputChanged, err := stripOpenAIInputFieldsAndContentBreakpoints(normalized, wsMem, "internal_chat_message_metadata_passthrough", "prompt_cache_breakpoint")
+		if err != nil {
+			return body, false, fmt.Errorf("normalize oauth input compatibility fields: %w", err)
+		}
+		if inputChanged {
+			return next, true, nil
+		}
+	}
+	return normalized, changed, nil
 }
 
 func normalizeGPT63ResponsesRequest(body []byte, model string, memories ...*wsMaterializer) ([]byte, error) {
@@ -1862,16 +1968,28 @@ func normalizeGPT6ResponsesSampling(body []byte, model string, memories ...*wsMa
 		}
 		changed = true
 	}
-	if include := wsMem.get(out, "include"); include.IsArray() {
-		items := wsMem.array(include)
-		for i := len(items) - 1; i >= 0; i-- {
-			if items[i].String() != "message.output_text.logprobs" {
-				continue
+	include := rawJSONFieldView(out, "include", wsMem)
+	if include.IsArray() {
+		var kept []string
+		removed := false
+		wsMem.forEachArray(include, func(_, item gjson.Result) bool {
+			if item.String() == "message.output_text.logprobs" {
+				removed = true
+				return true
 			}
-			var err error
-			out, err = wsMem.delete(out, fmt.Sprintf("include.%d", i))
-			if err != nil {
-				return body, false, fmt.Errorf("remove GPT-6 logprobs include: %w", err)
+			kept = append(kept, item.Raw)
+			return true
+		})
+		if wsMem != nil && wsMem.err != nil {
+			return body, false, wsMem.err
+		}
+		if removed {
+			if _, ok := newJSONSpanEdit(include, ""); !ok {
+				return body, false, fmt.Errorf("remove GPT-6 logprobs include: invalid span")
+			}
+			out = replaceOpenAIRawInput(out, include, kept, wsMem)
+			if wsMem != nil && wsMem.err != nil {
+				return body, false, wsMem.err
 			}
 			changed = true
 		}

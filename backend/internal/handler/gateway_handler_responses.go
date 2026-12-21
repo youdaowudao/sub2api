@@ -310,6 +310,10 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 	if groupPlatform == service.PlatformGemini && sessionHash != "" {
 		sessionHash = "gemini:" + sessionHash
 	}
+	stickyGuard := newStickySessionRollbackGuard(h.gatewayService, sessionHash)
+	defer func() {
+		stickyGuard.RollbackIfUnserved(requestCtx, reqLog)
+	}()
 
 	// composite 账号池请求状态（B2：generic Responses 循环池化）。池激活判定与
 	// generic 调度器共用同一谓词（ctx 携带候选池且无 resolved 平台）；非池请求
@@ -413,6 +417,8 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			}
 		}
 		account := selection.Account
+		stickyGroupID := effectiveStickyGroupID(selectionGroupID, selection)
+		stickyGuard.RecordSelection(selectionGroupID, selection)
 		prevQuotaPlatform := service.QuotaPlatform(requestCtx, apiKey)
 		var switchedGroup bool
 		schedAPIKey, requestCtx, schedChannelMapping, schedReqModel, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
@@ -574,9 +580,12 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			actor.rejectProbeAccount(c)
 			return
 		}
-		if selection.ProfitGateActive() {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, groupID, sessionHash, account.ID); err != nil {
+		if selection.ProfitGateActive() && shouldBindStickyAfterAdmission(selection) {
+			bound, err := h.gatewayService.BindStickySessionAfterProfitAdmissionStatus(admissionCtx, stickyGroupID, sessionHash, account.ID)
+			if err != nil {
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+			} else {
+				stickyGuard.RecordPostAdmissionBind(stickyGroupID, bound, account.ID)
 			}
 		}
 		accountReleaseFunc = wrapReleaseOnDone(slotCtx, accountReleaseFunc)
@@ -817,6 +826,9 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				}
 				switch action {
 				case FailoverContinue:
+					if h.gatewayService.ShouldClearStickyAccount(c.Request.Context(), account, schedReqModel) {
+						stickyGuard.MarkAccountCleared(stickyGroupID, account.ID)
+					}
 					continue
 				case FailoverExhausted:
 					writeFailoverExhausted(fs.LastFailoverErr)
@@ -840,15 +852,27 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			)
 			// The response is already committed, so the client retries; send that
 			// retry through scheduling again instead of back to this account.
-			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(requestCtx), groupID, sessionHash, account.ID, err)
+			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(requestCtx), stickyGroupID, sessionHash, account.ID, err)
 			// 委派链流中断与 OpenAI handler 同语义：上游已计量的部分 usage 照常入账（#5148）；
 			// failover 错误恒定 result=nil，不会重复计费。
 			if delegatedResult != nil {
+				stickyGuard.MarkServed()
 				submitDelegatedUsage()
 			} else if result != nil {
+				stickyGuard.MarkServed()
 				submitForwardUsage(result)
 			}
 			return
+		}
+
+		stickyGuard.MarkServed()
+		if stickyGuard.ShouldRefreshOnSuccess(stickyGroupID, account.ID) {
+			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(requestCtx), 5*time.Second)
+			replaceable := stickyGuard.ReplaceableAccountIDs(stickyGroupID, account.ID, nil)
+			if bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, stickyGroupID, sessionHash, account.ID, replaceable); bindErr != nil {
+				reqLog.Warn("gateway.responses.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
+			}
+			cancelBind()
 		}
 
 		// 6. Record usage

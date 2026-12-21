@@ -1127,7 +1127,9 @@ func TestForwardAsChatCompletions_BufferedContextWindowResponseFailedReturnsErro
 	var failoverErr *UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.True(t, c.Writer.Written())
-	require.Equal(t, http.StatusBadGateway, rec.Code)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.True(t, IsOpsRequestScopedError(c))
+	require.Contains(t, rec.Body.String(), "invalid_request_error")
 	require.Contains(t, rec.Body.String(), "input exceeds the context window")
 }
 
@@ -1172,8 +1174,10 @@ func TestForwardAsChatCompletions_StreamContextWindowResponseFailedReturnsErrorW
 	var failoverErr *UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.True(t, c.Writer.Written())
-	require.Equal(t, http.StatusBadGateway, rec.Code)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.True(t, IsOpsRequestScopedError(c))
 	require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+	require.Contains(t, rec.Body.String(), "invalid_request_error")
 	require.Contains(t, rec.Body.String(), "input exceeds the context window")
 	require.NotContains(t, rec.Body.String(), "[DONE]")
 }
@@ -1925,5 +1929,35 @@ func TestGPT61SolOnlyChatFallbackRejectsToolsAndDisabledReasoning(t *testing.T) 
 			require.Equal(t, http.StatusBadRequest, rec.Code)
 			require.Contains(t, rec.Body.String(), "gpt-6.1-sol")
 		}
+	}
+}
+
+// The shared outbound CC path must normalize temperature for actual DeepSeek
+// requests before the upstream sees it, including mapped third-party accounts.
+func TestSendCCUpstreamRequest_DeepSeekTemperature(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		platform string
+		value    string
+		want     float64
+	}{
+		{PlatformDeepseek, "2", 1.99},
+		{PlatformDeepseek, "-0.1", 0},
+		{PlatformDeepseek, "0.7", 0.7},
+		{PlatformOpenAI, "2", 2},
+	} {
+		t.Run(tc.platform+"/"+tc.value, func(t *testing.T) {
+			body := []byte(`{"model":"deepseek-v4.1-flash","temperature":` + tc.value + `,"messages":[{"role":"user","content":"hello"}]}`)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))}}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			account := &Account{ID: 1, Platform: tc.platform, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test", "base_url": "https://upstream.example"}}
+			resp, err := svc.sendCCUpstreamRequest(context.Background(), c, account, "https://upstream.example/v1/chat/completions", body, false, "test", "", "")
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, tc.want, gjson.GetBytes(upstream.lastBody, "temperature").Float())
+			require.Equal(t, "hello", gjson.GetBytes(upstream.lastBody, "messages.0.content").String())
+		})
 	}
 }

@@ -85,6 +85,13 @@ func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
 	return err != nil && !errors.Is(err, errOpenAIWSUnsupportedModelSwitch) && !service.IsOpenAIWSSessionPreemptedError(err) && !errors.Is(err, service.ErrOpenAIWSBridgePreviousResponseUnavailable) && !errors.Is(err, service.ErrOpenAIWSBridgeLocalPrewarm) && !errors.Is(err, errOpenAIWSLocalTurnAdmission) && !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) && !errors.Is(err, coderws.ErrMessageTooBig) && !errors.Is(err, pkghttputil.ErrWSBodySizeLimit)
 }
 
+// shouldReportOpenAIHTTPAccountFailure excludes deterministic client request
+// errors and account-neutral rejections so malformed or policy-blocked requests
+// do not inflate healthy accounts' scheduler error rates.
+func shouldReportOpenAIHTTPAccountFailure(c *gin.Context, err error) bool {
+	return err != nil && !shouldSkipOpenAIAccountFailureReport(c, err)
+}
+
 // openAIWSIngressEndedByClient reports whether a finished ingress WebSocket turn
 // ended the way a healthy client ends one, rather than through an upstream or
 // account fault.
@@ -1371,7 +1378,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 					reqLog.Warn("openai.upstream_failover_switching", failoverSwitchFields...)
 					continue
 				}
-				if !shouldSkipOpenAIAccountFailureReport(c, err) {
+				if shouldReportOpenAIHTTPAccountFailure(c, err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
@@ -1420,7 +1427,7 @@ func shouldSkipOpenAIAccountFailureReport(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if service.HasOpsClientBusinessLimited(c) || openaivideo.IsAccountNeutralError(err) || service.IsReasoningEffortPolicyDenied(err) {
+	if service.IsOpsRequestScopedError(c) || service.HasOpsClientBusinessLimited(c) || openaivideo.IsAccountNeutralError(err) || service.IsReasoningEffortPolicyDenied(err) {
 		return true
 	}
 	var fastBlocked *service.OpenAIFastBlockedError
@@ -2096,7 +2103,9 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 					submitMessagesUsage(result)
 					return
 				}
-				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), false, nil, err)
+				if shouldReportOpenAIHTTPAccountFailure(c, err) {
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), false, nil, err)
+				}
 				wroteFallback := h.ensureAnthropicErrorResponse(c, streamStarted)
 				reqLog.Warn("openai_messages.forward_failed",
 					zap.Int64("account_id", account.ID),

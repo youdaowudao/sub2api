@@ -1636,6 +1636,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 }
 
 func resolveGrokWSCacheIdentity(c *gin.Context, account *Account, seedPayload, currentPayload []byte, originalModel string) (string, error) {
+	// Same exclusions as resolveGrokCacheIdentity. Do not reparse and
+	// normalize the conversation seed when cache routing is inapplicable.
+	if getAPIKeyIDFromContext(c) <= 0 || isOpenAIResponsesCompactPath(c) {
+		return "", nil
+	}
 	ctx := context.Background()
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()

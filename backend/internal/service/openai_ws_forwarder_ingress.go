@@ -886,6 +886,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		// is resolved again for each turn below so an in-connection model switch
 		// cannot reuse another model's upstream cache identity.
 		grokCacheSeedPayload := firstPayload.payloadRaw
+		// The seed is fixed for this socket. Keep only the last model's digest;
+		// never retain a second copy of the first frame or share it across sockets.
+		var cachedSeedModel, cachedSeedIdentity string
 		var bridgeReplayInput []json.RawMessage
 		bridgeReplayInputExists := false
 		memoryEnabled := pkghttputil.HasWSRequestBodyMemory(ctx)
@@ -1144,16 +1147,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			grokCacheIdentity := ""
 			if !prewarm && account.Platform == PlatformGrok {
-				grokCacheIdentity, err = resolveGrokWSCacheIdentity(
-					c,
-					account,
-					grokCacheSeedPayload,
-					currentBridgePayload.payloadRaw,
-					currentBridgePayload.originalModel,
-				)
-				if err != nil {
-					return fmt.Errorf("resolve Grok websocket cache identity: %w", err)
+				model := resolveGrokWSUpstreamModel(account, currentBridgePayload.payloadRaw, currentBridgePayload.originalModel)
+				if model != cachedSeedModel {
+					cachedSeedIdentity, err = resolveGrokWSCacheIdentity(c, account, grokCacheSeedPayload, currentBridgePayload.payloadRaw, currentBridgePayload.originalModel)
+					if err != nil {
+						return fmt.Errorf("resolve Grok websocket cache identity: %w", err)
+					}
+					cachedSeedModel = model
 				}
+				grokCacheIdentity = cachedSeedIdentity
 			}
 			if !prewarm && hooks != nil && hooks.BeforeForward != nil {
 				if err := hooks.BeforeForward(turn, bridgePayloadRaw, currentBridgePayload.originalModel); err != nil {

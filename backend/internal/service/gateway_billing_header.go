@@ -1,12 +1,10 @@
 package service
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 // ccVersionInBillingRe matches the semver part of cc_version (X.Y.Z).
@@ -56,8 +54,8 @@ func rewriteBillingHeaderBlocks(body []byte, version string, sanitizeThirdPartyE
 		return body
 	}
 
-	systemResult := gjson.GetBytes(body, "system")
-	if !systemResult.Exists() || !systemResult.IsArray() {
+	systemResult := parseRawJSONView(body).Get("system")
+	if !systemResult.IsArray() {
 		return body
 	}
 
@@ -68,9 +66,8 @@ func rewriteBillingHeaderBlocks(body []byte, version string, sanitizeThirdPartyE
 	// The fingerprint depends only on the original messages and version, so it
 	// is the same for every billing block. Compute it lazily, at most once.
 	fingerprintedReplacement := ""
-	idx := -1
+	var edits []jsonSpanEdit
 	systemResult.ForEach(func(_, item gjson.Result) bool {
-		idx++
 		text := item.Get("text")
 		if !text.Exists() || text.Type != gjson.String {
 			return true
@@ -91,12 +88,14 @@ func rewriteBillingHeaderBlocks(body []byte, version string, sanitizeThirdPartyE
 			newText = ccThirdPartyEntrypointInBillingRe.ReplaceAllString(newText, "cc_entrypoint=cli$1")
 		}
 		if newText != rawText {
-			if updated, err := sjson.SetBytes(body, fmt.Sprintf("system.%d.text", idx), newText); err == nil {
-				body = updated
+			if edit, ok := newJSONSpanEdit(text, string(appendSJSONString(nil, newText))); ok {
+				edits = append(edits, edit)
 			}
 		}
 		return true
 	})
-
+	if out, ok := applyJSONSpanEdits(body, edits); ok {
+		return out
+	}
 	return body
 }

@@ -132,3 +132,45 @@ func TestWriteOpenAIWSIngressPayloadStringInputBudgetRejectedBeforeWrite(t *test
 		})
 	}
 }
+
+func TestWSOAuthPromptCacheBreakpointMemory(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.4","input":[{"type":"message","role":"user","prompt_cache_breakpoint":true,"content":[{"type":"input_text","text":"hello","prompt_cache_breakpoint":true,"vendor_extension":{"keep":true}}]}],"vendor_field":{"keep":true}}`)
+	budget := pkghttputil.NewBodyMemoryBudget(1 << 20)
+	ctx, done := pkghttputil.WithRequestBodyMemoryBudget(context.Background(), budget)
+	defer done()
+	ctx, wsDone, err := pkghttputil.BeginWSRequestBodyMemory(ctx, 16)
+	require.NoError(t, err)
+	defer wsDone()
+	initialUsed := budget.Snapshot().Used
+	out, owner, err := transformWSBody(ctx, body, func(mem *wsMaterializer) ([]byte, error) {
+		next, _, err := normalizeOpenAIOAuthResponsesCompatibilityBody(body, mem)
+		return next, err
+	})
+	require.NoError(t, err)
+	require.NotNil(t, owner)
+	require.Equal(t, initialUsed+int64(len(out)), budget.Snapshot().Used)
+	require.False(t, gjson.GetBytes(out, "input.0.prompt_cache_breakpoint").Exists())
+	require.False(t, gjson.GetBytes(out, "input.0.content.0.prompt_cache_breakpoint").Exists())
+	require.True(t, gjson.GetBytes(out, "input.0.content.0.vendor_extension.keep").Bool())
+	require.True(t, gjson.GetBytes(out, "vendor_field.keep").Bool())
+	require.True(t, gjson.GetBytes(body, "input.0.prompt_cache_breakpoint").Bool())
+	owner.Drop()
+	require.Equal(t, initialUsed, budget.Snapshot().Used)
+
+	// Constrain the remaining capacity so the nested edits cannot all be
+	// materialized. Any intermediate reservations must be returned on failure.
+	headroom := int64(len(body))
+	filler, err := pkghttputil.ReserveWSBodyMemoryOwner(ctx, (1<<20)-initialUsed-headroom)
+	require.NoError(t, err)
+	defer filler.Drop()
+	beforeFailure := budget.Snapshot().Used
+	rejected, rejectedOwner, err := transformWSBody(ctx, body, func(mem *wsMaterializer) ([]byte, error) {
+		next, _, err := normalizeOpenAIOAuthResponsesCompatibilityBody(body, mem)
+		return next, err
+	})
+	require.ErrorIs(t, err, pkghttputil.ErrRequestBodyMemoryBudget)
+	require.Nil(t, rejected)
+	require.Nil(t, rejectedOwner)
+	require.Equal(t, beforeFailure, budget.Snapshot().Used)
+	require.True(t, gjson.GetBytes(body, "input.0.prompt_cache_breakpoint").Bool())
+}

@@ -160,6 +160,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		nil,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
+		s.channelService.modelListingFilter(ctx, group.ID),
 		false,
 	)
 	if err != nil {
@@ -206,6 +207,7 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 		configuredModels,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
+		s.channelService.modelListingFilter(ctx, group.ID),
 		group.CodexModelsManifestConfig.KeepHiddenAutoModes,
 	)
 	if err != nil {
@@ -251,27 +253,32 @@ func loadCodexGroupCatalogAccounts(ctx context.Context, repo AccountRepository, 
 		return nil, nil, err
 	}
 	catalog = visible
-	groupAccounts, listErr := repo.ListModelAvailabilityCandidates(
-		ctx,
-		&groupID,
-		[]string{
-			PlatformAnthropic,
-			PlatformOpenAI,
-			PlatformGemini,
-			PlatformAntigravity,
-			PlatformGrok,
-			PlatformKimi,
-			PlatformZhipu,
-			PlatformDeepseek,
-			PlatformMiniMax,
-			PlatformOllamaCloud,
-			// PlatformOpenCodeGo 是方案标注的同类历史漏点：同为转售型平台，
-			// 不进目录则 Codex 客户端同样看不到其映射模型，随本行一并补上。
-			PlatformOpenCodeGo,
-			PlatformCommandCode,
-		},
-		false,
-	)
+	platforms := []string{
+		PlatformAnthropic,
+		PlatformOpenAI,
+		PlatformGemini,
+		PlatformAntigravity,
+		PlatformGrok,
+		PlatformKimi,
+		PlatformZhipu,
+		PlatformDeepseek,
+		PlatformMiniMax,
+		PlatformOllamaCloud,
+		// PlatformOpenCodeGo 是方案标注的同类历史漏点：同为转售型平台，
+		// 不进目录则 Codex 客户端同样看不到其映射模型，随本行一并补上。
+		PlatformOpenCodeGo,
+		PlatformCommandCode,
+	}
+	if snapshot := channelListingSnapshotForGroup(ctx, groupID); snapshot != nil && snapshot.accountsLoaded {
+		groupAccounts := make([]Account, 0, len(snapshot.accounts))
+		for _, account := range snapshot.accounts {
+			if slices.Contains(platforms, account.Platform) {
+				groupAccounts = append(groupAccounts, account)
+			}
+		}
+		return visible, groupAccounts, nil
+	}
+	groupAccounts, listErr := repo.ListModelAvailabilityCandidates(ctx, &groupID, platforms, false)
 	if listErr != nil {
 		return visible, catalog, nil
 	}
@@ -941,7 +948,7 @@ func (s *GatewayService) BuildCodexModelsManifestForGroup(
 	var compositeRoutes []CompositeModelRoute
 	compositeRoutesAvailable := true
 	if effectivePlatform == PlatformComposite && s.compositeResolver != nil && s.compositeResolver.repo != nil {
-		compositeRoutes, err = s.compositeResolver.repo.ListByGroup(ctx, group.ID, false)
+		compositeRoutes, err = listCompositeRoutesForDirectory(ctx, s.compositeResolver.repo, group.ID)
 		if err != nil {
 			compositeRoutesAvailable = false
 		}
@@ -1524,6 +1531,7 @@ func mergeConfiguredCodexModelsManifest(
 	configuredModels []string,
 	selectedModels []string,
 	filterBySelection bool,
+	channelFilter ChannelModelFilter,
 	keepHiddenAutoModes bool,
 ) ([]byte, bool, error) {
 	var envelope map[string]json.RawMessage
@@ -1544,6 +1552,9 @@ func mergeConfiguredCodexModelsManifest(
 	}
 	// 白名单条目匹配统一走 GroupModelAllowlist.Allows（通配条目按前缀展开）。
 	allowlist := GroupModelAllowlist{Enabled: filterBySelection, Models: selectedModels}
+	allowed := func(id string) bool {
+		return (!filterBySelection || allowlist.Allows(id)) && (channelFilter == nil || channelFilter(id))
+	}
 	seen := make(map[string]struct{}, len(upstreamModels)+len(configuredModels))
 	merged := make([]json.RawMessage, 0, len(upstreamModels)+len(configuredModels))
 	changed := false
@@ -1552,7 +1563,7 @@ func mergeConfiguredCodexModelsManifest(
 			Slug string `json:"slug"`
 		}
 		if err := json.Unmarshal(rawModel, &descriptor); err != nil || strings.TrimSpace(descriptor.Slug) == "" {
-			if filterBySelection {
+			if filterBySelection || channelFilter != nil {
 				changed = true
 				continue
 			}
@@ -1564,7 +1575,7 @@ func mergeConfiguredCodexModelsManifest(
 			changed = true
 			continue
 		}
-		if filterBySelection && !allowlist.Allows(descriptor.Slug) {
+		if !allowed(descriptor.Slug) {
 			changed = true
 			continue
 		}
@@ -1598,7 +1609,7 @@ func mergeConfiguredCodexModelsManifest(
 		if isCodexDedicatedMediaModel(modelID) {
 			continue
 		}
-		if filterBySelection && !allowlist.Allows(modelID) {
+		if !allowed(modelID) {
 			continue
 		}
 		if strings.HasPrefix(modelID, codexAutoModelPrefix) {

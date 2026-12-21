@@ -468,6 +468,14 @@ func readWSRoutingFields(ctx context.Context, body []byte, paths ...string) ([]g
 	return results, owner, nil
 }
 
+// rawJSONFieldView borrows the field for HTTP and preserves WS decoder accounting.
+func rawJSONFieldView(body []byte, path string, m *wsMaterializer) gjson.Result {
+	if m == nil {
+		return parseRawJSONView(body).Get(path)
+	}
+	return m.get(body, path)
+}
+
 func (m *wsMaterializer) get(body []byte, path string) gjson.Result {
 	if m == nil {
 		return gjson.GetBytes(body, path)
