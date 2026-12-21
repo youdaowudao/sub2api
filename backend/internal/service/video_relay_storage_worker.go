@@ -93,8 +93,12 @@ func (s *VideoRelayService) ProcessStorageClaim(parent context.Context, repo Vid
 		}
 		writeCtx, cancel := context.WithDeadline(parent, earlierStorageTime(time.Now().Add(5*time.Second), leaseDeadline))
 		defer cancel()
-		if _, err := repo.FinishVideoStorage(writeCtx, task, result); err != nil && parent.Err() == nil {
+		applied, err := repo.FinishVideoStorage(writeCtx, task, result)
+		if err != nil && parent.Err() == nil {
 			logger.LegacyPrintf("service.video_relay", "video storage finish failed")
+		}
+		if err == nil && applied && task.StorageState == VideoStoragePending && result.State == VideoStorageFailed {
+			s.reportVideoFailure(writeCtx, task, task, VideoRelaySettlement{ErrorMessage: result.Reason}, 0, "delivery")
 		}
 	}
 	retry := func(reason string, uncertainPut bool) {

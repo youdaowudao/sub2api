@@ -55,6 +55,7 @@ func (r *BatchImageModelPricingResolver) BatchImageUnitPrice(ctx context.Context
 }
 
 type BatchImageSettlementService struct {
+	Ops          *AsyncTaskErrorRecorder
 	Repo         BatchImageRepository
 	BillingRepo  UsageBillingRepository
 	UsageLogRepo UsageLogRepository
@@ -246,6 +247,7 @@ func (s *BatchImageSettlementService) failExhaustedSettlement(ctx context.Contex
 	}); err != nil {
 		return err
 	}
+	s.Ops.Report(ctx, nil, batchImageOpsEntry(job, "settlement", "SETTLEMENT_BILLING_RETRY_EXHAUSTED", msg, 0))
 	return ErrBatchImageSettlementBillingFailed
 }
 

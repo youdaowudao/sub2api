@@ -39,12 +39,13 @@ type GeminiUploadedFile struct {
 }
 
 type GeminiBatchJob struct {
-	Name     string               `json:"name"`
-	State    string               `json:"state"`
-	Dest     *GeminiBatchDest     `json:"dest"`
-	Response *GeminiBatchResponse `json:"response"`
-	Error    *GeminiBatchError    `json:"error"`
-	Raw      map[string]any       `json:"-"`
+	HTTPStatus int                  `json:"-"`
+	Name       string               `json:"name"`
+	State      string               `json:"state"`
+	Dest       *GeminiBatchDest     `json:"dest"`
+	Response   *GeminiBatchResponse `json:"response"`
+	Error      *GeminiBatchError    `json:"error"`
+	Raw        map[string]any       `json:"-"`
 }
 
 type GeminiBatchDest struct {
@@ -112,6 +113,7 @@ func (p *GeminiAPIBatchImageProvider) Submit(ctx context.Context, job *BatchImag
 		displayName = strings.TrimSpace(input.BatchID)
 	}
 
+	beginBatchImageSubmitStage(ctx, "upload")
 	uploaded, err := p.client.UploadJSONL(ctx, apiKey, displayName, bytes.NewReader(jsonl))
 	if err != nil {
 		return nil, mapGeminiClientError(err)
@@ -120,6 +122,7 @@ func (p *GeminiAPIBatchImageProvider) Submit(ctx context.Context, job *BatchImag
 		return nil, geminiProviderError("GEMINI_INVALID_RESPONSE", "Gemini upload response is missing file name", nil)
 	}
 
+	beginBatchImageSubmitStage(ctx, "dispatch")
 	batch, err := p.client.CreateBatch(ctx, apiKey, input.Model, uploaded.Name, displayName)
 	if err != nil {
 		return nil, mapGeminiClientError(err)
@@ -157,6 +160,7 @@ func (p *GeminiAPIBatchImageProvider) Get(ctx context.Context, job *BatchImageJo
 	}
 
 	status := mapGeminiBatchState(batch)
+	status.HTTPStatus = batch.HTTPStatus
 	if status.InternalState == BatchProviderStateSucceeded {
 		if geminiBatchHasInlineResults(batch) {
 			return nil, ErrBatchImageProviderInlineResultUnsupported
@@ -640,14 +644,23 @@ func (c *GeminiBatchHTTPClient) doNoBody(req *http.Request) error {
 
 func (c *GeminiBatchHTTPClient) doJSON(req *http.Request, out any) error {
 	resp, err := c.client.Do(req)
+	observeBatchImageSubmitResponse(req.Context(), resp, err)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return readGeminiAPIError(resp)
+		err := readGeminiAPIError(resp)
+		observeBatchImageSubmitResponse(req.Context(), resp, err)
+		return err
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return err
+	}
+	if job, ok := out.(*GeminiBatchJob); ok {
+		job.HTTPStatus = resp.StatusCode
+	}
+	return nil
 }
 
 func (c *GeminiBatchHTTPClient) newRequest(ctx context.Context, method, path, apiKey string, body io.Reader) (*http.Request, error) {

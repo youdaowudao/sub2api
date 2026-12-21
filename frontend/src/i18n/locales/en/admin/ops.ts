@@ -1,5 +1,56 @@
 export default {
     ops: {
+      asyncTask: {
+        "title": "Asynchronous task",
+        "taskId": "Task ID",
+        "kindLabel": "Task type",
+        "stageLabel": "Failure stage",
+        "resultLabel": "Task outcome",
+        "dispatchLabel": "Dispatch",
+        "elapsed": "Time from acceptance to observation",
+        "originalAccount": "Original upstream account",
+        "logicalStatus": "Task outcome status",
+        "httpStatus": "Actual upstream HTTP status",
+        "unknown": "Unknown",
+        "upstreamTask": "Upstream task ID",
+        "upstreamRequest": "Upstream submission request ID",
+        "observedRequest": "Observed upstream request ID",
+        "reasonCode": "Original error code",
+        "batchCounts": "Succeeded / Failed / Total",
+        "kind": {
+          "image": "Asynchronous image",
+          "batch_image": "Batch images",
+          "video_relay": "Video relay",
+          "grok_video": "Grok video",
+          "seedance_video": "Seedance video",
+          "grok_realtime": "Grok realtime audio",
+          "openai_live": "OpenAI Live"
+        },
+        "stage": {
+          "account_auth": "Account authentication",
+          "upload": "Provider input upload",
+          "dispatch": "Provider submission",
+          "generation": "Generation",
+          "delivery": "Result delivery",
+          "storage": "Storage",
+          "task_state": "Task state persistence",
+          "provider_result": "Provider result",
+          "settlement": "Settlement",
+          "session": "Realtime session"
+        },
+        "state": {
+          "partial_failed": "Partially failed",
+          "failed": "Failed",
+          "expired": "Expired",
+          "unknown": "Outcome unknown",
+          "observed_error": "Observed error"
+        },
+        "dispatch": {
+          "sent": "Sent",
+          "not_sent": "Confirmed unsent",
+          "unknown": "Dispatch unknown"
+        }
+      },
       records: {
         recovery: {
           observation: "Usage is logged asynchronously; actual recovery time is unconfirmed.",

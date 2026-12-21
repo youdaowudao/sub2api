@@ -128,6 +128,7 @@ func parseOpsErrorRecordsFilter(c *gin.Context, members bool) (*service.OpsError
 	f.Model = strings.TrimSpace(q.Get("model"))
 	f.Source = strings.TrimSpace(q.Get("error_source"))
 	f.Query = strings.TrimSpace(q.Get("q"))
+	f.TaskID = strings.TrimSpace(q.Get("task_id"))
 	if len(f.Source) > 64 || utf8.RuneCountInString(f.Query) > 512 {
 		return nil, fmt.Errorf("筛选内容过长，请缩短关键词后重试。")
 	}

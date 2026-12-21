@@ -105,7 +105,11 @@ type geminiImageTaskOutput struct {
 
 func (s *ImageTaskService) CompleteGeminiBound(ctx context.Context, id string, response *GeminiImageTaskResponse, binding ImageTaskBinding) error {
 	fail := func(status int, code, message string) error {
-		return s.FailBound(ctx, id, status, imageTaskErrorJSON(code, message), binding)
+		failCtx := ctx
+		if code == "image_result_unavailable" {
+			failCtx = WithImageTaskFailureStage(ctx, "delivery")
+		}
+		return s.FailBound(failCtx, id, status, imageTaskErrorJSON(code, message), binding)
 	}
 	if signal, ok := detectGeminiResponseObjectSignal(response.body); ok {
 		switch signal.Kind {
@@ -165,6 +169,7 @@ func (s *ImageTaskService) CompleteGeminiBound(ctx context.Context, id string, r
 		return ctx.Err() == nil
 	})
 	if err := ctx.Err(); err != nil {
+		ReportImageTaskFailure(ctx, id, http.StatusGatewayTimeout, imageTaskErrorJSON("result_unknown", "The original image delivery timed out."), "delivery")
 		return err
 	}
 	if !haveOriginal {

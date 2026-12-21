@@ -169,6 +169,9 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			return nil, selectErr
 		}
 		if selection == nil || selection.Account == nil || !selection.Acquired {
+			if e := liveCreateEvidence(ctx); e != nil {
+				e.reset()
+			}
 			if selection != nil && selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 			}
@@ -176,6 +179,9 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 		}
 
 		account := selection.Account
+		if e := liveCreateEvidence(ctx); e != nil {
+			e.reset()
+		}
 		leaseID := generateRequestID()
 		leaseBegan := time.Now()
 		acquired, acquireErr := liveCache.AcquireLiveLease(
@@ -224,6 +230,7 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			SubscriptionID:        liveGroupID(identity.SubscriptionID),
 			LeaseID:               leaseID,
 			Model:                 model,
+			RequestedModel:        truncateString(safeAsyncText(identity.RequestedModel), 100),
 			CreatedAt:             now,
 			ExpiresAt:             now.Add(s.liveMaxSessionDuration()),
 			Controller:            LiveControllerPending,
@@ -234,6 +241,10 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 		}
 		mappingTTL := s.liveMaxSessionDuration() + 5*time.Minute
 		if saveErr := store.SaveLiveCall(ctx, record, mappingTTL); saveErr != nil {
+			if e := liveCreateEvidence(ctx); e != nil {
+				e.Phase = "internal"
+				e.Message = "Live call mapping could not be saved"
+			}
 			s.releaseLiveLease(account.ID, identity.UserID, identity.APIKeyID, leaseID)
 			return nil, fmt.Errorf("save live call mapping: %w", saveErr)
 		}
@@ -268,6 +279,11 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 ) (*LiveCallCreated, error) {
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
+		if e := liveCreateEvidence(ctx); e != nil {
+			e.AccountID = account.ID
+			e.Phase = "account_auth"
+			e.Message = "Live upstream account authentication failed"
+		}
 		logLiveCreateStageFailure(ctx, account.ID, "access_token", err)
 		return nil, err
 	}
@@ -288,6 +304,11 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	}
 	authHeaders, err := s.buildOpenAIAuthenticationHeaders(ctx, account, token)
 	if err != nil {
+		if e := liveCreateEvidence(ctx); e != nil {
+			e.AccountID = account.ID
+			e.Phase = "account_auth"
+			e.Message = "Live upstream account authentication failed"
+		}
 		logLiveCreateStageFailure(ctx, account.ID, "authentication_headers", err)
 		return nil, err
 	}
@@ -298,6 +319,11 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	}
 	upstreamReq.Host = "chatgpt.com"
 	if err := resolveAndSetOpenAIChatGPTAccountHeaders(ctx, s.accountRepo, upstreamReq.Header, account); err != nil {
+		if e := liveCreateEvidence(ctx); e != nil {
+			e.AccountID = account.ID
+			e.Phase = "account_auth"
+			e.Message = "Live upstream account identity could not be provided"
+		}
 		logLiveCreateStageFailure(ctx, account.ID, "account_headers", err)
 		return nil, err
 	}
@@ -306,20 +332,44 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	upstreamReq.Header.Set(liveAttestationHeader, attestation)
 	applyLiveUpstreamIdentityHeaders(upstreamReq.Header)
 
+	evidence := liveCreateEvidence(ctx)
+	if evidence != nil {
+		evidence.AccountID = account.ID
+		evidence.Phase = "upstream"
+	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, resolveAccountProxyURL(account), account)
 	if err != nil {
+		if evidence != nil {
+			evidence.Message = SafeAsyncTaskReason(err.Error())
+		}
 		logLiveCreateStageFailure(ctx, account.ID, "upstream_transport", err)
 		return nil, err
+	}
+	if evidence != nil {
+		evidence.HTTPStatus = resp.StatusCode
+		evidence.RequestID = firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("x-goog-request-id"))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	responseBody, readErr := io.ReadAll(io.LimitReader(resp.Body, liveUpstreamBodyLimit+1))
 	if readErr != nil {
+		if evidence != nil {
+			evidence.Message = "Live upstream response could not be read"
+		}
 		return nil, readErr
 	}
 	if len(responseBody) > liveUpstreamBodyLimit {
+		if evidence != nil {
+			evidence.Message = "Live upstream response is too large"
+		}
 		return nil, errors.New("live upstream response is too large")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if evidence != nil {
+			evidence.Message = SafeAsyncTaskReason(ExtractUpstreamErrorMessage(responseBody))
+			if evidence.Message == "" {
+				evidence.Message = "Live upstream rejected the request"
+			}
+		}
 		logLiveUpstreamFailure(ctx, account.ID, resp.StatusCode, resp.Header, responseBody)
 		return nil, &UpstreamFailoverError{
 			StatusCode:      resp.StatusCode,
@@ -329,6 +379,9 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	}
 	callID, err := liveCallIDFromLocation(resp.Header.Get("Location"))
 	if err != nil {
+		if evidence != nil {
+			evidence.Message = "Live upstream response did not contain a valid call location"
+		}
 		return nil, err
 	}
 	return &LiveCallCreated{
@@ -443,24 +496,24 @@ func (s *OpenAIGatewayService) liveSidebandHeaders(
 func (s *OpenAIGatewayService) dialLiveSideband(ctx context.Context, record *LiveCallRecord) (liveFrameConn, error) {
 	account, err := s.accountRepo.GetByID(ctx, record.AccountID)
 	if err != nil {
-		return nil, err
+		return nil, &SessionDirectionError{Direction: "local_setup", Err: err}
 	}
 	if account == nil || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityLive) {
-		return nil, ErrLiveUnavailable
+		return nil, &SessionDirectionError{Direction: "local_setup", Err: ErrLiveUnavailable}
 	}
 	headers, err := s.liveSidebandHeaders(ctx, account, record)
 	if err != nil {
-		return nil, err
+		return nil, &SessionDirectionError{Direction: "local_setup", Err: err}
 	}
 	target := strings.TrimRight(chatGPTLiveSidebandBaseURL, "/") + "/" + url.PathEscape(record.CallID)
 	conn, status, _, err := s.getOpenAIWSPassthroughDialer().Dial(ctx, target, headers, resolveAccountProxyURL(account))
 	if err != nil {
-		return nil, fmt.Errorf("dial live sideband (status %d): %w", status, err)
+		return nil, &SessionDirectionError{Direction: "upstream_dial", HTTPStatus: status, Err: fmt.Errorf("dial live sideband (status %d): %w", status, err)}
 	}
 	raw, ok := conn.(liveFrameConn)
 	if !ok {
 		_ = conn.Close()
-		return nil, errors.New("live sideband transport does not support raw frames")
+		return nil, &SessionDirectionError{Direction: "local_setup", Err: errors.New("live sideband transport does not support raw frames")}
 	}
 	return raw, nil
 }
@@ -501,11 +554,17 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 	}
 	store, err := s.liveStore()
 	if err != nil {
+		if ctx.Err() == nil {
+			s.reportLiveFailure(record, "session_event", liveOpsFailure{phase: "internal", code: "live_sideband_store", message: "Live sideband state could not be obtained"})
+		}
 		return err
 	}
 	owner := uuid.NewString()
 	claimed, err := store.ClaimLiveController(ctx, record.CallHash, LiveControllerProxy, owner)
 	if err != nil {
+		if ctx.Err() == nil {
+			s.reportLiveFailure(record, "session_event", liveOpsFailure{phase: "internal", code: "live_sideband_store", message: "Live sideband state could not be obtained"})
+		}
 		return err
 	}
 	if !claimed {
@@ -517,6 +576,9 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 	upstream, err := s.dialLiveSideband(ctx, record)
 	if err != nil {
 		_, _ = store.ReleaseLiveController(context.Background(), record.CallHash, owner)
+		if ctx.Err() == nil {
+			s.reportLiveFailure(record, "session_event", liveFailureFromError(err))
+		}
 		go s.observeLiveCall(record)
 		return err
 	}
@@ -526,15 +588,16 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 	proxyCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	errCh := make(chan error, 2)
+	eventEvidence := &SessionEventEvidence{}
 	go func() {
 		for {
 			messageType, payload, readErr := downstream.Read(proxyCtx)
 			if readErr != nil {
-				errCh <- readErr
+				errCh <- &SessionDirectionError{Direction: "client_read", Err: readErr}
 				return
 			}
 			if writeErr := upstream.WriteFrame(proxyCtx, messageType, payload); writeErr != nil {
-				errCh <- writeErr
+				errCh <- &SessionDirectionError{Direction: "upstream_write", Err: writeErr, HTTPStatus: http.StatusSwitchingProtocols}
 				return
 			}
 		}
@@ -543,11 +606,14 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 		for {
 			messageType, payload, readErr := upstream.ReadFrame(proxyCtx)
 			if readErr != nil {
-				errCh <- liveSidebandReadError(readErr)
+				errCh <- &SessionDirectionError{Direction: "upstream_read", Err: liveSidebandReadError(readErr), HTTPStatus: http.StatusSwitchingProtocols}
 				return
 			}
+			if messageType == coderws.MessageText {
+				eventEvidence.Observe(payload)
+			}
 			if writeErr := downstream.Write(proxyCtx, messageType, payload); writeErr != nil {
-				errCh <- writeErr
+				errCh <- &SessionDirectionError{Direction: "client_write", Err: writeErr}
 				return
 			}
 			if messageType == coderws.MessageText {
@@ -563,9 +629,24 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 	runErr := s.runLiveController(proxyCtx, record, upstream, errCh)
 	cancel()
 	_, _ = store.ReleaseLiveController(context.Background(), record.CallHash, owner)
+	failure := liveFailureFromError(runErr)
+	eventMessage, eventCode, lastMessage, lastCode := eventEvidence.Snapshot()
+	if eventMessage != "" {
+		s.reportLiveFailure(record, "session_event", liveOpsFailure{phase: "upstream", code: eventCode, message: eventMessage, httpStatus: http.StatusSwitchingProtocols})
+	}
+	if lastMessage != "" {
+		if failure.phase == "upstream" {
+			failure.message, failure.code = lastMessage, lastCode
+		} else if eventMessage == "" {
+			s.reportLiveFailure(record, "session_event", liveOpsFailure{phase: "upstream", code: lastCode, message: lastMessage, httpStatus: http.StatusSwitchingProtocols})
+		}
+	}
 	if liveSessionEnded(runErr) || !time.Now().Before(record.ExpiresAt) {
-		s.finalizeLiveCall(record)
+		s.finalizeLiveCall(record, failure)
 		return runErr
+	}
+	if failure.message != "" {
+		s.reportLiveFailure(record, "session_event", failure)
 	}
 	go s.observeLiveCall(record)
 	return runErr
@@ -618,6 +699,7 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 	}
 	store, err := s.liveStore()
 	if err != nil {
+		s.reportLiveFailure(record, "session_event", liveOpsFailure{phase: "internal", code: "live_store_unavailable", message: "Live observer storage unavailable"})
 		return
 	}
 	owner := uuid.NewString()
@@ -626,13 +708,14 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 		// store 报错时无法确认控制权归属，不能静默退出：若 claim 实际已生效而
 		// observer 消失，租约与 usage log 都会丢。兜底 finalize 是幂等的，即使
 		// 控制权在他人手上也只会在到期后落一次库。
-		s.finalizeLiveCallAfterExpiry(record)
+		s.finalizeLiveCallAfterExpiry(record, liveOpsFailure{phase: "internal", code: "live_observer_unavailable", message: "Live observer could not confirm the session state"})
 		return
 	}
 	if !claimed {
 		return
 	}
 	storeErrStreak := 0
+	var lastFailure liveOpsFailure
 	for {
 		latest, getErr := store.GetLiveCall(context.Background(), record.CallHash)
 		if getErr != nil {
@@ -644,7 +727,7 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 			// record.ExpiresAt 兜底 finalize，保证 usage log 与租约释放不丢。
 			storeErrStreak++
 			if storeErrStreak >= liveObserverStoreRetryLimit {
-				s.finalizeLiveCallAfterExpiry(record)
+				s.finalizeLiveCallAfterExpiry(record, liveOpsFailure{phase: "internal", code: "live_observer_unavailable", message: "Live observer could not confirm the session state"})
 				return
 			}
 			time.Sleep(liveObserverStoreRetryInterval)
@@ -653,50 +736,61 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 		storeErrStreak = 0
 		record = latest
 		if record.Controller != LiveControllerObserver {
+			s.reportLiveFailure(record, "session_event", lastFailure)
 			return
 		}
 		if !time.Now().Before(record.ExpiresAt) {
-			s.finalizeLiveCall(record)
+			s.finalizeLiveCall(record, lastFailure)
 			return
 		}
 		upstream, dialErr := s.dialLiveSideband(context.Background(), record)
 		if dialErr != nil {
+			lastFailure = liveFailureFromError(dialErr)
 			if !s.waitForLiveObserverRetry(record) {
+				s.reportLiveFailure(record, "session_event", lastFailure)
 				return
 			}
 			continue
 		}
+		if lastFailure.message != "" {
+			s.reportLiveFailure(record, "session_event", lastFailure)
+		}
+		lastFailure = liveOpsFailure{}
 		runErr := s.runLiveObserverConnection(record, upstream)
 		_ = upstream.Close()
 		if errors.Is(runErr, ErrLiveControllerChanged) {
 			return
 		}
+		lastFailure = liveFailureFromError(runErr)
 		if liveSessionEnded(runErr) {
-			s.finalizeLiveCall(record)
+			s.finalizeLiveCall(record, lastFailure)
 			return
 		}
 		if !s.waitForLiveObserverRetry(record) {
+			s.reportLiveFailure(record, "session_event", lastFailure)
 			return
 		}
 	}
 }
 
-func (s *OpenAIGatewayService) runLiveObserverConnection(record *LiveCallRecord, upstream liveFrameConn) error {
+func (s *OpenAIGatewayService) runLiveObserverConnection(record *LiveCallRecord, upstream liveFrameConn) (runErr error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	frameCh := make(chan []byte, 1)
 	errCh := make(chan error, 1)
+	evidence := &SessionEventEvidence{}
 	go func() {
 		for {
 			messageType, payload, err := upstream.ReadFrame(ctx)
 			if err != nil {
 				select {
-				case errCh <- liveSidebandReadError(err):
+				case errCh <- &SessionDirectionError{Direction: "upstream_read", Err: liveSidebandReadError(err), HTTPStatus: http.StatusSwitchingProtocols}:
 				case <-ctx.Done():
 				}
 				return
 			}
 			if messageType == coderws.MessageText {
+				evidence.Observe(payload)
 				select {
 				case frameCh <- payload:
 				case <-ctx.Done():
@@ -712,6 +806,20 @@ func (s *OpenAIGatewayService) runLiveObserverConnection(record *LiveCallRecord,
 	maxTimer := time.NewTimer(time.Until(record.ExpiresAt))
 	defer maxTimer.Stop()
 	store, _ := s.liveStore()
+	defer func() {
+		eventMessage, eventCode, lastMessage, lastCode := evidence.Snapshot()
+		if eventMessage != "" {
+			s.reportLiveFailure(record, "session_event", liveOpsFailure{phase: "upstream", code: eventCode, message: eventMessage, httpStatus: http.StatusSwitchingProtocols})
+		}
+		if lastMessage != "" {
+			if IsUpstreamSessionFailure(runErr) {
+				runErr = &SessionDirectionError{Direction: "upstream_read", Code: lastCode, HTTPStatus: http.StatusSwitchingProtocols, Err: fmt.Errorf("%s: %w", lastMessage, runErr)}
+			} else if eventMessage == "" {
+				s.reportLiveFailure(record, "session_event", liveOpsFailure{phase: "upstream", code: lastCode, message: lastMessage, httpStatus: http.StatusSwitchingProtocols})
+			}
+		}
+	}()
+
 	for {
 		select {
 		case payload := <-frameCh:
@@ -724,7 +832,7 @@ func (s *OpenAIGatewayService) runLiveObserverConnection(record *LiveCallRecord,
 		case <-controllerTicker.C:
 			controller, err := store.GetLiveController(context.Background(), record.CallHash)
 			if err != nil {
-				return err
+				return &SessionDirectionError{Direction: "local_setup", Err: err}
 			}
 			if controller != LiveControllerObserver {
 				return ErrLiveControllerChanged
@@ -765,14 +873,14 @@ func (s *OpenAIGatewayService) waitForLiveObserverRetry(record *LiveCallRecord) 
 // finalizeLiveCallAfterExpiry 是 store 持续报错、observer 无法继续观察时的兜底：
 // 等到会话最长时限 ExpiresAt 再 finalize，保证 usage log 与租约释放最迟在会话到期
 // 时完成。MarkLiveCallClosed 的 first 语义保证与其他恢复路径不会重复落库。
-func (s *OpenAIGatewayService) finalizeLiveCallAfterExpiry(record *LiveCallRecord) {
+func (s *OpenAIGatewayService) finalizeLiveCallAfterExpiry(record *LiveCallRecord, failures ...liveOpsFailure) {
 	if record == nil {
 		return
 	}
 	if wait := time.Until(record.ExpiresAt); wait > 0 {
 		time.Sleep(wait)
 	}
-	s.finalizeLiveCall(record)
+	s.finalizeLiveCall(record, failures...)
 }
 
 func (s *OpenAIGatewayService) refreshLiveLease(record *LiveCallRecord) bool {
@@ -804,20 +912,29 @@ func (s *OpenAIGatewayService) releaseLiveLease(accountID, userID, apiKeyID int6
 	_ = cache.ReleaseLiveLease(ctx, accountID, userID, apiKeyID, leaseID)
 }
 
-func (s *OpenAIGatewayService) finalizeLiveCall(record *LiveCallRecord) {
+func (s *OpenAIGatewayService) finalizeLiveCall(record *LiveCallRecord, failures ...liveOpsFailure) {
 	if record == nil {
 		return
 	}
 	s.concurrencyService.RunningTracker().endLive(record.LeaseID)
 	store, err := s.liveStore()
 	if err != nil {
+		s.reportLiveFailure(record, "session_event", liveOpsFailure{phase: "internal", code: "live_close_unconfirmed", message: "Live session close storage unavailable"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), liveRedisOperationTimeout)
 	first, err := store.MarkLiveCallClosed(ctx, record.CallHash, liveClosedRecordTTL)
 	cancel()
 	if err != nil || !first {
+		if err != nil {
+			s.reportLiveFailure(record, "session_event", liveOpsFailure{phase: "internal", code: "live_close_unconfirmed", message: "Live session close could not be confirmed"})
+		}
 		return
+	}
+	if len(failures) > 0 {
+		failure := failures[0]
+		failure.observedAt = time.Now()
+		defer s.reportLiveFailure(record, "session_terminal", failure)
 	}
 	s.releaseLiveLease(record.AccountID, record.UserID, record.APIKeyID, record.LeaseID)
 	if s.usageLogRepo == nil {

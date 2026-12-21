@@ -265,7 +265,7 @@ func (t *VideoRelayTracker) trackKnown(work, upstream, cleanup context.Context, 
 	}
 	if expired {
 		t.settle(work, cleanup, claim, claim, VideoRelaySettlement{
-			FailureReason: VideoRelayTrackingExpired, ErrorMessage: VideoRelayFailureMessage(VideoRelayTrackingExpired), StatusIDObservation: reply.StatusIDObservation,
+			FailureReason: VideoRelayTrackingExpired, ErrorMessage: VideoRelayFailureMessage(VideoRelayTrackingExpired), StatusIDObservation: reply.StatusIDObservation, OpsObservation: videoRelayOpsObservation(observation),
 		})
 		return
 	}
@@ -291,7 +291,7 @@ func (t *VideoRelayTracker) readStatus(ctx context.Context, route *videoRelayRou
 	defer func() { _ = response.Body.Close() }()
 	nonSuccess := response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices
 	if nonSuccess && (len(collectErrorBody) == 0 || !collectErrorBody[0]) {
-		return videoRelayReply{}, errors.New("video status request did not return success")
+		return videoRelayReply{Observation: newVideoRelayObservation("status", response, request, route)}, errors.New("video status request did not return success")
 	}
 	observation := newVideoRelayObservation("status", response, request, route)
 	body, readErr := observation.readBody()
@@ -349,7 +349,7 @@ func (t *VideoRelayTracker) trackUnknown(work, upstream, cleanup context.Context
 	if route != nil && VideoRelayTrackingCanceled(upstream) == nil {
 		logs, readErr := route.queryCharges(videoRelayTrackingRequestContext(upstream, ticket), t.relay.gateway.httpUpstream)
 		if readErr == nil && len(logs) != 0 && VideoRelayTrackingCanceled(upstream) == nil && VideoRelayTrackingCanceled(work) == nil {
-			updated, err := t.relay.repo.ConfirmLookup(work, ticket, route.collection.EscapedPath(), logs)
+			updated, err := t.relay.confirmLookupWithOps(work, ticket, route.collection.EscapedPath(), logs)
 			if err != nil {
 				t.retry(work, claim, "confirm original video submission", err)
 				return

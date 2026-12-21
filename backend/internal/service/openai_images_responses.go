@@ -1925,7 +1925,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		proxyURL = account.Proxy.URL()
 	}
 	upstreamStart := time.Now()
+	observe := ObserveAsyncImageDispatch(upstreamReq, account, upstreamModel, false)
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	observe(resp)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())

@@ -110,3 +110,21 @@ func TestSeedancePreservesUpstreamErrorsWithoutRetry(t *testing.T) {
 	require.Contains(t, w.Body.String(), "QuotaExceeded")
 	require.Len(t, upstream.requests, 1)
 }
+
+func TestSeedanceHTTPFailureRecordsActualUpstream(t *testing.T) {
+	upstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(`{"error":{"code":"QuotaExceeded","message":"quota exhausted"}}`)}
+	upstream.response.StatusCode = 429
+	svc := &OpenAIGatewayService{httpUpstream: upstream}
+	c, w := grokMediaContentTestContext(http.MethodPost, "/api/v3/contents/generations/tasks", nil)
+	account := seedanceTestAccount()
+	_, err := svc.ForwardSeedance(context.Background(), c, account, SeedanceEndpointCreate, "", []byte(`{"model":"video","content":[{"type":"text","text":"waves"}]}`))
+	require.Error(t, err)
+	require.Equal(t, 429, w.Code)
+	events, exists := c.Get(OpsUpstreamErrorsKey)
+	require.True(t, exists, "actual upstream response must be observed")
+	observed := events.([]*OpsUpstreamErrorEvent)
+	require.Len(t, observed, 1)
+	require.Equal(t, account.ID, observed[0].AccountID)
+	require.Equal(t, 429, observed[0].UpstreamStatusCode)
+	require.Len(t, upstream.requests, 1)
+}

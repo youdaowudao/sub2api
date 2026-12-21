@@ -99,6 +99,7 @@ var (
 )
 
 type BatchImageJob struct {
+	GroupID           *int64
 	ID                int64
 	BatchID           string
 	UserID            int64
@@ -160,6 +161,7 @@ type BatchImageJob struct {
 }
 
 type CreateBatchImageJobParams struct {
+	GroupID           *int64
 	BatchID           string
 	UserID            int64
 	APIKeyID          *int64
@@ -301,6 +303,13 @@ type BatchImageEvent struct {
 	EventHash *string
 	CreatedAt time.Time
 }
+
+// BatchImageSubmitFailureAppliedError preserves an audit append error after
+// the original failed-state UPDATE committed; callers can distinguish that fact.
+type BatchImageSubmitFailureAppliedError struct{ Err error }
+
+func (e *BatchImageSubmitFailureAppliedError) Error() string { return e.Err.Error() }
+func (e *BatchImageSubmitFailureAppliedError) Unwrap() error { return e.Err }
 
 type BatchImageRepository interface {
 	CreateBatchImageJob(ctx context.Context, params CreateBatchImageJobParams) (*BatchImageJob, error)
