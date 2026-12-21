@@ -246,7 +246,7 @@ func (u *cachedBillingUpstream) Do(req *http.Request, _ string, _ int64, _ int) 
 		seconds, _ := strconv.ParseInt(strings.TrimSuffix(patch.TTL, "s"), 10, 64)
 		body = fmt.Sprintf(`{"name":"cachedContents/up1","expireTime":%q}`, time.Now().Add(time.Duration(seconds)*time.Second).UTC().Format(time.RFC3339Nano))
 	}
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}, "X-Goog-Request-Id": []string{"fixture-" + req.Method}},
 		Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
@@ -450,6 +450,8 @@ func TestGeminiCachedContentsPatch_UsesChannelUsageRecordedAtCreate(t *testing.T
 	require.NotNil(t, usageLog.ChannelID)
 	require.Equal(t, int64(5), *usageLog.ChannelID)
 	require.True(t, strings.HasPrefix(usageLog.RequestID, "gcache:patch:abc:"), usageLog.RequestID)
+	require.NotNil(t, usageLog.UpstreamRequestID)
+	require.Equal(t, "fixture-PATCH", *usageLog.UpstreamRequestID)
 }
 
 func cachedBillingCreateBody(expire time.Time) string {
@@ -467,6 +469,8 @@ func TestGeminiCachedContentsCreate_ChargesInputAndStorage(t *testing.T) {
 	require.Len(t, totals, 1)
 	require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice+cachedBillingTokens*cachedBillingStoragePrice*24, totals[0], 1e-9)
 	require.Len(t, env.repo.records, 1)
+	require.NotNil(t, env.usage.first().UpstreamRequestID)
+	require.Equal(t, "fixture-POST", *env.usage.first().UpstreamRequestID)
 	for _, record := range env.repo.records {
 		require.False(t, record.ExpireTime.After(time.Now().Add(24*time.Hour)), "本地到期时间不超过请求的有效期")
 		require.Equal(t, "gcache:create:"+record.PublicID, env.usage.first().RequestID, "费用行按缓存 ID 可检索")

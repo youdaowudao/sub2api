@@ -145,6 +145,7 @@ type AccountDuplicateRepository interface {
 // Omitted fields retain the values in the locked row.
 type AccountBillingSettingsUpdate struct {
 	SetReasoningEffort                              bool
+	RecheckUpstreamRequestID                        bool
 	NewAPIManualProvided                            bool
 	NewAPIManual                                    *bool
 	WhitelistRunID, WhitelistScopeRevision          string

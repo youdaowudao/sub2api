@@ -878,12 +878,27 @@ export default {
       apiKeyPlaceholder: 'sk-ant-api03-...',
       apiKeyHint: 'Your Claude Console API Key',
       upstreamRequestIdHeader: 'Upstream ID',
-      upstreamRequestIdHeaderPlaceholder: 'Leave empty to record nothing',
+      upstreamRequestIdHeaderPlaceholder: 'Leave empty for automatic detection',
       upstreamRequestIdHeaderHelp: {
-        intro: 'Name of the response header in which the direct upstream declares its request ID. The value is recorded in the "Upstream ID" column of the usage log; leave empty to record nothing.',
+        intro: 'Name of the direct upstream request ID response header. Leave empty to detect it once from the first normal HTTP usage record. Changes are checked on the next record; subsequent records use the selected header.',
         examplesTitle: 'Common values',
-        sub2apiNote: 'Matches the request ID column of its usage log',
+        sub2apiNote: 'Its usage log request ID may have a client: prefix',
         official: '{platform} official API'
+      },
+      upstreamRequestIdDetection: {
+        confirmed: 'Confirmed response header {header}',
+        pending: 'After saving, the next normal HTTP usage record will check the header once.',
+        recheck: 'Detect again',
+        warnings: {
+          multiple_headers: 'Both Sub2API and New API headers were detected. Check the direct upstream. Selected: {header}',
+          multiple_headers_unresolved: 'Both Sub2API and New API headers were detected. The direct upstream could not be determined. Enter its header manually.',
+          site_conflict: 'Existing upstream type information conflicts. Confirm the header manually.',
+          unrecognized: 'Unable to identify the upstream request ID header. Enter it manually or detect again.',
+          manual_mismatch: 'The configured header {header} differs from detected header {observed}. Check the configuration.',
+          missing_header: 'The response lacks selected request ID header {header}. The upstream ID is empty for this record.',
+          conflicting_values: 'Header {header} contains different request IDs. An exact match is unavailable.',
+          invalid_value: 'The request ID in header {header} cannot be stored in full. Check the configuration.'
+        }
       },
       // OpenAI specific hints
       openai: {

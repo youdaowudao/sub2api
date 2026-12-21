@@ -112,6 +112,8 @@ var duplicateAccountDiscardedExtraKeys = map[string]struct{}{
 	duplicateAccountOperationIDExtraKey: {},
 	// Keep the copy's local name until its administrator opts into group sync.
 	UpstreamBillingGroupSyncEnabledExtraKey: {},
+	AccountExtraUpstreamRequestIDDetection:  {},
+	AccountExtraUpstreamRequestIDRecheck:    {},
 	// External sync identity belongs to one local account only.
 	"crs_account_id": {},
 	"crs_kind":       {},
@@ -549,6 +551,8 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 	delete(accountExtra, UpstreamBillingProbeExtraKey)
 	delete(accountExtra, UpstreamBillingNewAPIGroupExtraKey)
 	delete(accountExtra, UpstreamNewAPIDetectedExtraKey)
+	delete(accountExtra, AccountExtraUpstreamRequestIDDetection)
+	delete(accountExtra, AccountExtraUpstreamRequestIDRecheck)
 	if value, present := accountExtra[UpstreamNewAPIManualExtraKey]; present {
 		if value == nil {
 			delete(accountExtra, UpstreamNewAPIManualExtraKey)
@@ -852,6 +856,7 @@ func (s *adminServiceImpl) updateAccount(ctx context.Context, id int64, input *U
 	prevSchedulable := ollamaCloudSchedulableBySave(account)
 	effortValue, editEffort := input.Extra[OpenAIEffortKey]
 	var normalizedExtra map[string]any
+	var recheckUpstreamRequestID bool
 	if input.Extra != nil {
 		normalizedExtra, err = normalizeOpenAILongContextBillingUpdateExtra(account, input)
 		if err != nil {
@@ -876,6 +881,9 @@ func (s *adminServiceImpl) updateAccount(ctx context.Context, id int64, input *U
 		if err := ValidateUpstreamRequestIDHeaderExtra(normalizedExtra); err != nil {
 			return nil, err
 		}
+		recheckUpstreamRequestID, _ = normalizedExtra[AccountExtraUpstreamRequestIDRecheck].(bool)
+		delete(normalizedExtra, AccountExtraUpstreamRequestIDDetection)
+		delete(normalizedExtra, AccountExtraUpstreamRequestIDRecheck)
 	}
 	previousTierEndpoint := account.GetCredential("base_url")
 	previousProbeIdentity := upstreamBillingProbeIdentity(account)
@@ -1075,6 +1083,7 @@ func (s *adminServiceImpl) updateAccount(ctx context.Context, id int64, input *U
 			UpstreamBillingRateSyncEnabledExtraKey,
 			UpstreamBillingGroupSyncEnabledExtraKey,
 			UpstreamBillingProbeExtraKey,
+			AccountExtraUpstreamRequestIDDetection,
 			UpstreamBillingNewAPIGroupExtraKey,
 			OllamaCloudUsageSessionExtraKey,
 			OllamaCloudUsageAutoRefreshExtraKey,
@@ -1322,8 +1331,9 @@ func (s *adminServiceImpl) updateAccount(ctx context.Context, id int64, input *U
 	if updater != nil {
 		if err := updater.UpdateWithAccountBillingSettings(
 			ctx, account, AccountBillingSettingsUpdate{
-				SetReasoningEffort:   editEffort,
-				NewAPIManualProvided: newAPIManualProvided, NewAPIManual: newAPIManual,
+				SetReasoningEffort:       editEffort,
+				RecheckUpstreamRequestID: recheckUpstreamRequestID,
+				NewAPIManualProvided:     newAPIManualProvided, NewAPIManual: newAPIManual,
 				WhitelistRunID: input.WhitelistRunID, WhitelistScopeRevision: input.WhitelistScopeRevision,
 				ProbeEnabled: requestedProbeEnabledUpdate, RateSyncEnabled: requestedRateSyncEnabledUpdate,
 				GroupSyncEnabled: groupSyncUpdate, RateMultiplier: input.RateMultiplier,
@@ -1405,6 +1415,16 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, UpstreamBillingNewAPIGroupExtraKey)
 	delete(updates, UpstreamNewAPIManualExtraKey)
 	delete(updates, UpstreamNewAPIDetectedExtraKey)
+	delete(updates, AccountExtraUpstreamRequestIDDetection)
+	delete(updates, AccountExtraUpstreamRequestIDRecheck)
+	if _, provided := updates[AccountExtraUpstreamRequestIDHeader]; provided {
+		if err := ValidateUpstreamRequestIDHeaderExtra(updates); err != nil {
+			return err
+		}
+		if _, present := updates[AccountExtraUpstreamRequestIDHeader]; !present {
+			updates[AccountExtraUpstreamRequestIDHeader] = nil
+		}
+	}
 	delete(updates, OllamaCloudUsageSessionExtraKey)
 	delete(updates, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(updates, OllamaCloudUsageSnapshotExtraKey)
@@ -1513,6 +1533,16 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, UpstreamBillingNewAPIGroupExtraKey)
 	delete(input.Extra, UpstreamNewAPIManualExtraKey)
 	delete(input.Extra, UpstreamNewAPIDetectedExtraKey)
+	delete(input.Extra, AccountExtraUpstreamRequestIDDetection)
+	delete(input.Extra, AccountExtraUpstreamRequestIDRecheck)
+	if _, provided := input.Extra[AccountExtraUpstreamRequestIDHeader]; provided {
+		if err := ValidateUpstreamRequestIDHeaderExtra(input.Extra); err != nil {
+			return nil, err
+		}
+		if _, present := input.Extra[AccountExtraUpstreamRequestIDHeader]; !present {
+			input.Extra[AccountExtraUpstreamRequestIDHeader] = nil
+		}
+	}
 	delete(input.Extra, OllamaCloudUsageSessionExtraKey)
 	delete(input.Extra, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(input.Extra, OllamaCloudUsageSnapshotExtraKey)

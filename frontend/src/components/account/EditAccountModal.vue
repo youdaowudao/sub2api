@@ -2084,6 +2084,9 @@
         v-model="upstreamRequestIdHeader"
         :platform="account.platform"
         :type="account.type"
+        :detection="upstreamRequestIdDetection"
+        :recheck-pending="upstreamRequestIdRecheckPending"
+        @recheck="upstreamRequestIdRecheck = true"
       />
 
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -4570,8 +4573,9 @@ function setUpstreamGroupSync(enabled: boolean) {
 const upstreamBillingAutoProbeEnabled = ref(false)
 const upstreamBillingRateSyncEnabled = ref(false)
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
-// 上游ID：直接上游声明请求标识的响应头名，留空不记录。
+// 上游ID：手填优先，留空在下一笔正常 HTTP 用量识别一次。
 const upstreamRequestIdHeader = ref('')
+const upstreamRequestIdRecheck = ref(false)
 type NewAPIManualSelection = 'auto' | 'newapi' | 'other'
 const newAPIManualSelection = ref<NewAPIManualSelection>('auto')
 const initialNewAPIManualSelection = ref<NewAPIManualSelection>('auto')
@@ -4579,6 +4583,13 @@ const readUpstreamRequestIdHeader = (extra: unknown): string => {
   const value = (extra as Record<string, unknown> | undefined)?.upstream_request_id_header
   return typeof value === 'string' ? value : ''
 }
+const upstreamRequestIdRecheckPending = computed(() => upstreamRequestIdRecheck.value ||
+  upstreamRequestIdHeader.value.trim().toLowerCase() !== readUpstreamRequestIdHeader(props.account?.extra).trim().toLowerCase())
+const upstreamRequestIdDetection = computed(() => {
+  const value = props.account?.extra?.upstream_request_id_detection
+  return value && typeof value === 'object' ? value as Record<string, unknown> : undefined
+})
+
 const allowOverages = ref(false) // For antigravity accounts: enable AI Credits overages
 const antigravityProjectId = ref('')
 const antigravityModelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
@@ -5418,6 +5429,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	mixedScheduling.value = extra?.mixed_scheduling === true
 	allowOverages.value = extra?.allow_overages === true
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
+  upstreamRequestIdRecheck.value = false
   initialNewAPIManualSelection.value = extra?.upstream_newapi_manual === true ? 'newapi' : extra?.upstream_newapi_manual === false ? 'other' : 'auto'
   newAPIManualSelection.value = initialNewAPIManualSelection.value
 	openAIImagesUrlToB64JsonEnabled.value = extra?.images_url_to_b64_json === true
@@ -7617,7 +7629,7 @@ const handleSubmit = async () => {
 
     // 上游ID头名只在改动时写回 extra，避免用弹窗打开时的快照覆盖运行态键。
     const nextUpstreamRequestIdHeader = upstreamRequestIdHeader.value.trim()
-    if (nextUpstreamRequestIdHeader !== readUpstreamRequestIdHeader(props.account.extra)) {
+    if (upstreamRequestIdRecheck.value || nextUpstreamRequestIdHeader !== readUpstreamRequestIdHeader(props.account.extra)) {
       const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
       const newExtra: Record<string, unknown> = { ...currentExtra }
       if (nextUpstreamRequestIdHeader) {
@@ -7625,6 +7637,10 @@ const handleSubmit = async () => {
       } else {
         delete newExtra.upstream_request_id_header
       }
+      if (upstreamRequestIdRecheck.value) {
+        newExtra.upstream_request_id_recheck = true
+      }
+      delete newExtra.upstream_request_id_detection
       updatePayload.extra = newExtra
     }
 

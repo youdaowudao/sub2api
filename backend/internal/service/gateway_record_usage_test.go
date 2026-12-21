@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -796,4 +797,25 @@ func TestGatewayServiceRecordUsage_FastSpeedHonouredKeepsPremium(t *testing.T) {
 	fastCost, err := svc.billingService.CalculateCostWithServiceTier("claude-opus-5", UsageTokens{InputTokens: 100, OutputTokens: 50}, 1.0, "fast")
 	require.NoError(t, err)
 	require.InDelta(t, fastCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
+}
+
+func TestGatewayRecordUsageDetectsNewAPIUpstreamID(t *testing.T) {
+	usageRepo := &openAIRecordUsageLogRepoStub{}
+	billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+	svc := newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+	detectionRepo := &upstreamRequestIDDetectionRepoStub{}
+	svc.accountRepo = detectionRepo
+	account := &Account{ID: 706, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example"}, Extra: map[string]any{}}
+	h := http.Header{}
+	h.Set(newAPIRequestIDHeader, "oneapi-bill")
+	h.Set("X-Request-ID", "deeper-id")
+	err := svc.RecordUsage(context.Background(), &RecordUsageInput{
+		Result: &ForwardResult{RequestID: "deeper-id", UpstreamHeaders: h, Usage: ClaudeUsage{InputTokens: 10, OutputTokens: 6}, Model: "claude-sonnet-4", Duration: time.Second},
+		APIKey: &APIKey{ID: 506}, User: &User{ID: 606}, Account: account,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, usageRepo.lastLog.UpstreamRequestID)
+	require.Equal(t, "oneapi-bill", *usageRepo.lastLog.UpstreamRequestID)
+	require.Equal(t, newAPIRequestIDHeader, detectionRepo.state["header"])
+	require.Equal(t, 1, detectionRepo.calls)
 }

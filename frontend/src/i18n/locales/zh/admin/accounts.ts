@@ -1008,12 +1008,27 @@ export default {
       apiKeyPlaceholder: 'sk-ant-api03-...',
       apiKeyHint: '您的 Claude Console API Key',
       upstreamRequestIdHeader: '上游ID',
-      upstreamRequestIdHeaderPlaceholder: '留空不记录',
+      upstreamRequestIdHeaderPlaceholder: '留空自动识别',
       upstreamRequestIdHeaderHelp: {
-        intro: '填写直接上游在响应头中声明请求标识的头名，记录到用量明细的“上游ID”列；留空则不记录。',
+        intro: '填写直接上游请求标识的响应头名，留空时在第一笔正常 HTTP 用量中自动识别一次。修改后下一笔重新检查，之后按固定头名记录每笔上游ID。',
         examplesTitle: '常见取值',
-        sub2apiNote: '对应对方用量明细的请求ID列',
+        sub2apiNote: '对方用量明细的请求ID可能带 client: 前缀',
         official: '{platform} 官方 API'
+      },
+      upstreamRequestIdDetection: {
+        confirmed: '已确认响应头 {header}',
+        pending: '保存后，下一笔正常 HTTP 用量将重新检查一次。',
+        recheck: '重新识别',
+        warnings: {
+          multiple_headers: '同时检测到 Sub2API 和 New API 请求头，请核对直接上游。当前选用：{header}',
+          multiple_headers_unresolved: '同时检测到 Sub2API 和 New API 请求头，无法确认直接上游，请手动填写。',
+          site_conflict: '已有的上游类型信息冲突，请手动确认响应头。',
+          unrecognized: '未能确认上游请求 ID 响应头，请手动填写或重新识别。',
+          manual_mismatch: '手填响应头 {header} 与检测到的 {observed} 不一致，请核对。',
+          missing_header: '响应缺少已选定的请求 ID 头 {header}，该笔上游ID为空。',
+          conflicting_values: '响应头 {header} 包含不同的请求 ID，无法精确匹配。',
+          invalid_value: '响应头 {header} 的请求 ID 无法完整保存，请核对。'
+        }
       },
       // OpenAI specific hints
       openai: {

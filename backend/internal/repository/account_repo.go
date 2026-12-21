@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -31,6 +32,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
+	"golang.org/x/sync/singleflight"
 
 	entsql "entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqljson"
@@ -50,8 +52,10 @@ type accountRepository struct {
 	// 确保粘性会话能及时感知账号不可用状态。
 	// Used to proactively sync account snapshot to cache when status changes,
 	// ensuring sticky sessions can promptly detect unavailable accounts.
-	schedulerCache service.SchedulerCache
-	metricRate     *accountMetricRateCache
+	schedulerCache            service.SchedulerCache
+	metricRate                *accountMetricRateCache
+	upstreamRequestIDFlights  *singleflight.Group
+	upstreamRequestIDAttempts *sync.Map
 }
 
 var schedulerNeutralExtraKeyPrefixes = []string{
@@ -125,7 +129,7 @@ func NewAdminAccountRepository(client *dbent.Client, sqlDB *sql.DB, schedulerCac
 // newAccountRepositoryWithSQL 是内部构造函数，支持依赖注入 SQL 执行器。
 // 这种设计便于单元测试时注入 mock 对象。
 func newAccountRepositoryWithSQL(client *dbent.Client, sqlq sqlExecutor, schedulerCache service.SchedulerCache) *accountRepository {
-	return &accountRepository{client: client, sql: sqlq, schedulerCache: schedulerCache, metricRate: &accountMetricRateCache{}}
+	return &accountRepository{client: client, sql: sqlq, schedulerCache: schedulerCache, metricRate: &accountMetricRateCache{}, upstreamRequestIDFlights: &singleflight.Group{}, upstreamRequestIDAttempts: &sync.Map{}}
 }
 
 func (r *accountRepository) Create(ctx context.Context, account *service.Account) error {
@@ -839,7 +843,12 @@ func lockAndMergeAccountProbeExtra(
                     END, '{}'::jsonb)
                     || CASE WHEN extra ? 'upstream_newapi_manual' THEN jsonb_build_object('upstream_newapi_manual', extra->'upstream_newapi_manual') ELSE '{}'::jsonb END
                     || CASE WHEN extra ? 'upstream_newapi_detected' THEN jsonb_build_object('upstream_newapi_detected', extra->'upstream_newapi_detected') ELSE '{}'::jsonb END
-            END`+geminiProjection+whitelistScopeProjection+`
+                    || CASE WHEN extra ? 'upstream_request_id_header' THEN jsonb_build_object('upstream_request_id_header', extra->'upstream_request_id_header') ELSE '{}'::jsonb END
+                    || CASE WHEN extra ? 'upstream_request_id_detection' THEN jsonb_build_object('upstream_request_id_detection', extra->'upstream_request_id_detection') ELSE '{}'::jsonb END
+                    || CASE WHEN extra ? 'custom_base_url' THEN jsonb_build_object('custom_base_url', extra->'custom_base_url') ELSE '{}'::jsonb END
+                    || CASE WHEN extra ? 'custom_base_url_enabled' THEN jsonb_build_object('custom_base_url_enabled', extra->'custom_base_url_enabled') ELSE '{}'::jsonb END
+            END,
+            platform IS DISTINCT FROM $2 OR type IS DISTINCT FROM $3 OR `+upstreamRequestIDRouteChangedSQL("credentials", "$4::jsonb")+` `+geminiProjection+whitelistScopeProjection+`
 		FROM accounts
         WHERE id = $1 AND deleted_at IS NULL`+billingScope+`
         FOR NO KEY UPDATE
@@ -876,6 +885,7 @@ func lockAndMergeAccountProbeExtra(
 	)
 	var currentGeminiMapping, currentGeminiOrder, currentGeminiFallbacks, currentGeminiLimits []byte
 	var whitelistRaw, whitelistCredentials, managedExtra []byte
+	var upstreamRequestIDRouteChanged bool
 	var whitelistPlatform, whitelistType sql.NullString
 	var whitelistProxy sql.NullInt64
 	scanArgs := []any{
@@ -896,7 +906,7 @@ func lockAndMergeAccountProbeExtra(
 		&currentGroupSyncEnabled,
 		&newAPIIdentityUnchanged,
 		&currentNewAPIGroup,
-		&whitelistRaw, &whitelistCredentials, &whitelistPlatform, &whitelistType, &whitelistProxy, &managedExtra,
+		&whitelistRaw, &whitelistCredentials, &whitelistPlatform, &whitelistType, &whitelistProxy, &managedExtra, &upstreamRequestIDRouteChanged,
 	}
 	if geminiProjection != "" {
 		scanArgs = append(scanArgs, &currentGeminiMapping, &currentGeminiOrder, &currentGeminiFallbacks, &currentGeminiLimits)
@@ -926,6 +936,23 @@ func lockAndMergeAccountProbeExtra(
 		if err := json.Unmarshal(managedExtra, &currentManagedExtra); err != nil {
 			return nil, err
 		}
+	}
+	// The observation is owned by the database, not the stale edit form.
+	delete(extra, service.AccountExtraUpstreamRequestIDDetection)
+	delete(extra, service.AccountExtraUpstreamRequestIDRecheck)
+	oldHeader, _ := currentManagedExtra[service.AccountExtraUpstreamRequestIDHeader].(string)
+	newHeader, _ := extra[service.AccountExtraUpstreamRequestIDHeader].(string)
+	customBase := func(values map[string]any) string {
+		if enabled, _ := values["custom_base_url_enabled"].(bool); enabled {
+			base, _ := values["custom_base_url"].(string)
+			return strings.TrimSpace(base)
+		}
+		return ""
+	}
+	if settings.RecheckUpstreamRequestID || settings.NewAPIManualProvided || upstreamRequestIDRouteChanged || customBase(currentManagedExtra) != customBase(extra) || !strings.EqualFold(strings.TrimSpace(oldHeader), strings.TrimSpace(newHeader)) {
+		extra[service.AccountExtraUpstreamRequestIDDetection] = service.NewPendingUpstreamRequestIDDetection()
+	} else if state, present := currentManagedExtra[service.AccountExtraUpstreamRequestIDDetection]; present {
+		extra[service.AccountExtraUpstreamRequestIDDetection] = state
 	}
 	if !settings.SetReasoningEffort {
 		delete(extra, service.OpenAIEffortKey)
@@ -1267,7 +1294,10 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
             THEN `+pendingBillingProbeSQL+` ELSE '{}'::jsonb END)
             - CASE WHEN type = 'apikey' AND (credentials -> 'api_key' IS DISTINCT FROM $1::jsonb -> 'api_key' OR credentials -> 'base_url' IS DISTINCT FROM $1::jsonb -> 'base_url')
             THEN ARRAY['upstream_newapi_group']::text[] ELSE ARRAY[]::text[] END
-            || `+scheduledWhitelistPatchSQL("$1::jsonb", "FALSE", true)+`,
+            || `+scheduledWhitelistPatchSQL("$1::jsonb", "FALSE", true)+`
+            || CASE WHEN `+upstreamRequestIDRouteChangedSQL("credentials", "$1::jsonb")+`
+                THEN jsonb_build_object('upstream_request_id_detection', jsonb_build_object('generation', gen_random_uuid()::text))
+                ELSE '{}'::jsonb END,
             updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
 	`, string(payload), id)
@@ -1340,6 +1370,14 @@ func (r *accountRepository) Delete(ctx context.Context, id int64) error {
 		}
 	}
 	r.deleteSchedulerAccountSnapshot(ctx, id)
+	if r.upstreamRequestIDAttempts != nil {
+		r.upstreamRequestIDAttempts.Range(func(key, _ any) bool {
+			if attempt, ok := key.(upstreamRequestIDAttemptKey); ok && attempt.accountID == id {
+				r.upstreamRequestIDAttempts.Delete(key)
+			}
+			return true
+		})
+	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, buildSchedulerGroupPayload(groupIDs)); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue account delete failed: account=%d err=%v", id, err)
 	}
@@ -2032,7 +2070,10 @@ func (r *accountRepository) updateOAuthCredentialsIfUnchanged(
 		WITH updated AS (
 		UPDATE accounts AS a
 		SET credentials = $1::jsonb,
-            extra = COALESCE(extra, '{}'::jsonb) || `+scheduledWhitelistPatchSQL("$1::jsonb", "FALSE", true)+`,
+            extra = COALESCE(extra, '{}'::jsonb) || `+scheduledWhitelistPatchSQL("$1::jsonb", "FALSE", true)+`
+            || CASE WHEN `+upstreamRequestIDRouteChangedSQL("credentials", "$1::jsonb")+`
+                THEN jsonb_build_object('upstream_request_id_detection', jsonb_build_object('generation', gen_random_uuid()::text))
+                ELSE '{}'::jsonb END,
 			updated_at = NOW()
 		WHERE a.id = $2
 			AND a.deleted_at IS NULL
@@ -3346,6 +3387,8 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		return scoped.UpdateExtra(ctx, id, updates)
 	}
 	updates = withoutAutoCooldownExtra(stripScheduledWhitelistExtra(stripCodexFingerprintSeedFromExtraUpdate(updates)))
+	delete(updates, service.AccountExtraUpstreamRequestIDDetection)
+	delete(updates, service.AccountExtraUpstreamRequestIDRecheck)
 	if len(updates) == 0 {
 		return nil
 	}
@@ -3382,8 +3425,11 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	if changes := scheduledWhitelistExtraIdentityChanges(updates, "$1"); len(changes) > 0 {
 		extraExpression = "(" + extraExpression + ") || " + scheduledWhitelistPatchSQL("credentials", "("+strings.Join(changes, " OR ")+")", false)
 	}
-	query := "UPDATE accounts SET extra = " + extraExpression + ", updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL"
 	args := []any{string(payload), id}
+	if changes := upstreamRequestIDExtraChangesSQL(updates, "$1"); len(changes) > 0 {
+		extraExpression = resetUpstreamRequestIDDetectionSQL(extraExpression, "("+strings.Join(changes, " OR ")+")")
+	}
+	query := "UPDATE accounts SET extra = " + extraExpression + ", updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL"
 	if p := adminaccess.StandardAccountPrincipal(ctx); p != nil && p.Policy.HasGroups() {
 		query += " AND (" + standardAccountScopeSQL(ctx, "accounts", &args) + ")"
 		if guard := billingShadowScopeSQL(ctx, updates, &args); guard != "" {
@@ -3684,6 +3730,8 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		return 0, nil
 	}
 	updates.Extra = withoutAutoCooldownExtra(stripScheduledWhitelistExtra(stripCodexFingerprintSeedFromExtraUpdate(updates.Extra)))
+	delete(updates.Extra, service.AccountExtraUpstreamRequestIDDetection)
+	delete(updates.Extra, service.AccountExtraUpstreamRequestIDRecheck)
 
 	setClauses := make([]string, 0, 8)
 	args := make([]any, 0, 8)
@@ -3864,7 +3912,16 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			extraExpression = "(CASE WHEN platform = 'openai' AND (credentials ->> 'base_url') IS DISTINCT FROM (" + credentialPlaceholder + "::jsonb ->> 'base_url') THEN " + extraExpression + " - '" + service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey + "' ELSE " + extraExpression + " END)"
 		}
 		whitelistExtraChanges := []string{}
+		var detectionChanges []string
+		if credentialPlaceholder != "" {
+			for _, key := range []string{"base_url", "api_base_urls", "api_protocol", "account_mode"} {
+				if _, provided := updates.Credentials[key]; provided {
+					detectionChanges = append(detectionChanges, "credentials -> '"+key+"' IS DISTINCT FROM "+credentialPlaceholder+"::jsonb -> '"+key+"'")
+				}
+			}
+		}
 		if len(updates.Extra) > 0 {
+			detectionChanges = append(detectionChanges, upstreamRequestIDExtraChangesSQL(updates.Extra, "$"+itoa(idx))...)
 			payload, err := json.Marshal(updates.Extra)
 			if err != nil {
 				return 0, err
@@ -3985,6 +4042,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			proxyChanged = "(" + proxyChanged + " OR " + strings.Join(whitelistExtraChanges, " OR ") + ")"
 		}
 		extraExpression = "(" + extraExpression + ") || " + scheduledWhitelistPatchSQL(newCredentials, proxyChanged, false)
+		if len(detectionChanges) > 0 {
+			extraExpression = resetUpstreamRequestIDDetectionSQL(extraExpression, "("+strings.Join(detectionChanges, " OR ")+")")
+		}
 		setClauses = append(setClauses, "extra = "+extraExpression)
 	}
 

@@ -587,6 +587,7 @@ type GeminiCachedContentUpstream struct {
 	Name            string
 	TotalTokenCount int64
 	ExpireTime      time.Time
+	UpstreamHeaders http.Header
 }
 
 // GeminiCachedContentUpstreamError 是上游返回的非 2xx 响应。
@@ -991,7 +992,7 @@ func (s *GeminiCachedContentService) CreateUpstream(ctx context.Context, account
 		return nil, err
 	}
 	ObserveRunningUpstreamModel(ctx, mappedModel)
-	respBody, err := s.doUpstream(ctx, account, http.MethodPost, collectionURL, body, geminiCachedContentUpstreamTimeout)
+	respBody, upstreamHeaders, err := s.doUpstream(ctx, account, http.MethodPost, collectionURL, body, geminiCachedContentUpstreamTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -1002,6 +1003,7 @@ func (s *GeminiCachedContentService) CreateUpstream(ctx context.Context, account
 	if upstream.TotalTokenCount <= 0 {
 		return nil, &GeminiCachedContentMalformedResponseError{Name: upstream.Name, Err: errors.New("missing usageMetadata.totalTokenCount")}
 	}
+	upstream.UpstreamHeaders = upstreamHeaders
 	return upstream, nil
 }
 
@@ -1013,11 +1015,11 @@ func (s *GeminiCachedContentService) PatchUpstream(ctx context.Context, account 
 	}
 	seconds := int64(math.Ceil(ttl.Seconds()))
 	body, _ := json.Marshal(map[string]any{"ttl": fmt.Sprintf("%ds", seconds)})
-	respBody, err := s.doUpstream(ctx, account, http.MethodPatch, resourceURL+"?updateMask=ttl", body, geminiCachedContentMutationUpstreamTimeout)
+	respBody, upstreamHeaders, err := s.doUpstream(ctx, account, http.MethodPatch, resourceURL+"?updateMask=ttl", body, geminiCachedContentMutationUpstreamTimeout)
 	if err != nil {
 		return nil, err
 	}
-	out := &GeminiCachedContentUpstream{Name: record.UpstreamName}
+	out := &GeminiCachedContentUpstream{Name: record.UpstreamName, UpstreamHeaders: upstreamHeaders}
 	if raw := gjson.GetBytes(respBody, "expireTime").String(); raw != "" {
 		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
 			out.ExpireTime = t
@@ -1032,7 +1034,7 @@ func (s *GeminiCachedContentService) DeleteUpstream(ctx context.Context, account
 	if err != nil {
 		return err
 	}
-	_, err = s.doUpstream(ctx, account, http.MethodDelete, resourceURL, nil, geminiCachedContentMutationUpstreamTimeout)
+	_, _, err = s.doUpstream(ctx, account, http.MethodDelete, resourceURL, nil, geminiCachedContentMutationUpstreamTimeout)
 	return err
 }
 
@@ -1055,9 +1057,9 @@ func geminiCachedContentNotSent(err error) error {
 
 // doUpstream 调用上游缓存接口并返回 2xx 响应体，单次调用不超过 timeout。上游调用与客户端连接脱钩：客户端断开不会中途取消
 // 已发出的创建 / 修改，调用方据结果完成落库、计费或清理。请求发出前的失败包装为 ErrGeminiCachedContentRequestNotSent。
-func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Account, method, target string, body []byte, timeout time.Duration) ([]byte, error) {
+func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Account, method, target string, body []byte, timeout time.Duration) ([]byte, http.Header, error) {
 	if s.compat == nil || s.compat.httpUpstream == nil {
-		return nil, geminiCachedContentNotSent(errors.New("gemini upstream client not configured"))
+		return nil, nil, geminiCachedContentNotSent(errors.New("gemini upstream client not configured"))
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
@@ -1067,7 +1069,7 @@ func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Ac
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
-		return nil, geminiCachedContentNotSent(err)
+		return nil, nil, geminiCachedContentNotSent(err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -1076,20 +1078,20 @@ func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Ac
 	case AccountTypeAPIKey:
 		apiKey := strings.TrimSpace(account.GetCredential("api_key"))
 		if apiKey == "" {
-			return nil, geminiCachedContentNotSent(errors.New("gemini api_key not configured"))
+			return nil, nil, geminiCachedContentNotSent(errors.New("gemini api_key not configured"))
 		}
 		req.Header.Set("x-goog-api-key", apiKey)
 	case AccountTypeServiceAccount:
 		if s.compat.tokenProvider == nil {
-			return nil, geminiCachedContentNotSent(errors.New("gemini token provider not configured"))
+			return nil, nil, geminiCachedContentNotSent(errors.New("gemini token provider not configured"))
 		}
 		accessToken, err := s.compat.tokenProvider.GetAccessToken(ctx, account)
 		if err != nil {
-			return nil, geminiCachedContentNotSent(err)
+			return nil, nil, geminiCachedContentNotSent(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 	default:
-		return nil, geminiCachedContentNotSent(fmt.Errorf("account type %s does not support explicit context caching", account.Type))
+		return nil, nil, geminiCachedContentNotSent(fmt.Errorf("account type %s does not support explicit context caching", account.Type))
 	}
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -1100,21 +1102,21 @@ func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Ac
 	}
 	resp, err := s.compat.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, geminiCachedContentResponseMaxBytes))
 	success := resp.StatusCode >= 200 && resp.StatusCode < 300
 	if err != nil {
 		if success {
-			return nil, &GeminiCachedContentMalformedResponseError{Err: err}
+			return nil, nil, &GeminiCachedContentMalformedResponseError{Err: err}
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	if !success {
-		return nil, &GeminiCachedContentUpstreamError{StatusCode: resp.StatusCode, Body: respBody, UpstreamGateway: account.GeminiExplicitCacheUpstreamEnabled()}
+		return nil, nil, &GeminiCachedContentUpstreamError{StatusCode: resp.StatusCode, Body: respBody, UpstreamGateway: account.GeminiExplicitCacheUpstreamEnabled()}
 	}
-	return respBody, nil
+	return respBody, resp.Header, nil
 }
 
 // apiBase 返回 API Key 账号经地址校验后的上游根地址；Vertex 账号返回空串（地址由区域决定）。

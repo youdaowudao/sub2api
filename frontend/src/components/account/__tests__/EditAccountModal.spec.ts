@@ -2469,6 +2469,26 @@ describe('EditAccountModal', () => {
     })
   })
 
+  it('requests one new upstream ID check using the existing account save', async () => {
+    const account = buildAccount()
+    account.extra = { upstream_request_id_detection: { checked: true, warning: 'unrecognized', header: '' } }
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="upstream-request-id-warning"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="upstream-request-id-recheck"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra?.upstream_request_id_recheck).toBe(true)
+    expect(extra).not.toHaveProperty('upstream_request_id_detection')
+  })
+
   it('removes the upstream request id header from extra when cleared', async () => {
     const account = buildAccount()
     account.extra = { upstream_request_id_header: 'X-Request-ID' }
