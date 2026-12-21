@@ -25,6 +25,7 @@ type bridgeHistoryTestOptions struct {
 	makeHooks    func(*OpenAIGatewayService, *gin.Context, *httputil.BodyMemoryBudget) *OpenAIWSIngressHooks
 	retry        bool
 	prewarmProbe bool
+	upstreamErr  error
 }
 
 type bridgeHistoryTestObservation struct {
@@ -58,7 +59,7 @@ func runBudgetedBridgeHistory(t *testing.T, frames []string, responses []*http.R
 	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 15
 	cfg.Gateway.OpenAIWS.ClientReadLimitBytes = bridgeHistoryTestReadLimit
 	budget := httputil.NewBodyMemoryBudget(opts.budgetBytes)
-	upstream := &httpUpstreamRecorder{responses: responses}
+	upstream := &httpUpstreamRecorder{responses: responses, err: opts.upstreamErr}
 	svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream, cache: &stubGatewayCache{},
 		openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector()}
 	account := &Account{ID: 9011, Name: "bridge-history", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,

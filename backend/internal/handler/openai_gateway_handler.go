@@ -2340,22 +2340,6 @@ func normalizeCodexAutomationBootstrap(body []byte) ([]byte, bool) {
 	return service.NormalizeCodexAutomationBootstrap(body)
 }
 
-func mayContainCodexCallOutputCandidate(body []byte, toolNames ...string) bool {
-	return service.MayContainCodexCallOutputCandidate(body, toolNames...)
-}
-
-func normalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]any) bool, allowHistoricalContext bool) ([]byte, bool) {
-	return service.NormalizeCodexCallOutputBootstrap(body, isCandidate, allowHistoricalContext)
-}
-
-func isCodexAutomationCandidate(item map[string]any) bool {
-	return service.IsCodexAutomationCandidate(item)
-}
-
-func validCodexAutomationHeartbeat(value string) bool {
-	return service.ValidCodexAutomationHeartbeat(value)
-}
-
 func (h *OpenAIGatewayHandler) acquireResponsesUserSlot(
 	c *gin.Context,
 	userID int64,

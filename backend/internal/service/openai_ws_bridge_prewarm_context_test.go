@@ -218,14 +218,7 @@ func TestOpenAIWSHTTPBridgePrewarmFirstTransportFailureReplaysRealFrame(t *testi
 	o := runBudgetedBridgeHistory(t, []string{
 		`{"type":"response.create","model":"gpt-5.1","generate":false,"input":[{"role":"user","content":"warm-context"}]}`,
 		bridgeHistoryTestFrame("resp_fixture_previous", "actual-generation"),
-	}, nil, bridgeHistoryTestOptions{budgetBytes: 64 << 20, prewarmProbe: true,
-		makeHooks: func(s *OpenAIGatewayService, _ *gin.Context, _ *httputil.BodyMemoryBudget) *OpenAIWSIngressHooks {
-			s.httpUpstream.(*httpUpstreamRecorder).err = io.ErrUnexpectedEOF
-			return &OpenAIWSIngressHooks{}
-		}})
-	// The fixture normally installs hooks even when a test does not need
-	// callbacks; the two real-path assertions are the one local terminal and
-	// the complete current-turn retry payload.
+	}, nil, bridgeHistoryTestOptions{budgetBytes: 64 << 20, prewarmProbe: true, upstreamErr: io.ErrUnexpectedEOF})
 	var failover *UpstreamFailoverError
 	require.ErrorAs(t, o.err, &failover)
 	require.Len(t, o.events, 1)
