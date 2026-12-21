@@ -154,6 +154,7 @@ func TestBuildCyberSessionBlockedOpsEntry(t *testing.T) {
 	require.True(t, entry.IsBusinessLimited)
 	require.Equal(t, "gateway_local", entry.ErrorSource)
 	require.Equal(t, "platform", entry.ErrorOwner)
+	require.Equal(t, "cyber_policy_session_blocked: request rejected locally by session block（该会话此前触发 Cyber 安全策略，本次请求已在主站请求阶段被拦截，未发送给上游。）", entry.ErrorMessage)
 	require.Empty(t, entry.ErrorBody, "no session block key → ErrorBody must be empty")
 
 	entryWithKey := buildCyberSessionBlockedOpsEntry(cyberPolicyOpsErrorMeta{
