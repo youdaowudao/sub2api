@@ -18,6 +18,7 @@ import (
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
 
@@ -614,6 +615,51 @@ func buildOpenAIWSHTTPBridgeFailedEvent(responseID, model string, createdAt int6
 	return body
 }
 
+// ErrOpenAIWSBridgeLocalPrewarm identifies a failure writing the local
+// acknowledgement; no provider generation was attempted.
+var ErrOpenAIWSBridgeLocalPrewarm = errors.New("local websocket bridge prewarm failed")
+
+func isOpenAIWSHTTPBridgePrewarmPayload(payload []byte) bool {
+	raw, exists := openAIWSRawFieldViewValid(payload, "generate", true)
+	return exists && bytes.Equal(bytes.TrimSpace(raw), []byte("false"))
+}
+
+func completeOpenAIWSHTTPBridgePrewarm(ctx context.Context, model string, writeClientMessage func([]byte) error) (*OpenAIForwardResult, error) {
+	responseID := "resp_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	response := map[string]any{
+		"id": responseID, "object": "response", "created_at": time.Now().Unix(),
+		"model": model, "status": "in_progress", "output": []any{},
+	}
+	writeEvent := func(eventType string, sequence int) error {
+		body, owner, err := marshalWSJSON(ctx, map[string]any{
+			"type": eventType, "sequence_number": sequence, "response": response,
+		}, true)
+		defer owner.Drop()
+		if err != nil {
+			return fmt.Errorf("encode local websocket prewarm event: %w", err)
+		}
+		return writeClientMessage(body)
+	}
+	closeError := func(err error) error {
+		cause := errors.Join(ErrOpenAIWSBridgeLocalPrewarm, err)
+		if errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
+			return NewOpenAIWSBodyMemoryCloseError(cause)
+		}
+		return NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "local WebSocket prewarm could not complete; reconnect and retry", cause)
+	}
+	if err := writeEvent("response.created", 0); err != nil {
+		return nil, closeError(err)
+	}
+	response["status"] = "completed"
+	response["usage"] = map[string]any{"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+	if err := writeEvent("response.completed", 1); err != nil {
+		return nil, closeError(err)
+	}
+	// Only the caller's connection-local replay uses this ID. It must never
+	// be passed into charging/scheduling hooks or bound as an upstream ID.
+	return &OpenAIForwardResult{ResponseID: responseID}, nil
+}
+
 func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	ctx context.Context,
 	c *gin.Context,
@@ -628,11 +674,13 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	grokCacheIdentity string,
 	turn int,
 	writeClientMessage func([]byte) error,
+	localPrewarm ...bool,
 ) (*OpenAIForwardResult, error) {
+	prewarm := len(localPrewarm) > 0 && localPrewarm[0]
 	if s == nil {
 		return nil, errors.New("service is nil")
 	}
-	if s.httpUpstream == nil {
+	if s.httpUpstream == nil && !prewarm {
 		return nil, errors.New("openai http upstream is nil")
 	}
 	if account == nil {
@@ -751,6 +799,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			intentOwner = bodyOwner.Hold()
 			grokIntentSourceBody = body
 		}
+	}
+	// A prewarm may carry tool declarations that the next real frame omits.
+	// Keep the existing local tool preparation above, but never build an
+	// upstream request or generate content for an explicit generate:false.
+	if prewarm {
+		return completeOpenAIWSHTTPBridgePrewarm(ctx, originalModel, writeClientMessage)
 	}
 	if account.Platform != PlatformGrok && isOpenAIResponsesLiteWebSocketPayload(payload) {
 		if err := applyBody(func(mem *wsMaterializer) ([]byte, error) {

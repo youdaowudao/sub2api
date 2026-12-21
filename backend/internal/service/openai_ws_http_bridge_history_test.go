@@ -21,14 +21,16 @@ import (
 const bridgeHistoryTestReadLimit = 8 << 20
 
 type bridgeHistoryTestOptions struct {
-	budgetBytes int64
-	makeHooks   func(*OpenAIGatewayService, *gin.Context, *httputil.BodyMemoryBudget) *OpenAIWSIngressHooks
-	retry       bool
+	budgetBytes  int64
+	makeHooks    func(*OpenAIGatewayService, *gin.Context, *httputil.BodyMemoryBudget) *OpenAIWSIngressHooks
+	retry        bool
+	prewarmProbe bool
 }
 
 type bridgeHistoryTestObservation struct {
 	bodies        [][]byte
 	events        [][]byte
+	allEvents     [][]byte
 	beforeTurn    map[int]int64
 	beforeForward map[int]int64
 	err           error
@@ -95,6 +97,7 @@ func runBudgetedBridgeHistory(t *testing.T, frames []string, responses []*http.R
 		}
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = r.Clone(ctx)
+		defer ReleaseOpenAIWSHTTPBridgeToolMemory(c)
 		hooks := &OpenAIWSIngressHooks{}
 		if opts.makeHooks != nil {
 			hooks = opts.makeHooks(svc, c, budget)
@@ -140,10 +143,13 @@ func runBudgetedBridgeHistory(t *testing.T, frames []string, responses []*http.R
 	require.NoError(t, err)
 	defer func() { _ = client.CloseNow() }()
 	client.SetReadLimit(bridgeHistoryTestReadLimit)
-	var events [][]byte
+	var events, allEvents [][]byte
 	var clientErr error
 conversation:
 	for _, frame := range frames {
+		if opts.prewarmProbe && len(events) > 0 {
+			frame = strings.ReplaceAll(frame, "resp_fixture_previous", gjson.GetBytes(events[len(events)-1], "response.id").String())
+		}
 		if clientErr = client.Write(ctx, coderws.MessageText, []byte(frame)); clientErr != nil {
 			break
 		}
@@ -154,6 +160,9 @@ conversation:
 				break conversation
 			}
 			typ := gjson.GetBytes(event, "type").String()
+			if opts.prewarmProbe {
+				allEvents = append(allEvents, event)
+			}
 			if isOpenAIWSTerminalEvent(typ) || typ == "error" {
 				events = append(events, event)
 				if typ == "error" {
@@ -168,7 +177,7 @@ conversation:
 	}
 	select {
 	case observation := <-done:
-		observation.events, observation.clientErr = events, clientErr
+		observation.events, observation.allEvents, observation.clientErr = events, allEvents, clientErr
 		return observation
 	case <-ctx.Done():
 		t.Fatal("budgeted bridge conversation did not finish")

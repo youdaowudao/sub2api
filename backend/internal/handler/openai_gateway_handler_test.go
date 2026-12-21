@@ -2245,6 +2245,7 @@ type openAIResponsesWSUsageLogCase struct {
 	bridgeConcurrency          *concurrencyCacheMock
 	bridgeErrorProbe           bool
 	bridgeExpectedLogs         int
+	localPrewarmFirst          bool
 	directBridgeReferenceProbe bool
 	// secondTurnCloseExpected：第二个 turn 被拒（连接被 1008 关闭）。
 	secondTurnCloseExpected bool
@@ -3862,6 +3863,13 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		require.Equal(t, "previous_response_not_found", gjson.GetBytes(event, "error.code").String())
 		clientEvents = append(clientEvents, append([]byte(nil), event...))
 	} else {
+		if tc.localPrewarmFirst {
+			readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
+			_, event, readErr := clientConn.Read(readCtx)
+			cancelRead()
+			require.NoError(t, readErr)
+			require.Equal(t, "response.created", gjson.GetBytes(event, "type").String(), "prewarm must be locally acknowledged")
+		}
 		readCompleted()
 	}
 	if tc.midPayload != "" {
@@ -3886,7 +3894,11 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	}
 	if strings.TrimSpace(tc.secondPayload) != "" && (turnCount >= 2) {
 		writeCtx, cancelWrite = context.WithTimeout(context.Background(), 3*time.Second)
-		err = clientConn.Write(writeCtx, coderws.MessageText, []byte(tc.secondPayload))
+		secondPayload := tc.secondPayload
+		if tc.localPrewarmFirst {
+			secondPayload = strings.ReplaceAll(secondPayload, "resp_fixture_previous", gjson.GetBytes(clientEvents[0], "response.id").String())
+		}
+		err = clientConn.Write(writeCtx, coderws.MessageText, []byte(secondPayload))
 		cancelWrite()
 		require.NoError(t, err)
 		if tc.secondTurnCloseExpected {
@@ -3920,6 +3932,10 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	_ = clientConn.Close(coderws.StatusNormalClosure, "done")
 
 	expectedLogs := turnCount
+	if tc.localPrewarmFirst {
+		expectedLogs--
+		attemptCount--
+	}
 	if tc.nativeFirstBareError {
 		expectedLogs--
 	}
@@ -3961,9 +3977,14 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			t.Fatal("standard websocket handler did not finish")
 		}
 	}
-	if tc.nativeFirstBareError {
+	if tc.nativeFirstBareError || tc.localPrewarmFirst {
 		for len(usageRepo.created) > 0 {
 			usageLogs = append(usageLogs, <-usageRepo.created)
+		}
+	}
+	if tc.localPrewarmFirst {
+		for len(upstreamPayloadCh) > 0 {
+			upstreamPayloads = append(upstreamPayloads, <-upstreamPayloadCh)
 		}
 	}
 	return openAIResponsesWSUsageLogResult{

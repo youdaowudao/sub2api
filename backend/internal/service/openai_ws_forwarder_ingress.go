@@ -741,12 +741,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}, nil
 	}
 
-	writeClientMessage := func(message []byte) error {
+	writeClientEvent := func(message []byte, restore bool) error {
 		writeCtx, cancel := newOpenAIWSDownstreamWriteContext(ctx, hooks, s.openAIWSWriteTimeout())
 		defer cancel()
-		message = restoreCodexToolNamesFromContext(c, message)
-		message = rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), message)
+		if restore {
+			message = restoreCodexToolNamesFromContext(c, message)
+			message = rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), message)
+		}
 		return clientConn.Write(writeCtx, coderws.MessageText, message)
+	}
+	writeClientMessage := func(message []byte) error {
+		return writeClientEvent(message, true)
 	}
 
 	readClientMessage := func() ([]byte, *pkghttputil.WSBodyMemoryOwner, error) {
@@ -862,13 +867,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		lastBridgeWindowID := ""
 		var lastBridgeWindowOwner *pkghttputil.WSBodyMemoryOwner
 		defer func() { lastBridgeWindowOwner.Drop() }()
+		upstreamTurn := 0
 		for turn := 1; ; turn++ {
 			if turn > 1 && hooks != nil && hooks.BeforeRequest != nil {
 				if err := hooks.BeforeRequest(turn, currentBridgePayload.rawForHash, currentBridgePayload.originalModel); err != nil {
 					return err
 				}
 			}
-			if hooks != nil && hooks.BeforeTurn != nil {
+			prewarm := isOpenAIWSHTTPBridgePrewarmPayload(currentBridgePayload.payloadRaw)
+			if !prewarm && hooks != nil && hooks.BeforeTurn != nil {
 				if err := hooks.BeforeTurn(turn); err != nil {
 					return err
 				}
@@ -939,6 +946,28 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					} else {
 						bridgeReplayInput, _ = stripOpenAIInvalidEncryptedContentFromReplayItems(bridgeReplayInput, invalidDigests)
 					}
+				}
+			}
+			if account.IsOpenAI() {
+				// Match the HTTP entry's order, on this frame before history
+				// coverage and replay. Each replacement owns its own budget.
+				for _, normalize := range []func([]byte, ...*wsMaterializer) ([]byte, bool){
+					NormalizeCodexUntrustedContext,
+					NormalizeCodexAutomationBootstrap,
+					NormalizeCodexDelegationBootstrap,
+				} {
+					body, owner, err := transformWSBody(ctx, currentBridgePayload.payloadRaw, func(mem *wsMaterializer) ([]byte, error) {
+						next, _ := normalize(currentBridgePayload.payloadRaw, mem)
+						return next, nil
+					})
+					if err != nil {
+						return NewOpenAIWSBodyMemoryCloseError(err)
+					}
+					if owner != nil {
+						currentBridgePayload.memory.replace(owner)
+					}
+					currentBridgePayload.payloadRaw = body
+					currentBridgePayload.payloadBytes = len(body)
 				}
 			}
 			bridgePayloadRaw := currentBridgePayload.payloadRaw
@@ -1084,7 +1113,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				)
 			}
 			grokCacheIdentity := ""
-			if account.Platform == PlatformGrok {
+			if !prewarm && account.Platform == PlatformGrok {
 				grokCacheIdentity, err = resolveGrokWSCacheIdentity(
 					c,
 					account,
@@ -1096,7 +1125,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					return fmt.Errorf("resolve Grok websocket cache identity: %w", err)
 				}
 			}
-			if hooks != nil && hooks.BeforeForward != nil {
+			if !prewarm && hooks != nil && hooks.BeforeForward != nil {
 				if err := hooks.BeforeForward(turn, bridgePayloadRaw, currentBridgePayload.originalModel); err != nil {
 					return err
 				}
@@ -1104,6 +1133,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			bridgeObservationCtx := ctx
 			if hooks != nil && hooks.RunningContext != nil {
 				bridgeObservationCtx = hooks.RunningContext(ctx)
+			}
+			writeBridgeMessage := writeClientMessage
+			if prewarm {
+				// Local events have no upstream tool names or metadata to restore.
+				writeBridgeMessage = func(message []byte) error { return writeClientEvent(message, false) }
+			} else {
+				upstreamTurn++
 			}
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
 				bridgeObservationCtx,
@@ -1117,12 +1153,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				currentBridgePayload.imageSizeTier,
 				currentBridgePayload.imageInputSize,
 				grokCacheIdentity,
-				turn,
-				writeClientMessage,
+				upstreamTurn,
+				writeBridgeMessage,
+				prewarm,
 			)
 			attemptOwner.Drop()
 			attemptOwner = nil
-			if result != nil {
+			if result != nil && !prewarm {
 				// The HTTP payload can contain a policy rewrite or replayed configuration from an earlier turn.
 				result.RequestedReasoningEffort = currentBridgePayload.requestedReasoningEffort
 				currentBridgePayload.mappedEffort.stamp(result)
@@ -1135,7 +1172,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				return errOpenAIWSSessionPreempted
 			}
 			if hooks != nil && hooks.AfterTurn != nil {
-				hooks.AfterTurn(turn, result, bridgeErr)
+				if prewarm {
+					hooks.AfterTurn(turn, nil, bridgeErr)
+				} else {
+					hooks.AfterTurn(turn, result, bridgeErr)
+				}
 			}
 			if bridgeErr != nil {
 				result.releaseWSReplayMemory()
@@ -1175,6 +1216,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			if result == nil {
 				return errors.New("websocket http bridge turn result is nil")
+			}
+			if prewarm {
+				// Even an absent input is a known empty local history. Its
+				// ID is valid for the next turn on this connection only.
+				turnReplayInputExists = true
+				turnMemory.exists = true
+				logOpenAIWSModeInfo("ingress_ws_http_bridge_prewarm_local account_id=%d turn=%d input_items=%d", account.ID, turn, len(turnReplayInput))
 			}
 			if memoryEnabled {
 				if result.wsHistoryMemoryErr != nil {

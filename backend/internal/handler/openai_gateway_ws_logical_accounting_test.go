@@ -447,3 +447,47 @@ func TestOpenAIResponsesWebSocket_StandardLogicalTurnQuotaPlatform(t *testing.T)
 	require.Equal(t, 3, repo.lookupCount())
 	require.Eventually(t, func() bool { return cache.count() == 0 }, time.Second, 10*time.Millisecond)
 }
+
+func TestOpenAIWSBridgePrewarmStandardAdmissionReleasesTurn(t *testing.T) {
+	repo := newWSGroupPricingAPIKeyRepoStub(1)
+	repo.apiKey.User.Balance = 100
+	repo.apiKey.User.RPMLimit = 100
+	repo.group.RPMLimit = 100
+	apiKeySvc := newWSGroupPricingAPIKeyService(repo)
+	rpm := &wsLogicalTurnRPMProbe{}
+	bills := &compatStreamUsageBillingRepo{}
+	cache := &wsLogicalTurnReservationProbe{preOutputRecoveryBillingCache: &preOutputRecoveryBillingCache{newHandlerInflightCache(100)}}
+	concurrency := &concurrencyCacheMock{
+		acquireIngressLeaseFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
+		acquireUserSlotFn:     func(context.Context, int64, int, string) (bool, error) { return true, nil },
+		acquireAccountSlotFn:  func(context.Context, int64, int, string) (bool, error) { return true, nil },
+	}
+	got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+		firstPayload:      `{"type":"response.create","model":"gpt-5.6-terra","generate":false}`,
+		secondPayload:     `{"type":"response.create","model":"gpt-5.6-terra","previous_response_id":"resp_fixture_previous","input":[{"role":"user","content":"hello"}]}`,
+		localPrewarmFirst: true, ingressMode: service.OpenAIWSIngressModeHTTPBridge,
+		standardMode: true, standardInflight: true, apiKeyService: apiKeySvc, apiKeyCredential: wsGroupPricingKey,
+		standardBillingCache: cache, standardRPMCache: rpm, standardBillingRepo: bills,
+		bridgeConcurrency: concurrency,
+		afterCompleted: func(turn int) {
+			if turn == 1 {
+				require.Eventually(t, func() bool {
+					return cache.count() == 0 && atomic.LoadInt32(&concurrency.releaseUserCalled) == 1 &&
+						atomic.LoadInt32(&concurrency.releaseAccountCalled) == 1
+				}, time.Second, 10*time.Millisecond, "prewarm must release the first admission and generation slots while idle")
+			}
+		},
+	})
+	require.Len(t, got.clientEvents, 2)
+	require.Equal(t, int64(0), gjson.GetBytes(got.clientEvents[0], "response.usage.total_tokens").Int())
+	require.Len(t, got.logs, 1)
+	require.Len(t, got.upstreamPayloads, 1)
+	require.Contains(t, string(got.upstreamPayloads[0]), "hello")
+	require.False(t, gjson.GetBytes(got.upstreamPayloads[0], "previous_response_id").Exists())
+	bills.mu.Lock()
+	defer bills.mu.Unlock()
+	require.Len(t, bills.commands, 1)
+	require.Equal(t, 2, bills.commands[0].InputTokens)
+	require.Equal(t, 1, bills.commands[0].OutputTokens)
+	require.Eventually(t, func() bool { return cache.count() == 0 }, time.Second, 10*time.Millisecond)
+}
