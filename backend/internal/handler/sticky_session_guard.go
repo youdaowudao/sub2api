@@ -126,7 +126,7 @@ func (g *stickySessionRollbackGuard) ShouldRefreshOnSuccess(groupID *int64, acco
 	if !ok || !st.initialized || !st.initialKnown {
 		return true
 	}
-	return st.cleared || st.initialAccountID == 0 || st.initialAccountID == accountID
+	return st.initialAccountID == 0 || st.initialAccountID == accountID
 }
 
 func (g *stickySessionRollbackGuard) ReplaceableAccountIDs(groupID *int64, servedAccountID int64, base []int64) []int64 {

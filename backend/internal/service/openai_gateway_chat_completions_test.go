@@ -1955,7 +1955,7 @@ func TestSendCCUpstreamRequest_DeepSeekTemperature(t *testing.T) {
 			account := &Account{ID: 1, Platform: tc.platform, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test", "base_url": "https://upstream.example"}}
 			resp, err := svc.sendCCUpstreamRequest(context.Background(), c, account, "https://upstream.example/v1/chat/completions", body, false, "test", "", "")
 			require.NoError(t, err)
-			defer resp.Body.Close()
+			defer func() { require.NoError(t, resp.Body.Close()) }()
 			require.Equal(t, tc.want, gjson.GetBytes(upstream.lastBody, "temperature").Float())
 			require.Equal(t, "hello", gjson.GetBytes(upstream.lastBody, "messages.0.content").String())
 		})
