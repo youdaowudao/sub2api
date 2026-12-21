@@ -1173,6 +1173,8 @@ func (h *GroupHandler) GetGroupAPIKeys(c *gin.Context) {
 			key.IPWhitelist = nil
 			key.IPBlacklist = nil
 			key.LastUsedIP = nil
+		} else {
+			key.MaskForAdmin()
 		}
 		outKeys = append(outKeys, *key)
 	}

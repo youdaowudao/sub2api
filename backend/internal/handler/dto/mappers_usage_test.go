@@ -398,3 +398,29 @@ func TestUsageLogApplyResponseModel(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageLogFromServiceAdmin_MasksAPIKey(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		key  string
+		want string
+	}{
+		{name: "regular", key: "abcd-example-original-1234", want: "abcd********1234"},
+		{name: "multibyte_prefix", key: "密钥前缀-example-original-1234", want: "密钥前缀********1234"},
+		{name: "short", key: "abcd1234", want: "********"},
+		{name: "empty"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			key := &service.APIKey{ID: 8, Key: tt.key, Name: "Example"}
+			log := &service.UsageLog{APIKeyID: key.ID, APIKey: key}
+			admin := UsageLogFromServiceAdmin(log)
+			require.Equal(t, tt.want, admin.APIKey.Key)
+			require.Equal(t, key.ID, admin.APIKeyID)
+			require.Equal(t, key.Name, admin.APIKey.Name)
+			require.Equal(t, tt.key, key.Key)
+			require.Equal(t, tt.key, APIKeyFromService(key).Key)
+			require.Equal(t, tt.key, UsageLogFromService(log).APIKey.Key)
+		})
+	}
+	require.Nil(t, UsageLogFromServiceAdmin(&service.UsageLog{}).APIKey)
+}
