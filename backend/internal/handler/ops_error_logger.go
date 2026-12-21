@@ -432,6 +432,15 @@ func estimateOpsErrorLogJobBytes(entry *service.OpsInsertErrorLogInput) int64 {
 	if entry.UpstreamErrorsJSON != nil {
 		size += len(*entry.UpstreamErrorsJSON)
 	}
+	size += len(service.EncodeOpsAsyncTask(entry.AsyncTask))
+	if observation := entry.RequestObservation; observation != nil {
+		// Count retained scalar snapshot fields and string headers without a
+		// second JSON encoding in the error queue admission path.
+		size += 768 + len(observation.GatewayRequestID) + len(observation.ClientTransport) +
+			len(observation.InboundEncoding) + len(observation.UpstreamTransport) +
+			len(observation.UpstreamEncoding) + len(observation.BridgeReason) +
+			len(observation.FailurePhase) + len(observation.FailureKind)
+	}
 	return int64(size)
 }
 
@@ -500,6 +509,7 @@ func setOpsSelectedAccount(c *gin.Context, accountID int64, platform ...string) 
 	service.ClearActualOpenAIUpstreamEndpoint(c)
 	c.Set(opsAccountIDKey, accountID)
 	if c.Request != nil {
+		service.ResetImageTaskDispatch(c.Request.Context())
 		ctx := context.WithValue(c.Request.Context(), ctxkey.AccountID, accountID)
 		if len(platform) > 0 {
 			p := strings.TrimSpace(platform[0])

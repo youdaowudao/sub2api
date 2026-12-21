@@ -419,6 +419,7 @@ func (r *videoRelayRepository) RecordSubmission(ctx context.Context, sent *servi
 	if sent.SentAt != nil && sent.NextCheckAt != nil && sent.NextCheckAt.Equal(sent.SentAt.Add(service.VideoRelaySendGrace)) {
 		initialSchedule = sent.NextCheckAt
 	}
+	var opsDiagnostic sql.NullString
 	updated, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		UPDATE video_relay_tasks
 		SET upstream_request_id=COALESCE(NULLIF($2, ''), upstream_request_id),
@@ -431,12 +432,16 @@ func (r *videoRelayRepository) RecordSubmission(ctx context.Context, sent *servi
 		    END,
 		    next_check_at=CASE WHEN $3<>'' AND $4::timestamptz IS NOT NULL AND next_check_at=$4 THEN clock_timestamp() ELSE next_check_at END,
 		    updated_at=clock_timestamp()
-		WHERE task_id=$1 RETURNING `+videoRelayColumns, current.TaskID, requestID, upstreamTaskID, initialSchedule))
+		WHERE task_id=$1 RETURNING `+videoRelayColumns+`, CASE WHEN billing_state='refunded' THEN upstream_diagnostic END`, current.TaskID, requestID, upstreamTaskID, initialSchedule), &opsDiagnostic)
 	if err != nil {
 		return current, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	if acceptsLateEvidence {
+		updated.LateSubmissionEvidenceApplied = true
+		updated.OpsDiagnostic = opsDiagnostic.String
 	}
 	return updated, nil
 }
@@ -534,12 +539,13 @@ func (r *videoRelayRepository) ConfirmLookup(ctx context.Context, ticket *servic
 	if err != nil || candidate == "" {
 		return current, err
 	}
+	var opsDiagnostic sql.NullString
 	updated, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		UPDATE video_relay_tasks
 		SET upstream_task_id=$2, updated_at=clock_timestamp(),
 		    status=CASE WHEN billing_state='held' THEN 'queued' ELSE status END
 		WHERE task_id=$1 AND ($3::timestamptz IS NULL OR (next_check_at=$3 AND next_check_at>clock_timestamp()))
-		RETURNING `+videoRelayColumns, current.TaskID, candidate, ticket.TrackingLease))
+		RETURNING `+videoRelayColumns+`, CASE WHEN billing_state='refunded' THEN upstream_diagnostic END`, current.TaskID, candidate, ticket.TrackingLease), &opsDiagnostic)
 	if errors.Is(err, service.ErrVideoRelayNotFound) && ticket.TrackingLease != nil {
 		return current, service.ErrVideoRelayLeaseLost
 	}
@@ -554,6 +560,10 @@ func (r *videoRelayRepository) ConfirmLookup(ctx context.Context, ticket *servic
 		return nil, err
 	}
 	updated.TrackingLease, updated.TrackingStartedAt = ticket.TrackingLease, ticket.TrackingStartedAt
+	if current.BillingState == service.VideoRelayRefunded {
+		updated.LateSubmissionEvidenceApplied = true
+		updated.OpsDiagnostic = opsDiagnostic.String
+	}
 	return updated, nil
 }
 
@@ -749,6 +759,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 		(reason == service.VideoRelayUpstreamRejected || reason == service.VideoRelayUpstreamFailed) && change.UpstreamDiagnostic != "" {
 		diagnostic = change.UpstreamDiagnostic
 	}
+	var opsDiagnostic sql.NullString
 	finished, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		WITH settled AS MATERIALIZED (SELECT clock_timestamp() AS at)
 		UPDATE video_relay_tasks
@@ -767,7 +778,7 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 				ELSE NULL
 			END
 		WHERE task_id=$1 AND ($7::timestamptz IS NULL OR (next_check_at=$7 AND next_check_at>clock_timestamp()))
-		RETURNING `+videoRelayColumns, current.TaskID, status, billingState, progress, reason, message, task.TrackingLease, storageKey, storageTarget, id, taskID, chargedAmount, reconciliation, diagnostic))
+		RETURNING `+videoRelayColumns+`, CASE WHEN billing_state='refunded' THEN upstream_diagnostic END`, current.TaskID, status, billingState, progress, reason, message, task.TrackingLease, storageKey, storageTarget, id, taskID, chargedAmount, reconciliation, diagnostic), &opsDiagnostic)
 	if errors.Is(err, service.ErrVideoRelayNotFound) && task.TrackingLease != nil {
 		return current, nil, service.ErrVideoRelayLeaseLost
 	}
@@ -776,6 +787,9 @@ func (r *videoRelayRepository) Settle(ctx context.Context, task *service.VideoRe
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
+	}
+	if finished.BillingState == service.VideoRelayRefunded {
+		finished.OpsDiagnostic = opsDiagnostic.String
 	}
 	return finished, result, nil
 }
@@ -797,15 +811,18 @@ func recordVideoRelayLateRefundEvidence(ctx context.Context, tx *sql.Tx, current
 	if change.FailureReason == service.VideoRelayNotSent && current.UpstreamRequestID != "" {
 		return current, nil
 	}
+	var opsDiagnostic sql.NullString
 	updated, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
 		UPDATE video_relay_tasks SET failure_reason=$2,error_message=$3,updated_at=clock_timestamp()
-		WHERE task_id=$1 RETURNING `+videoRelayColumns, current.TaskID, change.FailureReason, change.ErrorMessage))
+		WHERE task_id=$1 RETURNING `+videoRelayColumns+`, CASE WHEN billing_state='refunded' THEN upstream_diagnostic END`, current.TaskID, change.FailureReason, change.ErrorMessage), &opsDiagnostic)
 	if err != nil {
 		return current, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	updated.LateRefundCorrectionApplied = true
+	updated.OpsDiagnostic = opsDiagnostic.String
 	return updated, nil
 }
 

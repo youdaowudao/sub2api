@@ -408,12 +408,17 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		forwardStart := time.Now()
 		writerSizeBeforeForward := c.Writer.Size()
+		var nativeFailure *service.NativeVideoFailure
+		forwardCtx := requestCtx
+		if isGrokVideoCreateEndpoint(endpoint) || endpoint.IsVideoLookupRequest() {
+			forwardCtx = service.WithNativeVideoFailure(requestCtx, func(failure *service.NativeVideoFailure) { nativeFailure = failure })
+		}
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer releaseAccount()
 			if endpoint.IsSeedance() {
-				return h.gatewayService.ForwardSeedance(requestCtx, c, account, endpoint, requestID, body)
+				return h.gatewayService.ForwardSeedance(forwardCtx, c, account, endpoint, requestID, body)
 			}
-			return h.gatewayService.ForwardGrokMedia(requestCtx, c, account, endpoint, requestID, body, contentType)
+			return h.gatewayService.ForwardGrokMedia(forwardCtx, c, account, endpoint, requestID, body, contentType)
 		}()
 
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
@@ -424,6 +429,12 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, responseLatencyMs)
 
+		if nativeFailure != nil {
+			h.reportNativeVideoFailure(requestCtx, c, apiKey, account, endpoint, nativeFailure, requestModel, videoCreateStartedAt)
+			if endpoint == service.GrokMediaEndpointVideoContent && !nativeFailure.ContentDispatched && err != nil {
+				c.Set(opsDedicatedErrorRecordedKey, true)
+			}
+		}
 		if err != nil {
 			var validationErr *service.GrokMediaInputValidationError
 			if errors.As(err, &validationErr) {
@@ -531,6 +542,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				// Wall-clock start for usage duration_ms: create accepted → first done discovery.
 				CreatedAt: videoCreateStartedAt,
 			}
+			setNativeVideoOpsSnapshot(c, &pending, account, apiKey, endpoint, result)
 			if err := h.gatewayService.StoreGrokVideoPendingBilling(requestCtx, result.ResponseID, subject.UserID, apiKey.ID, pending); err != nil {
 				reqLog.Warn("grok_media.store_video_pending_billing_failed_retrying",
 					zap.Int64("account_id", account.ID),

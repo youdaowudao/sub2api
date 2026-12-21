@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"log/slog"
 	"math/rand/v2"
@@ -529,6 +530,12 @@ func (s *OpsService) prepareErrorLogInput(ctx context.Context, entry *OpsInsertE
 	if entry == nil {
 		return nil, false, nil
 	}
+	if entry.AsyncTask != nil {
+		NormalizeAsyncTaskLog(entry)
+		if EncodeOpsAsyncTask(entry.AsyncTask) == "" {
+			return nil, false, fmt.Errorf("invalid async task diagnostic")
+		}
+	}
 	if !s.IsMonitoringEnabled(ctx) {
 		return nil, false, nil
 	}
@@ -560,7 +567,7 @@ func (s *OpsService) prepareErrorLogInput(ctx context.Context, entry *OpsInsertE
 		if last == nil {
 			continue
 		}
-		if last.Stage == string(GatewayFailureStageAccountAuth) {
+		if last.Stage == string(GatewayFailureStageAccountAuth) && (entry.AsyncTask == nil || entry.ErrorPhase == string(GatewayFailureStageAccountAuth)) {
 			entry.ErrorPhase = string(GatewayFailureStageAccountAuth)
 			entry.ErrorOwner = "provider"
 			entry.ErrorSource = "gateway"

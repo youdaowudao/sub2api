@@ -122,6 +122,10 @@ func buildOpsErrorRecordsWhereWithArgs(filter *service.OpsErrorRecordsFilter, ex
 		predicate = opsRecordsUpstreamPredicate
 	}
 	clauses, args := appendOpsErrorCommonWhere([]string{predicate}, existingArgs, &f)
+	if filter.TaskID != "" {
+		args = append(args, filter.TaskID)
+		clauses = append(clauses, "e.async_task IS NOT NULL AND e.async_task->>'task_id' = $"+itoa(len(args)))
+	}
 	clauses = appendOpsErrorViewWhere(clauses, f.View)
 	switch filter.Finance {
 	case "include":
@@ -353,7 +357,7 @@ func buildOpsErrorRecordsQuery(filter *service.OpsErrorRecordsFilter, memberID i
 func opsErrorRecordJSON() string {
 	return `jsonb_build_object(
  'id',e.id,'created_at',e.created_at,'phase',e.error_phase,'type',e.error_type,'error_owner',COALESCE(e.error_owner,''),'error_source',COALESCE(e.error_source,''),
- 'severity',e.severity,'status_code',COALESCE(e.upstream_status_code,e.status_code,0),'platform',COALESCE(e.platform,''),'model',COALESCE(e.model,''),
+ 'severity',e.severity,'status_code',CASE WHEN e.async_task IS NOT NULL THEN COALESCE(e.status_code,0) ELSE COALESCE(e.upstream_status_code,e.status_code,0) END,'platform',COALESCE(e.platform,''),'model',COALESCE(e.model,''),
  'resolved',COALESCE(e.resolved,false),'resolved_at',e.resolved_at,'resolved_by_user_id',e.resolved_by_user_id,'resolved_by_user_name',COALESCE(u2.email,''),
  'client_request_id',COALESCE(e.client_request_id,''),'request_id',COALESCE(e.request_id,''),'message',COALESCE(e.error_message,''),
  'user_id',e.user_id,'user_email',COALESCE(u.email,''),'api_key_id',e.api_key_id,'api_key_name',COALESCE(ak.name,''),'api_key_deleted',ak.deleted_at IS NOT NULL,

@@ -102,6 +102,7 @@ type VertexBatchInstanceConfig struct {
 }
 
 type VertexBatchPredictionJob struct {
+	HTTPStatus   int                     `json:"-"`
 	Name         string                  `json:"name"`
 	DisplayName  string                  `json:"displayName"`
 	State        string                  `json:"state"`
@@ -201,10 +202,12 @@ func (p *VertexBatchImageProvider) Submit(ctx context.Context, job *BatchImageJo
 	if err != nil {
 		return nil, mapVertexClientError(err)
 	}
+	beginBatchImageSubmitStage(ctx, "upload")
 	if err := p.objectStore.UploadJSONL(ctx, accessToken, refs.InputURI, bytes.NewReader(jsonl)); err != nil {
 		return nil, vertexProviderError("VERTEX_GCS_UPLOAD_FAILED", "Vertex managed GCS upload failed", nil)
 	}
 
+	beginBatchImageSubmitStage(ctx, "dispatch")
 	projectID := strings.TrimSpace(p.opts.ProjectID)
 	if projectID == "" {
 		projectID = account.VertexProjectID()
@@ -261,6 +264,7 @@ func (p *VertexBatchImageProvider) Get(ctx context.Context, job *BatchImageJob, 
 		return nil, vertexProviderError("VERTEX_INVALID_RESPONSE", "Vertex batch response is empty", nil)
 	}
 	status := mapVertexBatchState(vertexJob)
+	status.HTTPStatus = vertexJob.HTTPStatus
 	outputRef := strings.TrimSpace(vertexJob.OutputConfig.GCSDestination.OutputURIPrefix)
 	if outputRef == "" {
 		outputRef = batchImageProviderOutputRef(job)
@@ -949,24 +953,36 @@ func doVertexJSON[T any](client *http.Client, req *http.Request) (*T, error) {
 
 func doVertexDecodeJSON(client *http.Client, req *http.Request, out any) error {
 	resp, err := client.Do(req)
+	observeBatchImageSubmitResponse(req.Context(), resp, err)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return readVertexAPIError(resp)
+		err := readVertexAPIError(resp)
+		observeBatchImageSubmitResponse(req.Context(), resp, err)
+		return err
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return err
+	}
+	if job, ok := out.(*VertexBatchPredictionJob); ok {
+		job.HTTPStatus = resp.StatusCode
+	}
+	return nil
 }
 
 func doVertexNoBody(client *http.Client, req *http.Request) error {
 	resp, err := client.Do(req)
+	observeBatchImageSubmitResponse(req.Context(), resp, err)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return readVertexAPIError(resp)
+		err := readVertexAPIError(resp)
+		observeBatchImageSubmitResponse(req.Context(), resp, err)
+		return err
 	}
 	return nil
 }

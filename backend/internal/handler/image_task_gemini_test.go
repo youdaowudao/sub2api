@@ -78,9 +78,18 @@ func TestGeminiImageTaskLocalSVGIsAnAttachment(t *testing.T) {
 
 func TestGeminiImageTaskGatewayDisconnectFailoverAndUsage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, failUpstream := range []bool{false, true} {
-		t.Run(fmt.Sprintf("fail_first_dispatch=%t", failUpstream), func(t *testing.T) {
-			h, _, _, _ := newLocalAsyncFixture(t, 1<<20)
+	for _, failureStatus := range []int{0, http.StatusTooManyRequests, http.StatusGatewayTimeout} {
+		failUpstream := failureStatus != 0
+		name := fmt.Sprintf("fail_first_dispatch=%t", failUpstream)
+		if failureStatus == http.StatusGatewayTimeout {
+			name = "failure_status=504"
+		}
+		t.Run(name, func(t *testing.T) {
+			h, store, _, _ := newLocalAsyncFixture(t, 1<<20)
+			if failUpstream {
+				setupOpsErrorLogTestQueue(t, 4)
+				h.openAI = &OpenAIGatewayHandler{opsService: service.NewOpsService(&ingressRejectOpsRepo{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)}
+			}
 			groupID := int64(3)
 			price4K := 0.23
 			group := &service.Group{ID: groupID, Platform: service.PlatformComposite, Status: service.StatusActive, Hydrated: true,
@@ -110,7 +119,7 @@ func TestGeminiImageTaskGatewayDisconnectFailoverAndUsage(t *testing.T) {
 					close(started)
 					<-release
 					if failUpstream {
-						return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":{"message":"provider refused Authorization: Bearer secret-test-value https://example.invalid/result"}}`))}
+						return &http.Response{StatusCode: failureStatus, Header: http.Header{"X-Request-Id": []string{"fixture-gemini-provider-id"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"provider refused Authorization: Bearer secret-test-value https://example.invalid/result"}}`))}
 					}
 				}
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Request-Id": []string{"same-synthetic-upstream-id"}}, Body: io.NopCloser(strings.NewReader(payload))}
@@ -181,7 +190,24 @@ func TestGeminiImageTaskGatewayDisconnectFailoverAndUsage(t *testing.T) {
 				unblock()
 				task := poll(first)
 				require.Equal(t, "failed", task.Get("status").String())
-				require.EqualValues(t, http.StatusTooManyRequests, task.Get("http_status").Int())
+				require.EqualValues(t, failureStatus, task.Get("http_status").Int())
+				if failureStatus == http.StatusGatewayTimeout {
+					require.Equal(t, "result_unknown", task.Get("error.type").String())
+				}
+				select {
+				case job := <-opsErrorLogQueue:
+					require.Equal(t, failureStatus, job.entry.StatusCode)
+					require.NotNil(t, job.entry.AccountID)
+					require.EqualValues(t, 2, *job.entry.AccountID)
+					require.Equal(t, "fixture-gemini-provider-id", job.entry.AsyncTask.ObservedRequestID)
+				case <-time.After(time.Second):
+					t.Fatal("Gemini task failure not recorded")
+				}
+				stored, err := store.Get(context.Background(), task.Get("task_id").String())
+				require.NoError(t, err)
+				require.NotNil(t, stored.AccountID)
+				require.EqualValues(t, 2, *stored.AccountID)
+				require.Equal(t, "sent", stored.Dispatch)
 				require.Contains(t, task.Get("error.message").String(), "provider refused")
 				require.NotContains(t, task.Get("error.message").String(), "secret-test-value")
 				require.NotContains(t, task.Get("error.message").String(), "https://")

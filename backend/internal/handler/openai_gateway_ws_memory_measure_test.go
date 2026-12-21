@@ -148,7 +148,7 @@ func wsMeasureExpectedBody(items []wsMeasureItem) (int64, [32]byte) {
 		}
 		if item.tool {
 			hasTools = true
-			write(fmt.Sprintf(`{"call_id":"call_fixture_%02d","output":[{"image_url":"data:image/png;base64,`, item.callID))
+			write(fmt.Sprintf(`{"call_id":"call_fixture_%02d","output":[{"type":"input_image","image_url":"data:image/png;base64,`, item.callID))
 		} else if item.image {
 			hasTools = true
 			write(`{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,`)
@@ -164,7 +164,7 @@ func wsMeasureExpectedBody(items []wsMeasureItem) (int64, [32]byte) {
 			left -= n
 		}
 		if item.tool {
-			write(`","type":"input_image"}],"type":"function_call_output"}`)
+			write(`"}],"type":"function_call_output"}`)
 		} else if item.image {
 			write(`"}]}`)
 		} else if item.assistant == 0 {
@@ -635,6 +635,13 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 		var obs wsMeasureUpstreamObservation
 		select {
 		case obs = <-upstream.observed:
+		case <-done:
+			readCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+			_, _, closeErr := conn.Read(readCtx)
+			stop()
+			t.Fatalf("fake upstream did not receive turn %d: client close %v, budget=%+v", index, closeErr, budget.Snapshot())
+		case <-time.After(60 * time.Second):
+			t.Fatalf("fake upstream did not receive turn %d within 60s, budget=%+v", index, budget.Snapshot())
 		case <-ctx.Done():
 			t.Fatal("fake upstream did not receive generation")
 		}

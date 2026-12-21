@@ -968,7 +968,25 @@ export interface OpsAdminDiagnostic {
   partial?: boolean
 }
 
+export interface OpsAsyncTask {
+  task_id: string
+  kind: string
+  fact: string
+  stage: string
+  result_state: string
+  reason_code?: string
+  dispatch: string
+  upstream_task_id?: string
+  upstream_request_id?: string
+  observed_request_id?: string
+  success_count?: number
+  fail_count?: number
+  total_count?: number
+}
+
 export interface OpsErrorDetail extends OpsErrorLog {
+  async_task?: OpsAsyncTask
+  duration_ms?: number | null
   request_observation?: import("@/types").RequestObservation
   // Only the existing administrator single-detail endpoints return this field.
   admin_diagnostic?: OpsAdminDiagnostic
@@ -1051,6 +1069,7 @@ export interface OpsErrorRecordsResponse {
 }
 
 export type OpsErrorRecordsParams = OpsErrorListQueryParams & {
+  task_id?: string
   scope?: 'all' | 'request' | 'upstream'
   display?: 'grouped' | 'raw'
   finance?: 'hide' | 'include' | 'only'

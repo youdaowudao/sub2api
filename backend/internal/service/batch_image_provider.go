@@ -114,7 +114,8 @@ const (
 )
 
 type BatchProviderStatus struct {
-	RawState string
+	HTTPStatus int
+	RawState   string
 
 	InternalState BatchProviderInternalState
 	Done          bool

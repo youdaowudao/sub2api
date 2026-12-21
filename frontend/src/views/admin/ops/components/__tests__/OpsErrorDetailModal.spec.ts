@@ -55,6 +55,27 @@ describe('OpsErrorDetailModal', () => {
     mocks.listRequestErrorUpstreamErrors.mockResolvedValue({ items: [] })
   })
 
+  it('displays the latest async task evidence and real upstream status', async () => {
+    mocks.getRequestErrorDetail.mockResolvedValue({
+      id: 92, created_at: '2026-12-18T00:00:00Z', phase: 'upstream', type: 'upstream_error',
+      error_owner: 'provider', error_source: 'upstream_http', status_code: 502, upstream_status_code: 200,
+      message: 'Provider failed', duration_ms: 190000, account_id: 636, account_name: 'fixture-account',
+      async_task: { task_id: 'imgtask_fixture', kind: 'image', fact: 'generation', stage: 'generation', result_state: 'failed', dispatch: 'sent', observed_request_id: 'fixture-provider-id' }
+    })
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 92, errorType: 'request', record: { client_status_code: 504, upstream_status_code: 504 } as OpsErrorRecord },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    await flushPromises()
+    const task = wrapper.get('[data-testid="ops-async-task-detail"]').text()
+    expect(task).toContain('imgtask_fixture')
+    expect(task).toContain('fixture-provider-id')
+    expect(task).toContain('190.0 s')
+    expect(wrapper.text()).toContain('502')
+    expect(wrapper.text()).toContain('200')
+    expect(wrapper.text()).not.toContain('504')
+  })
+
   const uploadInterruption = 'Client closed the connection before the request body was received 上传中断：请求体还没传完，客户端已断开连接。'
   const uploadProgress = '请求约 4.3 MB，31 秒内只收到 0.7 MB，随后连接断开。'
   it.each([

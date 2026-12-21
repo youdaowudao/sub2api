@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -63,6 +64,7 @@ func (s *OpenAIGatewayService) ForwardGrokVoice(ctx context.Context, c *gin.Cont
 	}
 	targetURL, err := buildGrokVoiceURL(account, s.cfg, endpoint)
 	if err != nil {
+		MarkOpsRequestScopedError(c, "api_error")
 		return nil, err
 	}
 	upstreamCtx, release := detachUpstreamContext(ctx)
@@ -73,6 +75,7 @@ func (s *OpenAIGatewayService) ForwardGrokVoice(ctx context.Context, c *gin.Cont
 	}
 	req, err := http.NewRequestWithContext(upstreamCtx, method, targetURL, bytes.NewReader(body))
 	if err != nil {
+		MarkOpsRequestScopedError(c, "api_error")
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -92,6 +95,7 @@ func (s *OpenAIGatewayService) ForwardGrokVoice(ctx context.Context, c *gin.Cont
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
+	SetOpsUpstreamRequestTarget(c, req, baseEndpoint)
 	started := time.Now()
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(started).Milliseconds())
@@ -104,6 +108,7 @@ func (s *OpenAIGatewayService) ForwardGrokVoice(ctx context.Context, c *gin.Cont
 	}
 	data, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
+		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, UpstreamStatusCode: resp.StatusCode, UpstreamRequestID: firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id")), Kind: "invalid_response", Message: "Grok voice upstream response could not be read"})
 		return nil, err
 	}
 	writeGrokMediaResponse(c, resp, data, s.responseHeaderFilter)
@@ -191,6 +196,16 @@ func (s *OpenAIGatewayService) OpenGrokRealtime(ctx context.Context, account *Ac
 	return &GrokRealtimeUpstream{conn: conn}, nil
 }
 
+// RecordGrokRealtimeDialFailure preserves the actual failed handshake.
+func RecordGrokRealtimeDialFailure(c *gin.Context, account *Account, err error) bool {
+	var dialErr *GrokRealtimeDialError
+	if account == nil || !errors.As(err, &dialErr) {
+		return false
+	}
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, UpstreamStatusCode: dialErr.StatusCode, Kind: "request_error", Message: SafeAsyncTaskReason(err.Error())})
+	return true
+}
+
 // HandleGrokRealtimeUpstreamError applies the shared Grok account policy to a
 // failed pre-accept WebSocket handshake.
 func (s *OpenAIGatewayService) HandleGrokRealtimeUpstreamError(ctx context.Context, account *Account, statusCode int, body []byte) {
@@ -216,14 +231,15 @@ func (s *OpenAIGatewayService) ProxyGrokRealtimeConn(ctx context.Context, c *gin
 		for {
 			msg, readErr := conn.ReadMessage(ctx)
 			if readErr != nil {
-				errCh <- readErr
+				errCh <- &SessionDirectionError{Direction: "upstream_read", Err: readErr}
 				return
 			}
+			sessionEvidence(ctx).Observe(msg)
 			if grokRealtimeEventHasAudio(msg) {
 				audioObserved.Store(true)
 			}
 			if writeErr := client.Write(ctx, coderws.MessageText, msg); writeErr != nil {
-				errCh <- writeErr
+				errCh <- &SessionDirectionError{Direction: "client_write", Err: writeErr}
 				return
 			}
 		}
@@ -234,7 +250,7 @@ func (s *OpenAIGatewayService) ProxyGrokRealtimeConn(ctx context.Context, c *gin
 		for {
 			kind, msg, readErr := client.Read(ctx)
 			if readErr != nil {
-				errCh <- readErr
+				errCh <- &SessionDirectionError{Direction: "client_read", Err: readErr}
 				return
 			}
 			if kind != coderws.MessageText && kind != coderws.MessageBinary {
@@ -245,11 +261,11 @@ func (s *OpenAIGatewayService) ProxyGrokRealtimeConn(ctx context.Context, c *gin
 			}
 			var raw json.RawMessage
 			if unmarshalErr := json.Unmarshal(msg, &raw); unmarshalErr != nil {
-				errCh <- fmt.Errorf("invalid realtime event: %w", unmarshalErr)
+				errCh <- &SessionDirectionError{Direction: "local_parse", Err: fmt.Errorf("invalid realtime event: %w", unmarshalErr)}
 				return
 			}
 			if writeErr := conn.WriteJSON(ctx, raw); writeErr != nil {
-				errCh <- writeErr
+				errCh <- &SessionDirectionError{Direction: "upstream_write", Err: writeErr}
 				return
 			}
 		}

@@ -42,6 +42,8 @@ var (
 // ImageTaskRecord is the private Redis representation of an asynchronous image
 // request. Ownership fields are intentionally omitted from the public view.
 type ImageTaskRecord struct {
+	AccountID        *int64                `json:"account_id,omitempty"`
+	Dispatch         string                `json:"dispatch,omitempty"`
 	ID               string                `json:"id"`
 	UserID           int64                 `json:"user_id"`
 	APIKeyID         int64                 `json:"api_key_id"`
@@ -315,7 +317,7 @@ func (s *ImageTaskService) CompleteBound(ctx context.Context, id string, statusC
 			// 转存失败不回退存 base64，避免大 blob 撑爆 Redis：直接把任务标记为失败。
 			reason := safeImageOriginalError(err)
 			logger.L().Error("image_task.offload_failed", zap.String("task_id", id), zap.String("reason", reason))
-			return s.Fail(ctx, id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "failed to store generated image to object storage: "+reason+"; do not resubmit the generation."))
+			return s.Fail(WithImageTaskFailureStage(ctx, "delivery"), id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "failed to store generated image to object storage: "+reason+"; do not resubmit the generation."))
 		}
 		result = rewritten
 	}
@@ -333,7 +335,15 @@ func (s *ImageTaskService) finish(ctx context.Context, id, status string, status
 	return s.finishRecord(ctx, id, status, statusCode, result, taskErr, time.Time{}, nil, "", false)
 }
 
-func (s *ImageTaskService) finishRecord(ctx context.Context, id, status string, statusCode int, result, taskErr json.RawMessage, at time.Time, refs []LocalImageReference, directoryID string, retry bool) error {
+func (s *ImageTaskService) finishRecord(ctx context.Context, id, status string, statusCode int, result, taskErr json.RawMessage, at time.Time, refs []LocalImageReference, directoryID string, retry bool) (finishErr error) {
+	evidence := ImageTaskEvidence(ctx)
+	if evidence != nil {
+		defer func() {
+			if finishErr != nil {
+				ReportImageTaskFailure(ctx, id, http.StatusInternalServerError, imageTaskErrorJSON("result_unknown", "The image task state could not be saved; the final result is not confirmed."), "task_state")
+			}
+		}()
+	}
 	if s == nil || s.store == nil {
 		return ErrImageTaskUnavailable
 	}
@@ -353,6 +363,16 @@ func (s *ImageTaskService) finishRecord(ctx context.Context, id, status string, 
 	task.HTTPStatus = statusCode
 	task.Result = result
 	task.Error = taskErr
+	if status == ImageTaskStatusFailed && evidence != nil {
+		if evidence.Capture != nil {
+			evidence.Capture()
+		}
+		task.Dispatch = evidence.Dispatch
+		if evidence.AccountID > 0 && (evidence.Dispatch != "not_sent" || evidence.AuthFailure) {
+			accountID := evidence.AccountID
+			task.AccountID = &accountID
+		}
+	}
 	task.CompletedAt = &completedAt
 	task.ExpiresAt = now.Add(s.ttl).Unix()
 	if refs != nil {
@@ -380,6 +400,9 @@ func (s *ImageTaskService) finishRecord(ctx context.Context, id, status string, 
 		if err := s.store.Save(ctx, task, s.ttl); err != nil {
 			return ErrImageTaskUnavailable.WithCause(err)
 		}
+	}
+	if status == ImageTaskStatusFailed && evidence != nil && evidence.Report != nil {
+		evidence.Report(ctx, task, statusCode, taskErr, ImageTaskFailureStage(ctx))
 	}
 	return nil
 }
@@ -443,7 +466,11 @@ func safeImageOriginalError(err error) string {
 
 func (s *ImageTaskService) completeLocal(ctx context.Context, id string, statusCode int, result json.RawMessage, binding ImageTaskBinding) error {
 	fail := func(code, message string) error {
-		return s.FailBound(ctx, id, http.StatusBadGateway, imageTaskErrorJSON(code, message), binding)
+		failCtx := ctx
+		if code == "image_result_unavailable" {
+			failCtx = WithImageTaskFailureStage(ctx, "delivery")
+		}
+		return s.FailBound(failCtx, id, http.StatusBadGateway, imageTaskErrorJSON(code, message), binding)
 	}
 	if statusCode < 200 || statusCode >= 300 {
 		return fail("result_unknown", "The original response did not contain a confirmed image; do not resubmit.")
@@ -464,6 +491,7 @@ func (s *ImageTaskService) completeLocal(ctx context.Context, id string, statusC
 		return fail("result_unknown", "The original response did not yield all usable images; do not resubmit the generation.")
 	}
 	if ctx.Err() != nil {
+		ReportImageTaskFailure(ctx, id, http.StatusGatewayTimeout, imageTaskErrorJSON("result_unknown", "The original image delivery timed out."), "delivery")
 		return ErrImageTaskUnavailable.WithCause(ctx.Err())
 	}
 	at := time.Now().UTC().Truncate(time.Second)

@@ -8,13 +8,32 @@ import (
 // replaceOpenAIRawInput copies unchanged image strings only into the final
 // request, without allocating a second complete input array first.
 func replaceOpenAIRawInput(body []byte, input gjson.Result, items []string, memories ...*wsMaterializer) []byte {
-	wsMem := firstWSMaterializer(memories)
+	return replaceOpenAIRawInputWithSplices(body, input, items, nil, firstWSMaterializer(memories))
+}
 
+// A splice adds original array parts to an empty array in an already encoded
+// item. Both lists are in input order; the parts are copied only into the final
+// request, never into an intermediate full-sized item.
+type openAIRawInputSplice struct {
+	index  int
+	offset int // immediately after the empty array's opening bracket
+	parts  []string
+}
+
+func replaceOpenAIRawInputWithSplices(body []byte, input gjson.Result, items []string, splices []openAIRawInputSplice, wsMem *wsMaterializer) []byte {
 	size := len(body) - len(input.Raw) + 2
 	for index, item := range items {
 		size += len(item)
 		if index > 0 {
 			size++
+		}
+	}
+	for _, splice := range splices {
+		for index, part := range splice.parts {
+			size += len(part)
+			if index > 0 {
+				size++
+			}
 		}
 	}
 	var owner *pkghttputil.WSBodyMemoryOwner
@@ -36,7 +55,20 @@ func replaceOpenAIRawInput(body []byte, input gjson.Result, items []string, memo
 		if index > 0 {
 			result = append(result, ',')
 		}
-		result = append(result, item...)
+		if len(splices) > 0 && splices[0].index == index {
+			splice := splices[0]
+			splices = splices[1:]
+			result = append(result, item[:splice.offset]...)
+			for partIndex, part := range splice.parts {
+				if partIndex > 0 {
+					result = append(result, ',')
+				}
+				result = append(result, part...)
+			}
+			result = append(result, item[splice.offset:]...)
+		} else {
+			result = append(result, item...)
+		}
 	}
 	result = append(result, ']')
 	result = append(result, body[input.Index+len(input.Raw):]...)

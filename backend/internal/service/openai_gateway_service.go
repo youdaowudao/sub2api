@@ -496,6 +496,7 @@ var ErrNoAvailableCompactAccounts = errors.New("no available accounts support /r
 
 // OpenAIGatewayService handles OpenAI API gateway operations
 type OpenAIGatewayService struct {
+	asyncTaskOps          *AsyncTaskErrorRecorder
 	imageLimiter          ImageConcurrencyLimiter
 	requestBodyBudgetOnce sync.Once
 	requestBodyBudget     *httputil.BodyMemoryBudget

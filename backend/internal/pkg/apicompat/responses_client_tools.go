@@ -442,13 +442,22 @@ func isResponsesToolOutputContent(output any) bool {
 		if !ok {
 			return false
 		}
-		switch stringValue(typed["type"]) {
-		case "input_text", "input_image", "input_file":
-		default:
+		if !IsResponsesToolOutputContentType(stringValue(typed["type"])) {
 			return false
 		}
 	}
 	return true
+}
+
+// IsResponsesToolOutputContentType is the same content-kind check used for
+// decoded arrays, available to a validated raw JSON view before allocation.
+func IsResponsesToolOutputContentType(kind string) bool {
+	switch kind {
+	case "input_text", "input_image", "input_file":
+		return true
+	default:
+		return false
+	}
 }
 
 // normalizeToolSearchOutput converts both tool_search output wire shapes into

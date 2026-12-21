@@ -81,10 +81,12 @@ func (h *AsyncImageHandler) runGemini(id string, taskCtx *gin.Context, recorder 
 		if recover() != nil {
 			logger.L().Error("image_task.gemini_execution_panicked", zap.String("task_id", id))
 			if !finishing {
-				ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
+				ctx, stop := context.WithTimeout(context.WithoutCancel(taskCtx.Request.Context()), 5*time.Minute)
 				defer stop()
 				_ = h.tasks.FailBound(ctx, id, http.StatusInternalServerError,
 					imageTaskErrorPayload("result_unknown", "The result of the original Gemini task is unknown. Do not resubmit the generation."), binding)
+			} else {
+				reportImageTaskStatePanic(context.WithoutCancel(taskCtx.Request.Context()), id)
 			}
 		}
 	}()
