@@ -250,7 +250,7 @@ jobs:
 
   toolhist:
     needs: build
-    if: needs.build.outputs.stage == 'followup'
+    if: needs.build.outputs.stage == 'followup' || needs.build.outputs.stage == 'toolhist'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:

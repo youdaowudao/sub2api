@@ -666,6 +666,10 @@ var wsLoadToolHistory bool
 // into the request's tools.
 var wsLoadSearchAsOutput bool
 
+// Bytes of the non-input envelope the fake upstream keeps. Promoted tool
+// definitions make it large in toolhist mode.
+var wsLoadEnvelopeLimit = 256 << 10
+
 // addToolHistory rotates custom, tool_search and function call pairs so each
 // kind carries about a third of the bytes.
 func (u *wsLoadUser) addToolHistory(size int) {
@@ -775,7 +779,7 @@ func (s *wsLoadScanner) emit(p []byte) {
 		}
 	case s.inInput && s.depth == 2:
 	default:
-		if len(s.envelope) < 256<<10 {
+		if len(s.envelope) < wsLoadEnvelopeLimit {
 			s.envelope = append(s.envelope, p...)
 		}
 	}
@@ -2194,6 +2198,7 @@ func wsLoadDrive(t *testing.T, env wsLoadEnv) {
 		d.speed(users)
 	case "toolhist":
 		wsLoadToolHistory = true
+		wsLoadEnvelopeLimit = 96 * wsLoadMiB
 		wsLoadSearchAsOutput = env.variant == "output"
 		d.continuation(users, true)
 	case "s7":
