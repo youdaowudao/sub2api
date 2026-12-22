@@ -39,7 +39,7 @@ func WithFullScheduledPlansRead(ctx context.Context) context.Context {
 }
 func SingleScheduledPlansForRead(ctx context.Context) bool {
 	full, _ := ctx.Value(fullScheduledPlansReadKey{}).(bool)
-	return SingleScheduledPlansOnly(ctx) && !(full && adminaccess.RestrictedFromContext(ctx) == nil)
+	return SingleScheduledPlansOnly(ctx) && (!full || adminaccess.RestrictedFromContext(ctx) != nil)
 }
 func WithPublicScheduledResults(ctx context.Context) context.Context {
 	return context.WithValue(ctx, publicScheduledResultsKey{}, true)
