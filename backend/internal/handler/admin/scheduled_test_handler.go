@@ -53,6 +53,14 @@ func scheduledTestRequestContext(c *gin.Context) context.Context {
 	return ctx
 }
 
+func scheduledTestReadContext(c *gin.Context) context.Context {
+	ctx := scheduledTestRequestContext(c)
+	if fullAdminKeyRead(c) {
+		ctx = service.WithFullScheduledPlansRead(ctx)
+	}
+	return ctx
+}
+
 // ListByAccount GET /admin/accounts/:id/scheduled-test-plans
 func (h *ScheduledTestHandler) ListByAccount(c *gin.Context) {
 	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
@@ -61,7 +69,7 @@ func (h *ScheduledTestHandler) ListByAccount(c *gin.Context) {
 		return
 	}
 
-	plans, err := h.scheduledTestSvc.ListPlansByAccount(scheduledTestRequestContext(c), accountID)
+	plans, err := h.scheduledTestSvc.ListPlansByAccount(scheduledTestReadContext(c), accountID)
 	if err != nil {
 		if adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
 			response.ErrorFrom(c, err)
@@ -200,7 +208,7 @@ func (h *ScheduledTestHandler) ListResults(c *gin.Context) {
 		limit = l
 	}
 
-	results, err := h.scheduledTestSvc.ListResults(scheduledTestRequestContext(c), planID, limit)
+	results, err := h.scheduledTestSvc.ListResults(scheduledTestReadContext(c), planID, limit)
 	if err != nil {
 		if adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
 			response.ErrorFrom(c, err)
@@ -215,8 +223,8 @@ func (h *ScheduledTestHandler) ListResults(c *gin.Context) {
 // Ordinary scoped account operators inherit these account-local operations.
 // Legacy machine identities retain their single-plan contract.
 func manualWhitelistAccount(c *gin.Context) (context.Context, int64, bool) {
-	ctx := scheduledTestRequestContext(c)
-	if service.SingleScheduledPlansOnly(ctx) {
+	ctx := scheduledTestReadContext(c)
+	if service.SingleScheduledPlansOnly(ctx) && !fullAdminKeyRead(c) {
 		response.Error(c, http.StatusForbidden, "Only signed-in administrators can manage whitelist tests")
 		return ctx, 0, false
 	}
