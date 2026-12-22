@@ -114,7 +114,7 @@ func (h *ModelPlazaHandler) VideoSuccessSource(c *gin.Context) {
 			return
 		}
 	}
-	config, err := h.settingService.GetVideoSuccessSource()
+	config, err := h.settingService.GetVideoSuccessSource(ctx)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

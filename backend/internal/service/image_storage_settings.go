@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -59,10 +60,11 @@ type ImageStorageSettings struct {
 // 解析结果带缓存：网关每次请求都要判断功能是否开启，不能每次都查库。保存设置时调用
 // Invalidate 清缓存，下一次请求即重建客户端——这是"后台开关立即生效、无需重启"的实现。
 type ImageStorageSettingService struct {
-	settingRepo SettingRepository
-	encryptor   SecretEncryptor
-	backup      *BackupService
-	factory     ImageStorageFactory
+	settingRepo   SettingRepository
+	encryptor     SecretEncryptor
+	backup        *BackupService
+	factory       ImageStorageFactory
+	sharedWorkers bool
 
 	// fallback 是 config.yaml 里的配置。后台从未保存过设置时沿用它，
 	// 保证升级前已用配置文件开启该功能的部署不被打断。
@@ -71,24 +73,28 @@ type ImageStorageSettingService struct {
 	saveMu       sync.Mutex
 	pendingWrite *pendingImageStorageWrite
 
-	mu               sync.Mutex
-	resolved         bool
-	uploader         *ImageResultUploader
-	enabled          bool
-	imageRecord      *imageStorageRecord
-	imageLoaded      bool
-	managedStartup   bool
-	localQuota       localImageQuota
-	localQuotaReady  bool
-	directories      map[string]*imageDirectory
-	directoryWorker  *imageDirectoryWorker
-	downloadIndex    atomic.Pointer[imageDownloadIndex]
-	localUnavailable bool
+	mu                     sync.Mutex
+	resolved               bool
+	uploader               *ImageResultUploader
+	enabled                bool
+	imageRecord            *imageStorageRecord
+	imageLoaded            bool
+	managedStartup         bool
+	localQuota             localImageQuota
+	localQuotaReady        bool
+	directories            map[string]*imageDirectory
+	directoryWorker        *imageDirectoryWorker
+	directoryWorkerStopped bool
+	downloadIndex          atomic.Pointer[imageDownloadIndex]
+	localUnavailable       bool
+	imageBackupID          int64
+	imageBackupUpdatedAt   time.Time
 
 	// Video has an independent resolver: hot financial and download paths only
 	// read an immutable snapshot. Loading outside the publication lock must not
 	// publish an old snapshot after configuration invalidation.
 	videoMu           sync.Mutex
+	videoLoadMu       sync.Mutex
 	videoGeneration   uint64
 	videoWritePrior   *imageStorageRecord
 	videoWritePending bool
@@ -107,13 +113,14 @@ func NewImageStorageSettingService(
 	fallback config.ImageStorageConfig,
 ) *ImageStorageSettingService {
 	svc := &ImageStorageSettingService{
-		settingRepo: settingRepo,
-		encryptor:   encryptor,
-		backup:      backup,
-		factory:     factory,
-		fallback:    fallback,
-		videoWake:   make(chan struct{}, 1),
-		directories: make(map[string]*imageDirectory),
+		settingRepo:   settingRepo,
+		encryptor:     encryptor,
+		backup:        backup,
+		factory:       factory,
+		fallback:      fallback,
+		videoWake:     make(chan struct{}, 1),
+		directories:   make(map[string]*imageDirectory),
+		sharedWorkers: localImageSharedWorkersEnabled(),
 	}
 	if backup != nil {
 		backup.setVideoStorageInvalidator(svc.invalidateVideoStorageForBackup)
@@ -137,7 +144,7 @@ func (s *ImageStorageSettingService) resolve() (*ImageResultUploader, bool) {
 	return s.resolveLocked()
 }
 
-func (s *ImageStorageSettingService) resolveLocked() (*ImageResultUploader, bool) {
+func (s *ImageStorageSettingService) resolveLocked(backupRows ...*Setting) (*ImageResultUploader, bool) {
 	if s.resolved {
 		return s.uploader, s.enabled
 	}
@@ -179,7 +186,7 @@ func (s *ImageStorageSettingService) resolveLocked() (*ImageResultUploader, bool
 		return s.uploader, true
 	}
 
-	cfg, err := s.imageStorageConfig(ctx, &settings, s.imageRecord != nil && !s.imageRecord.S3FromDeployment, false)
+	cfg, err := s.imageStorageConfig(ctx, &settings, s.imageRecord != nil && !s.imageRecord.S3FromDeployment, false, backupRows...)
 	if err != nil {
 		logger.L().Warn("image_storage.settings_load_failed; async image tasks stay disabled", zap.Error(err))
 		return nil, false
@@ -212,9 +219,18 @@ func (s *ImageStorageSettingService) resolveLocked() (*ImageResultUploader, bool
 
 // ResolveSubmission retrieves the cached binding and local availability reason
 // under the same lock, without a second configuration read.
-func (s *ImageStorageSettingService) ResolveSubmission() (ImageTaskBinding, error) {
+func (s *ImageStorageSettingService) ResolveSubmission(contexts ...context.Context) (ImageTaskBinding, error) {
 	if s == nil {
 		return ImageTaskBinding{}, ErrImageTasksDisabled
+	}
+	if s.sharedWorkers {
+		ctx := context.Background()
+		if len(contexts) > 0 {
+			ctx = contexts[0]
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return s.resolveSharedSubmission(ctx)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -250,6 +266,18 @@ func (s *ImageStorageSettingService) StopLocalStorage() {
 		worker.cancel()
 		<-worker.done
 	}
+}
+
+// StopLocalStorageBackground retires the periodic inventory worker without
+// invalidating captured bindings or request-serving downloads.
+func (s *ImageStorageSettingService) StopLocalStorageBackground() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.directoryWorkerStopped = true
+	s.mu.Unlock()
+	s.StopLocalStorage()
 }
 
 // Invalidate 丢弃缓存，使下一次请求按最新设置重新解析。
@@ -292,6 +320,11 @@ func (s *ImageStorageSettingService) SecretConfigured(ctx context.Context) bool 
 
 // Update 保存设置并立即生效。SecretAccessKey 留空表示沿用已保存的值。
 func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorageSettings) (*ImageStorageSettings, error) {
+	unlock, err := s.lockImageStorageIfShared(ctx)
+	if err != nil {
+		return nil, ErrImageTaskUnavailable.WithCause(err)
+	}
+	defer unlock()
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	row, previous, err := s.readAdminImageStorage(ctx)
@@ -417,7 +450,7 @@ func inheritStorageConnection(cfg *config.ImageStorageConfig, backupCfg *BackupS
 	}
 }
 
-func (s *ImageStorageSettingService) imageStorageConfig(ctx context.Context, in *ImageStorageSettings, storedSecret, strictVideo bool) (*config.ImageStorageConfig, error) {
+func (s *ImageStorageSettingService) imageStorageConfig(ctx context.Context, in *ImageStorageSettings, storedSecret, strictVideo bool, backupRows ...*Setting) (*config.ImageStorageConfig, error) {
 	cfg := imageStorageConfigFromSettings(in)
 	if in.ReuseBackupS3 {
 		var backupCfg *BackupS3Config
@@ -427,6 +460,11 @@ func (s *ImageStorageSettingService) imageStorageConfig(ctx context.Context, in 
 				return nil, errors.New("backup service is unavailable")
 			}
 			backupCfg, err = s.backup.loadS3ConfigForVideo(ctx)
+		} else if len(backupRows) != 0 {
+			// The supervised admission already read the shared backup row.
+			if backupRows[0] != nil && backupRows[0].Value != "" && s.backup != nil {
+				backupCfg, _, err = s.backup.decodeS3Config(backupRows[0].Value)
+			}
 		} else {
 			backupCfg, err = s.backupCredentials(ctx)
 		}
@@ -588,19 +626,42 @@ func (s *ImageStorageSettingService) invalidateVideoStorageCache(backupOnly bool
 // disabled/incomplete configurations are also cached until invalidation;
 // failures are retried by the serial worker rather than financial requests.
 func (s *ImageStorageSettingService) LoadVideoStorage(ctx context.Context) (*VideoStorageSnapshot, error) {
+	return s.loadVideoStorage(ctx, false)
+}
+
+// An optional settlement binding must never wait behind another storage load.
+func (s *ImageStorageSettingService) loadVideoStorage(ctx context.Context, optional bool) (*VideoStorageSnapshot, error) {
 	if s == nil {
 		return nil, errors.New("video storage settings are unavailable")
 	}
-	if loaded := s.VideoStorageSnapshot(); loaded != nil {
+	if s.sharedWorkers {
+		// Serialize local publication while every actual supervised admission
+		// reads the authoritative configuration. Client construction is still
+		// reused when the effective configuration is identical.
+		if optional {
+			if !s.videoLoadMu.TryLock() {
+				return nil, errors.New("video storage loading is busy")
+			}
+		} else {
+			s.videoLoadMu.Lock()
+		}
+		defer s.videoLoadMu.Unlock()
+	} else if loaded := s.VideoStorageSnapshot(); loaded != nil {
 		return loaded, nil
 	}
-	s.videoMu.Lock()
+	if optional {
+		if !s.videoMu.TryLock() {
+			return nil, errors.New("video storage settings are busy")
+		}
+	} else {
+		s.videoMu.Lock()
+	}
 	generation := s.videoGeneration
 	cachedCfg, cachedClient := s.videoClientCfg, s.videoClient
 	record, pending := s.videoWritePrior, s.videoWritePending
 	s.videoMu.Unlock()
 
-	if !pending {
+	if !pending || s.sharedWorkers {
 		var err error
 		record, err = s.loadStrict(ctx)
 		if err != nil {
@@ -613,6 +674,9 @@ func (s *ImageStorageSettingService) LoadVideoStorage(ctx context.Context) (*Vid
 		return nil, err
 	}
 	cfg := *resolved
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	normalizeVideoStorageTarget(&cfg)
 	prefix := normalizeVideoStoragePrefix(cfg.Prefix)
 	snapshot := &VideoStorageSnapshot{Prefix: prefix}
@@ -655,12 +719,18 @@ func (s *ImageStorageSettingService) LoadVideoStorage(ctx context.Context) (*Vid
 		return nil, err
 	}
 
-	s.videoMu.Lock()
+	if optional {
+		if !s.videoMu.TryLock() {
+			return nil, errors.New("video storage settings are busy")
+		}
+	} else {
+		s.videoMu.Lock()
+	}
 	defer s.videoMu.Unlock()
 	if generation != s.videoGeneration {
 		return nil, errors.New("video storage configuration changed while loading")
 	}
-	if loaded := s.videoSnapshot.Load(); loaded != nil {
+	if loaded := s.videoSnapshot.Load(); loaded != nil && !s.sharedWorkers {
 		return loaded, nil
 	}
 	if snapshot.Store != nil {
@@ -673,6 +743,19 @@ func (s *ImageStorageSettingService) LoadVideoStorage(ctx context.Context) (*Vid
 	s.videoUsesBackup = settings.ReuseBackupS3
 	s.videoSnapshot.Store(snapshot)
 	return snapshot, nil
+}
+
+func (s *ImageStorageSettingService) videoStorageForAdmission(ctx context.Context) *VideoStorageSnapshot {
+	if s == nil || !s.sharedWorkers {
+		return s.VideoStorageSnapshot()
+	}
+	loadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	snapshot, err := s.LoadVideoStorage(loadCtx)
+	if err != nil {
+		return nil
+	}
+	return snapshot
 }
 
 func normalizeVideoStorageTarget(cfg *config.ImageStorageConfig) {

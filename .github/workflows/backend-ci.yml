@@ -102,6 +102,17 @@ jobs:
         id: frontend_build
         if: ${{ !cancelled() && steps.frontend_static.outcome == 'success' }}
         run: pnpm --dir frontend run build
+      - uses: actions/setup-go@v6
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' }}
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Embedded frontend asset recovery regression
+        if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' }}
+        working-directory: backend
+        run: go test -tags=embed -count=1 -v -run '^TestMissingAssetsAreNotFoundAndUncached$' ./internal/web
       - name: Install Chinese fonts for browser validation
         id: browser_fonts
         if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' }}

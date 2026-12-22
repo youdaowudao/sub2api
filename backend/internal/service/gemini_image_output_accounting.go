@@ -90,8 +90,10 @@ func resolveGeminiImageCount(c *gin.Context, originalModel, mappedModel string) 
 	return 0
 }
 
-// countGeminiImageOutputs 统计一段 Gemini 响应 JSON 里的图片 part。
-// 同时识别 inlineData、fileData 及 SDK/中转使用的 snake_case 字段。
+// countGeminiImageOutputs 统计一段 Gemini 响应 JSON 里的可计费图片产出数。
+// 同时识别 inlineData、fileData 及 snake_case 字段，跳过 thought=true 的思考中间帧。
+// 当同一 candidate 同时返回 SVG（image/svg+xml）与压平位图预览时按 max(raster, svg) 计数，
+// 避免 SVG+PNG 预览被双倍计费，同时保证纯 SVG 输出与多层位图输出准确计数。
 func countGeminiImageOutputs(payload []byte) int {
 	if len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return 0
@@ -102,15 +104,74 @@ func countGeminiImageOutputs(payload []byte) int {
 func countGeminiImageParts(candidates gjson.Result) int {
 	count := 0
 	candidates.ForEach(func(_, candidate gjson.Result) bool {
+		rasterCount := 0
+		svgCount := 0
 		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
-			if geminiPartIsImage(part) {
-				count++
+			if part.Get("thought").Bool() {
+				return true
+			}
+			switch geminiPartImageKind(part) {
+			case geminiImagePartRaster:
+				rasterCount++
+			case geminiImagePartSVG:
+				svgCount++
 			}
 			return true
 		})
+		count += max(rasterCount, svgCount)
 		return true
 	})
 	return count
+}
+
+type geminiImagePartKind uint8
+
+const (
+	geminiImagePartNone geminiImagePartKind = iota
+	geminiImagePartRaster
+	geminiImagePartSVG
+)
+
+func geminiPartImageKind(part gjson.Result) geminiImagePartKind {
+	var declaredKind geminiImagePartKind
+	for _, key := range []string{"inlineData", "inline_data", "fileData", "file_data"} {
+		image := part.Get(key)
+		mimeType := image.Get("mimeType")
+		if !mimeType.Exists() {
+			mimeType = image.Get("mime_type")
+		}
+		kind := geminiImageKindForMIME(strings.ToLower(strings.TrimSpace(mimeType.String())))
+		data := image.Get("data")
+		if key == "fileData" || key == "file_data" {
+			data = image.Get("fileUri")
+			if !data.Exists() {
+				data = image.Get("file_uri")
+			}
+		} else if data.Type == gjson.String && data.Str != "" {
+			// Identify actual inline originals, including undeclared or mislabeled
+			// raster/SVG formats, using the existing bounded image detector.
+			if format, ok := imagecontent.DetectBase64(data.Str); ok {
+				if format.MIME == ImageSVGContentType {
+					return geminiImagePartSVG
+				}
+				return geminiImagePartRaster
+			}
+		}
+		if declaredKind == geminiImagePartNone && data.Type == gjson.String && strings.TrimSpace(data.Str) != "" {
+			declaredKind = kind
+		}
+	}
+	return declaredKind
+}
+
+func geminiImageKindForMIME(mimeType string) geminiImagePartKind {
+	if mimeType == ImageSVGContentType {
+		return geminiImagePartSVG
+	}
+	if isGeminiInlineImageMIMEType(mimeType) || mimeType == "image/avif" {
+		return geminiImagePartRaster
+	}
+	return geminiImagePartNone
 }
 
 func geminiPartIsImage(part gjson.Result) bool {
@@ -136,28 +197,4 @@ func geminiPartIsImage(part gjson.Result) bool {
 		}
 	}
 	return false
-}
-
-// The async task may deliver formats (or mislabeled inline images) beyond the
-// original declaration-based count. Keep existing counts and only add real,
-// non-thought image candidates using a bounded prefix of the original payload.
-func countGeminiAsyncImageParts(candidates gjson.Result, svgTask bool) int {
-	count := 0
-	candidates.ForEach(func(_, candidate gjson.Result) bool {
-		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
-			if geminiPartIsImage(part) {
-				count++
-			} else if !part.Get("thought").Bool() {
-				for _, key := range []string{"inlineData", "inline_data"} {
-					if format, ok := imagecontent.DetectBase64(part.Get(key + ".data").String()); ok && (!svgTask || format.MIME != ImageSVGContentType) {
-						count++
-						break
-					}
-				}
-			}
-			return true
-		})
-		return true
-	})
-	return count
 }

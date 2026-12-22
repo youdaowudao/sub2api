@@ -4,6 +4,7 @@ package handler
 
 import (
 	"errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -23,6 +24,11 @@ func TestShouldReportOpenAIHTTPAccountFailure_SkipsRequestScopedClientErrors(t *
 	t.Run("non-request-scoped upstream error is reported as account failure", func(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		require.True(t, shouldReportOpenAIHTTPAccountFailure(c, errors.New("non-streaming openai protocol error: upstream failure")))
+	})
+
+	t.Run("video working-memory contention is not reported as account failure", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		require.False(t, shouldReportOpenAIHTTPAccountFailure(c, openaivideo.NewMemoryLimitError()))
 	})
 
 	t.Run("nil error is not reported", func(t *testing.T) {

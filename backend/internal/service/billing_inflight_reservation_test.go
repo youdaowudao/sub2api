@@ -530,3 +530,15 @@ func TestInflightEstimate_AccountMappingNoNegativeCaching(t *testing.T) {
 	require.True(t, priced, "new mapping (incl. wildcard) visible on next request")
 	require.Greater(t, est, 0.0)
 }
+
+func TestInflightEstimateNanoBanana3ImageTier(t *testing.T) {
+	groupID := int64(30)
+	group := &Group{ID: groupID, Platform: PlatformGemini, RateMultiplier: 1}
+	svc := newInflightEstimateGateway(t, nil)
+	key := &APIKey{User: &User{ID: 1}, GroupID: &groupID, Group: group}
+	est, priced := svc.EstimateInflightReservation(context.Background(), key, InflightEstimateRequest{
+		Model: "gemini-nano-banana-3", Kind: InflightEstimateImage, Units: 1,
+	})
+	require.True(t, priced)
+	require.InDelta(t, 0.3402, est, 1e-12)
+}

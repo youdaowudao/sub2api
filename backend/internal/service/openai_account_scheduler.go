@@ -2276,7 +2276,10 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	previousResponseCanMove bool,
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
-	excludedIDs = s.userAccountBlocks.withExcludedAccounts(ctx, excludedIDs)
+	excludedIDs, err := s.userAccountBlocks.withExcludedAccounts(ctx, excludedIDs)
+	if err != nil {
+		return nil, OpenAIAccountScheduleDecision{}, err
+	}
 	guard := conversationGuardFromContext(ctx)
 	if guard == nil || len(guard.failures) == 0 || !guard.settings.Enabled {
 		return s.selectAccountWithProxyFallback(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)

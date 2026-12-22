@@ -84,7 +84,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		if _, matched, _ := openaivideo.Reference(body); matched &&
 			(h.openAIGatewayService.IsCodexVideoReadBridgeEnabled(c.Request.Context(), nil, apiKey) ||
 				h.openAIGatewayService.IsCodexVideoReadBridgeEnabledForAPIKey(c.Request.Context(), apiKey)) {
-			h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "video_read requires an OpenAI OAuth group")
+			h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "video_read requires an OpenAI OAuth or video_read-enabled API key group")
 			return
 		}
 	}
@@ -133,6 +133,11 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		requestCtx = service.WithOpenAIImageGenerationIntent(requestCtx)
 	}
 	c.Request = c.Request.WithContext(requestCtx)
+	// The reservation only rates image tokens for explicit generation, not a
+	// passive namespace declaration accepted by the broader routing intent.
+	imageEstimateIntent := h.billingCacheService != nil && h.billingCacheService.InflightReservationEnabled() &&
+		service.OpenAIImageGenerationIntentFromContext(requestCtx) &&
+		service.IsExplicitImageGenerationIntentValidated("/v1/responses", reqModel, body)
 
 	// 解析渠道级模型映射
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(requestCtx, groupID, reqModel)
@@ -259,7 +264,9 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 
 		if !reservePerAttempt {
 			// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
-			inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
+			estimate := geminiCompatInflightEstimate(c, h.billingCacheService, group, reqModel, body)
+			estimate.ImageOutput = estimate.ImageOutput || imageEstimateIntent
+			inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, estimate)
 			if err != nil {
 				reqLog.Info("gateway.responses.inflight_reservation_rejected", zap.Error(err))
 				status, code, message, retryAfter := billingErrorDetails(err)
@@ -601,7 +608,15 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			if account.Platform == service.PlatformGemini {
 				estimateBody = prepared.Body
 			}
-			attemptInflightRelease, err = reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, estimateBody))
+			estimate := tokenInflightEstimate(reqModel, estimateBody)
+			estimate.ImageOutput = imageEstimateIntent
+			if account.Platform == service.PlatformGemini && h.billingCacheService != nil && h.billingCacheService.InflightReservationEnabled() {
+				estimate.ImageEndpoint = true
+				imageSize, imageOutput := service.GeminiImageReservationIntent(reqModel, estimateBody)
+				estimate.ImageSize = imageSize
+				estimate.ImageOutput = estimate.ImageOutput || imageOutput
+			}
+			attemptInflightRelease, err = reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, estimate)
 			if err != nil {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()

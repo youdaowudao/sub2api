@@ -63,11 +63,34 @@ func (t *VideoRelayTask) RetentionState(now time.Time) (string, *int64) {
 	return t.StorageState, &unix
 }
 
-func (s *VideoRelayService) storageBinding() *VideoRelayStorageBinding {
+func (s *VideoRelayService) storageBinding(contexts ...context.Context) *VideoRelayStorageBinding {
 	if s.storage == nil {
 		return nil
 	}
+	ctx := context.Background()
+	if len(contexts) != 0 {
+		ctx = contexts[0]
+	}
 	snapshot := s.storage.VideoStorageSnapshot()
+	if s.storage.sharedWorkers {
+		// The optional storage lookup shares the settlement context. Leave the
+		// existing tracker billing allowance (business TTL minus upstream TTL)
+		// available for the financial transaction and skip a busy or slow load.
+		budget := time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)-(videoRelayBusinessTTL-videoRelayUpstreamTTL))
+		}
+		if budget <= 0 || ctx.Err() != nil {
+			return nil
+		}
+		loadCtx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		var err error
+		snapshot, err = s.storage.loadVideoStorage(loadCtx, true)
+		if err != nil || loadCtx.Err() != nil {
+			return nil
+		}
+	}
 	if snapshot == nil || !snapshot.Enabled || snapshot.Store == nil {
 		return nil
 	}

@@ -52,7 +52,7 @@ func (h *AsyncImageHandler) SubmitWithFrontendURL(c *gin.Context, frontendURL st
 		imageTaskError(c, service.ErrImageTasksDisabled)
 		return
 	}
-	binding, err := h.tasks.ResolveForSubmit()
+	binding, err := h.tasks.ResolveForSubmit(c.Request.Context())
 	if err != nil {
 		imageTaskError(c, err)
 		return
