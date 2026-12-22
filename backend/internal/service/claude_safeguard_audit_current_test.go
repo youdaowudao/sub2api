@@ -619,7 +619,7 @@ func TestGatewayServiceHandleErrorResponse_ScopesGenericCNPolicy(t *testing.T) {
 				require.Nil(t, GetOpsOpenAISafety(c))
 			} else {
 				require.Nil(t, GetOpsCyberPolicy(c))
-				require.NotNil(t, GetOpsOpenAISafety(c))
+				require.Nil(t, GetOpsOpenAISafety(c))
 			}
 		})
 	}

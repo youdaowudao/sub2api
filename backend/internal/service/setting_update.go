@@ -54,9 +54,7 @@ func (s *SettingService) UpdateSettingsOmitting(ctx context.Context, settings *S
 	}
 	omitted.dropFrom(updates)
 
-	s.settingsWriteMu.Lock()
-	defer s.settingsWriteMu.Unlock()
-	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
+	if err := s.writeSystemSettings(ctx, updates); err != nil {
 		return err
 	}
 	s.refreshCachedSettingsAfterWrite(ctx, settings, omitted)
@@ -95,9 +93,7 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx contex
 	}
 	omitted.dropFrom(updates)
 
-	s.settingsWriteMu.Lock()
-	defer s.settingsWriteMu.Unlock()
-	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
+	if err := s.writeSystemSettings(ctx, updates); err != nil {
 		return err
 	}
 	// A complete pre-image-limit form already has a snapshot of its only missing
@@ -111,6 +107,19 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx contex
 		return nil
 	}
 	s.refreshCachedSettingsAfterWrite(ctx, settings, omitted)
+	return nil
+}
+
+// Serialize the successful database write and its IP policy publication with
+// the one-time worker handoff. The subsequent general cache refresh may wait
+// on a slow read and must remain independent of other administrator saves.
+func (s *SettingService) writeSystemSettings(ctx context.Context, updates map[string]string) error {
+	s.settingsWriteMu.Lock()
+	defer s.settingsWriteMu.Unlock()
+	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
+		return err
+	}
+	s.publishForwardedIPValues(updates)
 	return nil
 }
 
@@ -913,9 +922,6 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings, capture
 	} else {
 		// Partial/omitted payload: clear cache so the next hot-path read reloads from DB.
 		accountSchedulingThresholdsCache.Store(&cachedAccountSchedulingThresholds{})
-	}
-	if s.cfg != nil {
-		s.cfg.SetForwardedClientIPSettings(settings.APIKeyACLTrustForwardedIP, settings.ForwardedClientIPHeaders)
 	}
 	// codex_cli_only 加固策略缓存：设置更新后强制下次重载（涉及 4 个键 + JSON 解析，直接置过期）。
 	s.codexRestrictionPolicySF.Forget("codex_restriction_policy")

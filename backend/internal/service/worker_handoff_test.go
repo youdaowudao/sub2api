@@ -216,7 +216,7 @@ func TestHandoffSettingsWaitForLocalSaveBeforeReading(t *testing.T) {
 	require.NoError(t, <-reloaded)
 	confirmed := cfg.ForwardedClientIPSettings()
 	require.False(t, confirmed.TrustForwardedIP)
-	require.Equal(t, []string{"X-Other-IP"}, confirmed.Headers)
+	require.Equal(t, []string{"X-Other-Ip"}, confirmed.Headers)
 }
 
 func TestHandoffLocalImagesDoNotDependOnInvalidVideoBackup(t *testing.T) {
@@ -590,4 +590,25 @@ func TestHandoffReconcilesLocalToS3AfterPartialInventorySuccess(t *testing.T) {
 	require.Equal(t, root, original.uploader.localStore.root)
 	require.DirExists(t, root)
 	require.True(t, settings.VideoStorageSnapshot().Enabled)
+}
+
+func TestSettingsWritePublishesOnlyPresentForwardedIPKeys(t *testing.T) {
+	ctx := context.Background()
+	repo := &panelRateLimitSettingRepo{values: map[string]string{
+		SettingKeyAPIKeyACLTrustForwardedIP: "true",
+		SettingKeyForwardedClientIPHeaders:  `["X-Old-IP"]`,
+	}}
+	cfg := &config.Config{}
+	cfg.SetForwardedClientIPSettings(true, []string{"X-Old-IP"})
+	s := NewSettingService(repo, cfg)
+	require.NoError(t, s.UpdateSettingsOmitting(ctx, &SystemSettings{ForwardedClientIPHeaders: []string{"X-New-IP"}}, OmittedSettingKeys{
+		SettingKeyAPIKeyACLTrustForwardedIP: {},
+	}))
+	require.True(t, cfg.ForwardedClientIPSettings().TrustForwardedIP)
+	require.Equal(t, []string{"X-New-Ip"}, cfg.ForwardedClientIPSettings().Headers)
+	require.NoError(t, s.UpdateSettingsOmitting(ctx, &SystemSettings{}, OmittedSettingKeys{
+		SettingKeyForwardedClientIPHeaders: {},
+	}))
+	require.False(t, cfg.ForwardedClientIPSettings().TrustForwardedIP)
+	require.Equal(t, []string{"X-New-Ip"}, cfg.ForwardedClientIPSettings().Headers)
 }

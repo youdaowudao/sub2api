@@ -25,6 +25,26 @@ func (s *SettingService) ReloadAfterPredecessors(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	s.publishForwardedIPValues(values)
+	var stats videoSuccessStored
+	raw := values[videoSuccessSettingKey]
+	unavailable := raw != "" && (adminaccess.DecodeStrictJSON([]byte(raw), &stats) != nil || !stats.valid() || !validStoredVideoStatsSites(stats.Sites))
+	if unavailable {
+		stats = videoSuccessStored{}
+	}
+	s.publishVideoSuccessConfig(stats, unavailable)
+	return nil
+}
+
+// Publish only the two supplied policy keys. A partial administrator save
+// retains the locally committed value of an omitted key. Caller holds
+// settingsWriteMu, so no delayed general cache refresh can overwrite this.
+func (s *SettingService) publishForwardedIPValues(values map[string]string) {
+	_, hasTrust := values[SettingKeyAPIKeyACLTrustForwardedIP]
+	_, hasHeaders := values[SettingKeyForwardedClientIPHeaders]
+	if !hasTrust && !hasHeaders {
+		return
+	}
 	if s.cfg != nil {
 		value := s.cfg.ForwardedClientIPSettings()
 		if raw, ok := values[SettingKeyAPIKeyACLTrustForwardedIP]; ok {
@@ -40,14 +60,6 @@ func (s *SettingService) ReloadAfterPredecessors(ctx context.Context) error {
 		}
 		s.cfg.SetForwardedClientIPSettings(value.TrustForwardedIP, value.Headers)
 	}
-	var stats videoSuccessStored
-	raw := values[videoSuccessSettingKey]
-	unavailable := raw != "" && (adminaccess.DecodeStrictJSON([]byte(raw), &stats) != nil || !stats.valid() || !validStoredVideoStatsSites(stats.Sites))
-	if unavailable {
-		stats = videoSuccessStored{}
-	}
-	s.publishVideoSuccessConfig(stats, unavailable)
-	return nil
 }
 
 func (s *UserAccountBlockService) ReloadAfterPredecessors(ctx context.Context) error {

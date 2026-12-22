@@ -167,7 +167,9 @@ func TestNativeTPMRecoverySettingStalePartialRefreshCannotUndoSave(t *testing.T)
 	repo := &nativeTPMRefreshRepo{upstreamBalanceSettingTestRepo: upstreamBalanceSettingTestRepo{
 		gatewayTTLSettingRepo: gatewayTTLSettingRepo{data: map[string]string{SettingKeyOpenAINativeTPMStreamRecoveryEnabled: "true"}},
 	}}
-	svc := NewSettingService(repo, &config.Config{})
+	cfg := &config.Config{}
+	cfg.SetForwardedClientIPSettings(false, []string{"X-Old-IP"})
+	svc := NewSettingService(repo, cfg)
 	old, err := svc.GetAllSettings(ctx)
 	require.NoError(t, err)
 	_, enabled := svc.GetOpenAINativeHTTPStreamSettings(ctx)
@@ -175,6 +177,8 @@ func TestNativeTPMRecoverySettingStalePartialRefreshCannotUndoSave(t *testing.T)
 	next := *old
 	next.OpenAINativeTPMStreamRecoveryEnabled = false
 	next.GeminiImageResponseReadMaxMiB = 314
+	next.APIKeyACLTrustForwardedIP = true
+	next.ForwardedClientIPHeaders = []string{"X-New-IP"}
 	repo.started, repo.release = make(chan struct{}), make(chan struct{})
 	finished := make(chan error, 1)
 	go func() {
@@ -189,5 +193,7 @@ func TestNativeTPMRecoverySettingStalePartialRefreshCannotUndoSave(t *testing.T)
 	_, enabled = svc.GetOpenAINativeHTTPStreamSettings(ctx)
 	require.False(t, enabled)
 	require.Equal(t, "false", repo.data[SettingKeyOpenAINativeTPMStreamRecoveryEnabled])
+	require.True(t, cfg.ForwardedClientIPSettings().TrustForwardedIP)
+	require.Equal(t, []string{"X-New-Ip"}, cfg.ForwardedClientIPSettings().Headers)
 	require.Equal(t, 1, repo.getMultipleCalls)
 }
