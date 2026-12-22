@@ -132,14 +132,15 @@ func TestHTTPUploadObservation(t *testing.T) {
 					o.Receive(int64(len(body)), nil)
 				}
 				w.WriteHeader(status)
-				done <- result{status, elapsedMS, requestobservation.Decode(requestobservation.Encode(o.Freeze()).(string))}
+				encoded, _ := requestobservation.Encode(o.Freeze()).(string)
+				done <- result{status, elapsedMS, requestobservation.Decode(encoded)}
 			}), deadline))
 			defer server.Close()
 			conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 2*time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			if _, err := io.WriteString(conn, "POST /responses HTTP/1.1\r\nHost: test\r\nContent-Length: 6\r\n\r\nx"); err != nil {
 				t.Fatal(err)
 			}

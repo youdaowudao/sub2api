@@ -254,7 +254,7 @@ func TestAlphaSearchHTTPClientClosedAwaitingResponse(t *testing.T) {
 	defer server.Close()
 	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 2*time.Second)
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	body := `{"model":"gpt-5.6-sol","commands":{"search_query":[{"q":"news"}]}}`
 	_, err = fmt.Fprintf(conn, "POST /v1/alpha/search HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 	require.NoError(t, err)

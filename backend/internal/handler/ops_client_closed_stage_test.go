@@ -205,7 +205,7 @@ func TestHTTPUploadClientClosedStage(t *testing.T) {
 				defer server.Close()
 				conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 2*time.Second)
 				require.NoError(t, err)
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				body := `{"model":"gpt-5.6-sol","input":"hello"}`
 				length := len(body)
 				if mode == "partial" {
