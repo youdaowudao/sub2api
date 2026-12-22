@@ -778,7 +778,10 @@ type wsLoadObservation struct {
 	ws, http bool // which registered expectation the body matched
 }
 
-type wsLoadExpect struct{ ws, http []wsLoadDigest }
+type wsLoadExpect struct {
+	ws, http []wsLoadDigest
+	wsTools  bool // the WS form went through the function-tool adapter
+}
 
 type wsLoadUpstream struct {
 	mu       sync.Mutex
@@ -806,7 +809,7 @@ func (u *wsLoadUpstream) register(key wsLoadKey, transport string, items []*wsLo
 		u.expect[key] = e
 	}
 	if transport == "ws" {
-		e.ws = digests
+		e.ws, e.wsTools = digests, rewritten
 	} else {
 		e.http = digests
 	}
@@ -887,9 +890,11 @@ func (u *wsLoadUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := fmt.Sprintf("resp_load_u%03d_t%05d_a%02d", key.user, key.turn, u.attempts[key])
 	obs := &wsLoadObservation{id: id, key: key, bytes: scanner.total, sha: hex.EncodeToString(total.Sum(nil)), items: len(scanner.items)}
 	expect := u.expect[key]
+	wantFunctionTools := false
 	if expect != nil {
 		obs.ws = wsLoadSame(expect.ws, scanner.items)
 		obs.http = wsLoadSame(expect.http, scanner.items)
+		wantFunctionTools = expect.wsTools && obs.ws && !obs.http
 	}
 	u.seen[id] = obs
 	u.arrived[key]++
@@ -909,7 +914,7 @@ func (u *wsLoadUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !json.Valid(scanner.envelope) || !gjson.GetBytes(scanner.envelope, "stream").Bool() || gjson.GetBytes(scanner.envelope, "model").String() != "gpt-5.1" {
 		u.failures("upstream envelope invalid u=%d t=%d: %.200s", key.user, key.turn, scanner.envelope)
 	}
-	if obs.ws && !obs.http && gjson.GetBytes(scanner.envelope, "tools.0.type").String() != "function" {
+	if wantFunctionTools && gjson.GetBytes(scanner.envelope, "tools.0.type").String() != "function" {
 		u.failures("upstream tools were not rewritten u=%d t=%d: %.200s", key.user, key.turn, scanner.envelope)
 	}
 
