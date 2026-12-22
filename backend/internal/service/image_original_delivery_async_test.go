@@ -109,8 +109,8 @@ func TestGeminiTaskActualMIMEAndNewCandidateCount(t *testing.T) {
 	}
 	response := geminiTaskPayload(strings.Join(parts, ","), false)
 	response.SVG = false
-	require.Equal(t, 4, countGeminiAsyncImageParts(response.body.Get("candidates"), response.SVG))
-	require.Equal(t, 1, countGeminiImageParts(response.body.Get("candidates")))
+	// Three raster originals plus one SVG are billed by max(raster, SVG).
+	require.Equal(t, 3, countGeminiImageParts(response.body.Get("candidates")))
 	originals := [][]byte{webp, avif, pngBytes, svg}
 	mimes := []string{"image/webp", "image/avif", "image/png", ImageSVGContentType}
 	extensions := []string{".webp", ".avif", ".png", ".svg"}

@@ -98,6 +98,37 @@ func tokenInflightEstimate(model string, body []byte) service.InflightEstimateRe
 	}
 }
 
+func geminiInflightEstimate(billing *service.BillingCacheService, model string, body []byte) service.InflightEstimateRequest {
+	if billing == nil || !billing.InflightReservationEnabled() {
+		return service.InflightEstimateRequest{}
+	}
+	req := tokenInflightEstimate(model, body)
+	req.ImageEndpoint = true
+	req.ImageSize, req.ImageOutput = service.GeminiImageReservationIntent(model, body)
+	return req
+}
+
+func geminiCompatInflightEstimate(c *gin.Context, billing *service.BillingCacheService, group *service.Group, model string, body []byte) service.InflightEstimateRequest {
+	req := tokenInflightEstimate(model, body)
+	if billing == nil || !billing.InflightReservationEnabled() {
+		return req
+	}
+	req.GeminiCompatible = true
+	if effectiveAPIKeyPlatformForGroup(c, group) == service.PlatformGemini {
+		req.ImageSize, req.ImageOutput = service.GeminiImageReservationIntent(model, body)
+	} else if candidates, ok := compositeAccountPoolCandidates(c); ok {
+		// Mixed candidates are priced separately. Model-name intent is checked
+		// against each actual Gemini candidate inside the estimator.
+		for _, platform := range candidates {
+			if platform == service.PlatformGemini {
+				req.ImageSize, req.ImageOutput = service.GeminiImageReservationIntent("", body)
+				break
+			}
+		}
+	}
+	return req
+}
+
 // videoReadInflightEstimate 为服务端多轮 video_read 循环估算在途预留输入（最多 5 轮 + 16 MiB 抽帧预算）。
 // 为防止小额 max_output_tokens 绕过多轮在途预留且兼容回退剥离上限的上游，统一按配置的默认输出估算。
 func videoReadInflightEstimate(model string, body []byte) service.InflightEstimateRequest {

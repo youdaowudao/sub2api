@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync/atomic"
 
@@ -118,6 +119,7 @@ type WebSearchManagerBuilder func(cfg *WebSearchEmulationConfig, proxyURLs map[i
 // SettingService 系统设置服务
 type SettingService struct {
 	videoSuccess                videoSuccessSourceState
+	sharedWorkers               bool
 	scopedAdminKeyRepo          ScopedAdminKeyRepository
 	settingRepo                 SettingRepository
 	defaultSubGroupReader       DefaultSubscriptionGroupReader
@@ -302,9 +304,10 @@ const (
 // NewSettingService 创建系统设置服务实例
 func NewSettingService(settingRepo SettingRepository, cfg *config.Config) *SettingService {
 	return &SettingService{
-		videoSuccess: videoSuccessSourceState{wake: make(chan struct{}, 1)},
-		settingRepo:  settingRepo,
-		cfg:          cfg,
+		videoSuccess:  videoSuccessSourceState{wake: make(chan struct{}, 1)},
+		sharedWorkers: os.Getenv("SUB2API_WORKER") == "1",
+		settingRepo:   settingRepo,
+		cfg:           cfg,
 	}
 }
 
@@ -320,6 +323,47 @@ func (s *SettingService) SetProxyRepository(repo ProxyRepository) {
 
 func (s *SettingService) LoadForwardedClientIPSettings(ctx context.Context) error {
 	return s.loadStartupSettings(ctx, false)
+}
+
+// ReadForwardedClientIPSettings resolves a request's security policy from the
+// shared settings row in supervised workers. A missed peer notification cannot
+// leave a permissive forwarded-header policy in force.
+func (s *SettingService) ReadForwardedClientIPSettings(ctx context.Context) (config.ForwardedClientIPSettings, error) {
+	if s == nil {
+		return config.ForwardedClientIPSettings{}, nil
+	}
+	if !s.sharedWorkers {
+		return s.cfg.ForwardedClientIPSettings(), nil
+	}
+	if s.settingRepo == nil {
+		return config.ForwardedClientIPSettings{}, fmt.Errorf("forwarded client IP settings repository unavailable")
+	}
+	values, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyAPIKeyACLTrustForwardedIP, SettingKeyForwardedClientIPHeaders})
+	if err != nil {
+		return config.ForwardedClientIPSettings{}, err
+	}
+	return forwardedClientIPSettingsFromValues(s.cfg, values), nil
+}
+
+func forwardedClientIPSettingsFromValues(cfg *config.Config, values map[string]string) config.ForwardedClientIPSettings {
+	settings := config.ForwardedClientIPSettings{}
+	if cfg != nil {
+		settings.TrustForwardedIP = cfg.Security.TrustForwardedIPForAPIKeyACL
+		settings.Headers = cfg.Security.ForwardedClientIPHeaders
+	}
+	if value, ok := values[SettingKeyAPIKeyACLTrustForwardedIP]; ok {
+		settings.TrustForwardedIP = value == "true"
+	}
+	if value, ok := values[SettingKeyForwardedClientIPHeaders]; ok {
+		headers, err := parseForwardedClientIPHeadersSetting(value)
+		if err != nil {
+			// A read succeeded, but the stored header list is malformed. Match
+			// startup recovery: only Gin's trusted-proxy chain is authoritative.
+			return config.ForwardedClientIPSettings{Headers: []string{}}
+		}
+		settings.Headers = headers
+	}
+	return settings
 }
 
 func (s *SettingService) loadStartupSettings(ctx context.Context, includeVideo bool) error {

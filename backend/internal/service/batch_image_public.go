@@ -946,7 +946,10 @@ func batchImageRepeatSuffixWidth(count int) int {
 }
 
 func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, owner BatchImageOwner, requestedProvider, model string) (BatchImageProvider, *Account, error) {
-	blocked := s.userAccountBlocks.BlockedAccountIDs(owner.UserID)
+	blocked, err := s.userAccountBlocks.ReadBlockedAccountIDs(ctx, owner.UserID)
+	if err != nil {
+		return nil, nil, err
+	}
 	var reusableAccounts []Account
 	var reusablePlatform string
 	for _, providerName := range batchImageProviderSelectionOrder(requestedProvider) {
@@ -1338,6 +1341,7 @@ func defaultBatchImageModelCandidates() []string {
 		"gemini-3.1-flash-image",
 		"gemini-3.1-flash-image-preview",
 		"gemini-3.1-flash-lite-image",
+		"gemini-nano-banana-3",
 	}
 }
 

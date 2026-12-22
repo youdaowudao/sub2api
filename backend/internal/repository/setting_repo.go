@@ -145,7 +145,14 @@ func (r *settingRepository) CompareAndSetImageStorageConfig(ctx context.Context,
 }
 
 func compareAndSetImageStorageConfig(ctx context.Context, client *ent.Client, previous *time.Time, revision time.Time, value string) (bool, error) {
-	const key = "image_storage_config"
+	return compareAndSetSettingRevision(ctx, client, "image_storage_config", previous, revision, value)
+}
+
+func (r *settingRepository) CompareAndSetVideoSuccessConfig(ctx context.Context, previous *time.Time, revision time.Time, value string) (bool, error) {
+	return compareAndSetSettingRevision(ctx, r.client, "video_success_source", previous, revision, value)
+}
+
+func compareAndSetSettingRevision(ctx context.Context, client *ent.Client, key string, previous *time.Time, revision time.Time, value string) (bool, error) {
 	query := `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING`
 	args := []any{key, value, revision}
 	if previous != nil {

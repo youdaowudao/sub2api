@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -26,6 +27,17 @@ func (s *imageTaskMemoryStore) Save(_ context.Context, task *ImageTaskRecord, tt
 	s.task = &copy
 	s.ttl = ttl
 	return nil
+}
+
+func (s *imageTaskMemoryStore) CompareAndSwap(ctx context.Context, before, after *ImageTaskRecord, ttl time.Duration) (bool, error) {
+	if !reflect.DeepEqual(s.task, before) {
+		return false, nil
+	}
+	if ttl == 0 {
+		ttl = s.ttl
+	}
+	err := s.Save(ctx, after, ttl)
+	return err == nil, err
 }
 
 func (s *imageTaskMemoryStore) Get(_ context.Context, _ string) (*ImageTaskRecord, error) {
@@ -66,6 +78,22 @@ func TestImageTaskServiceLifecycleAndOwnership(t *testing.T) {
 	require.Equal(t, "https://example.test/image.png", completed.ImageURL)
 	require.JSONEq(t, string(result), string(completed.Result))
 	require.NotNil(t, completed.CompletedAt)
+}
+
+func TestImageTaskServiceLateFailurePreservesTerminalResult(t *testing.T) {
+	store := &imageTaskMemoryStore{}
+	svc := NewImageTaskServiceWithOptions(store, time.Hour, time.Minute)
+	ctx := context.Background()
+	owner := ImageTaskOwner{UserID: 1, APIKeyID: 2}
+	created, err := svc.Create(ctx, owner)
+	require.NoError(t, err)
+	require.NoError(t, svc.Complete(ctx, created.ID, 200, json.RawMessage(`{"data":[{"url":"https://image.example.test/original.png"}]}`)))
+	before, err := svc.Get(ctx, owner, created.ID)
+	require.NoError(t, err)
+	require.NoError(t, svc.Fail(ctx, created.ID, 504, imageTaskErrorJSON("timeout_error", "late failure")))
+	after, err := svc.Get(ctx, owner, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }
 
 func TestImageTaskServiceInvalidResultBecomesFailed(t *testing.T) {

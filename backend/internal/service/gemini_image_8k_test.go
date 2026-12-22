@@ -19,7 +19,7 @@ func TestGeminiNative8KObservedImage(t *testing.T) {
 	}{
 		{"observed", PlatformGemini, "nano-banana-3", image, "8K"},
 		{"fallback count only", PlatformGemini, "gemini-3-pro-image", geminiImageResponse(`{"text":"blocked"}`), "2K"},
-		{"antigravity key", PlatformAntigravity, "nano-banana-3", image, "2K"},
+		{"antigravity key", PlatformAntigravity, "nano-banana-3", image, "8K"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, _ := newGeminiSkippedWriteService(http.StatusOK, tc.response)
@@ -44,7 +44,7 @@ func TestGeminiNative8KObservedImage(t *testing.T) {
 }
 
 func TestGemini8KCompatibilityUnchanged(t *testing.T) {
-	require.Equal(t, "2K", normalizeOpenAIImageSizeTier("8K"))
+	require.Equal(t, "8K", normalizeOpenAIImageSizeTier("8K"))
 	svc, _ := newGeminiSkippedWriteService(http.StatusOK, geminiImageResponse(`{"text":"ok"}`))
 	c := newGeminiImageTestContext(t)
 	c.Request.URL.Path = "/v1/messages"
@@ -56,13 +56,13 @@ func TestGemini8KCompatibilityUnchanged(t *testing.T) {
 	require.Equal(t, "2K", result.ImageSize)
 }
 
-func TestGemini8KGroupUses4KPrice(t *testing.T) {
+func TestGemini8KGroupWithoutTierUsesModelPrice(t *testing.T) {
 	svc := newGatewayRecordUsageServiceForTest(nil, nil, nil)
 	price2K := 0.12
 	for _, price4K := range []float64{0.27, 0} {
 		key := &APIKey{Group: &Group{ID: 1, ImagePrice2K: &price2K, ImagePrice4K: &price4K}}
 		cost := svc.calculateImageCost(context.Background(), &ForwardResult{ImageCount: 1, ImageSize: "8K"}, key, "nano-banana-3", 1)
-		require.Equal(t, price4K, cost.ActualCost)
+		require.InDelta(t, 0.3402, cost.ActualCost, 1e-9)
 	}
 }
 
@@ -72,7 +72,7 @@ func TestGemini8KPriceCards(t *testing.T) {
 	result := &ForwardResult{ImageCount: 1, ImageSize: "8K"}
 	group := &Group{ID: 1}
 	key := &APIKey{Group: group}
-	require.InDelta(t, 0.268, svc.calculateImageCost(context.Background(), result, key, model, 1).ActualCost, 1e-9)
+	require.InDelta(t, 0.3402, svc.calculateImageCost(context.Background(), result, key, model, 1).ActualCost, 1e-9)
 	standard, high, zero, flat := 0.25, 0.45, 0.0, 0.11
 	for _, source := range []string{"group", "channel"} {
 		for _, tc := range []struct {
@@ -81,8 +81,8 @@ func TestGemini8KPriceCards(t *testing.T) {
 			price   *float64
 			want    float64
 		}{
-			{"missing", false, nil, standard},
-			{"unset", true, nil, standard},
+			{"missing", false, nil, flat},
+			{"unset", true, nil, flat},
 			{"explicit", true, &high, high},
 			{"zero uses default", true, &zero, flat},
 		} {

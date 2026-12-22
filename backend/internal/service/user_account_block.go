@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"maps"
+	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -38,6 +40,18 @@ type UserAccountBlockCache interface {
 	ListUserAccountBlocks(context.Context) ([]UserAccountBlockRecord, error)
 }
 
+// A revision and its records must be read atomically. A successful shared
+// mutation changes the revision in the same Redis operation as the hash.
+type userAccountBlockRevisionCache interface {
+	UserAccountBlockRevision(context.Context) (string, error)
+	UserAccountBlockSnapshot(context.Context) (string, []UserAccountBlockRecord, error)
+}
+
+type userAccountBlockSnapshot struct {
+	revision string
+	byUser   map[int64]map[int64]UserAccountBlockRecord
+}
+
 type UserAccountBlockItem struct {
 	UserID    int64     `json:"user_id"`
 	AccountID int64     `json:"account_id"`
@@ -52,6 +66,9 @@ type UserAccountBlockService struct {
 	blocksMu       sync.RWMutex
 	blocksByUser   map[int64]map[int64]UserAccountBlockRecord
 	now            func() time.Time
+	sharedWorkers  bool
+	sharedMu       sync.Mutex
+	sharedSnapshot atomic.Pointer[userAccountBlockSnapshot]
 
 	recoveryMu     sync.Mutex
 	recoveryCancel context.CancelFunc
@@ -61,7 +78,8 @@ type UserAccountBlockService struct {
 func NewUserAccountBlockService(cache UserAccountBlockCache, settingService *SettingService) *UserAccountBlockService {
 	return &UserAccountBlockService{
 		cache: cache, settingService: settingService, now: time.Now,
-		blocksByUser: make(map[int64]map[int64]UserAccountBlockRecord),
+		blocksByUser:  make(map[int64]map[int64]UserAccountBlockRecord),
+		sharedWorkers: os.Getenv("SUB2API_WORKER") == "1",
 	}
 }
 
@@ -70,6 +88,9 @@ const userAccountBlockRecoveryWindow = MaxUserAccountBlockDurationHours * time.H
 // StartRecovery waits briefly for the first read. The same worker continues
 // through timeouts and stops on the first successful replacement of the list.
 func (s *UserAccountBlockService) StartRecovery(startupWait time.Duration) {
+	if s.sharedWorkers {
+		return // supervised selection reads the authoritative revision itself
+	}
 	s.recoveryMu.Lock()
 	if s.recoveryDone != nil {
 		s.recoveryMu.Unlock()
@@ -253,11 +274,13 @@ func (s *UserAccountBlockService) BlockedAccountIDs(userID int64) map[int64]stru
 	}
 	s.blocksMu.RLock()
 	defer s.blocksMu.RUnlock()
-	accounts := s.blocksByUser[userID]
+	return activeUserAccountBlockIDs(s.blocksByUser[userID], s.now().Unix())
+}
+
+func activeUserAccountBlockIDs(accounts map[int64]UserAccountBlockRecord, now int64) map[int64]struct{} {
 	if len(accounts) == 0 {
 		return nil
 	}
-	now := s.now().Unix()
 	var ids map[int64]struct{}
 	for id, record := range accounts {
 		if record.ExpiresAt <= now {
@@ -271,13 +294,53 @@ func (s *UserAccountBlockService) BlockedAccountIDs(userID int64) map[int64]stru
 	return ids
 }
 
-func (s *UserAccountBlockService) withExcludedAccounts(ctx context.Context, excluded map[int64]struct{}) map[int64]struct{} {
-	blocked := s.BlockedAccountIDs(UserAccountBlockUserIDFromContext(ctx))
+// ReadBlockedAccountIDs uses the Redis revision on each supervised selection.
+// A failed read cannot authorize a request against an outdated block list.
+func (s *UserAccountBlockService) ReadBlockedAccountIDs(ctx context.Context, userID int64) (map[int64]struct{}, error) {
+	if s == nil || userID <= 0 || !s.sharedWorkers {
+		return s.BlockedAccountIDs(userID), nil
+	}
+	cache, ok := s.cache.(userAccountBlockRevisionCache)
+	if !ok {
+		return nil, infraerrors.ServiceUnavailable("USER_ACCOUNT_BLOCK_UNAVAILABLE", "could not verify account blocks")
+	}
+	revision, err := cache.UserAccountBlockRevision(ctx)
+	if err != nil {
+		return nil, infraerrors.ServiceUnavailable("USER_ACCOUNT_BLOCK_UNAVAILABLE", "could not verify account blocks").WithCause(err)
+	}
+	snapshot := s.sharedSnapshot.Load()
+	if snapshot == nil || revision == "" || snapshot.revision != revision {
+		s.sharedMu.Lock()
+		defer s.sharedMu.Unlock()
+		snapshot = s.sharedSnapshot.Load()
+		if snapshot == nil || revision == "" || snapshot.revision != revision {
+			revision, records, err := cache.UserAccountBlockSnapshot(ctx)
+			if err != nil {
+				return nil, infraerrors.ServiceUnavailable("USER_ACCOUNT_BLOCK_UNAVAILABLE", "could not verify account blocks").WithCause(err)
+			}
+			snapshot = &userAccountBlockSnapshot{revision: revision, byUser: make(map[int64]map[int64]UserAccountBlockRecord)}
+			for _, record := range records {
+				if snapshot.byUser[record.UserID] == nil {
+					snapshot.byUser[record.UserID] = make(map[int64]UserAccountBlockRecord)
+				}
+				snapshot.byUser[record.UserID][record.AccountID] = record
+			}
+			s.sharedSnapshot.Store(snapshot)
+		}
+	}
+	return activeUserAccountBlockIDs(snapshot.byUser[userID], s.now().Unix()), nil
+}
+
+func (s *UserAccountBlockService) withExcludedAccounts(ctx context.Context, excluded map[int64]struct{}) (map[int64]struct{}, error) {
+	blocked, err := s.ReadBlockedAccountIDs(ctx, UserAccountBlockUserIDFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
 	if len(blocked) == 0 {
-		return excluded
+		return excluded, nil
 	}
 	maps.Copy(blocked, excluded)
-	return blocked
+	return blocked, nil
 }
 
 type userAccountBlockUserIDKey struct{}

@@ -24,7 +24,8 @@ func TestProvideServiceBuildInfo(t *testing.T) {
 }
 
 func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
-	require.NotPanics(t, testServerCleanup(nil, nil))
+	cleanup := testServerCleanup(nil, nil)
+	require.NotPanics(t, func() { cleanup(); cleanup() })
 }
 
 type videoRelayCleanupProbe struct {
@@ -51,6 +52,16 @@ func (driver *videoRelayCleanupDriver) Close() error {
 }
 
 func TestProvideCleanupWaitsForVideoTrackingBeforeClosingEnt(t *testing.T) {
+	for _, backgroundDrain := range []bool{false, true} {
+		name := "direct_cleanup"
+		if backgroundDrain {
+			name = "background_drain_then_cleanup"
+		}
+		t.Run(name, func(t *testing.T) { testVideoTrackingLifecycle(t, backgroundDrain) })
+	}
+}
+
+func testVideoTrackingLifecycle(t *testing.T, backgroundDrain bool) {
 	probe := &videoRelayCleanupProbe{
 		started: make(chan struct{}), canceled: make(chan struct{}), released: make(chan struct{}),
 	}
@@ -63,15 +74,30 @@ func TestProvideCleanupWaitsForVideoTrackingBeforeClosingEnt(t *testing.T) {
 		}
 		tracker.Stop()
 	})
-	cleanup := testServerCleanup(ent.NewClient(ent.Driver(driver)), tracker)
+	lifecycle := testServerLifecycle(ent.NewClient(ent.Driver(driver)), tracker)
 	select {
 	case <-probe.started:
 	case <-time.After(time.Second):
 		t.Fatal("video tracking did not start its database call")
 	}
+	var bgDone chan struct{}
+	if backgroundDrain {
+		bgDone = make(chan struct{})
+		go func() { lifecycle.StopBackground(); close(bgDone) }()
+		select {
+		case <-probe.canceled:
+		case <-time.After(time.Second):
+			t.Fatal("drain did not cancel the video background worker")
+		}
+		select {
+		case <-driver.closed:
+			t.Fatal("background drain closed request-serving DB")
+		default:
+		}
+	}
 	done := make(chan struct{})
 	go func() {
-		cleanup()
+		lifecycle.Cleanup()
 		close(done)
 	}()
 	select {
@@ -96,9 +122,21 @@ func TestProvideCleanupWaitsForVideoTrackingBeforeClosingEnt(t *testing.T) {
 	default:
 		t.Fatal("cleanup did not close the database")
 	}
+	if bgDone != nil {
+		select {
+		case <-bgDone:
+		case <-time.After(time.Second):
+			t.Fatal("cleanup did not join background stop")
+		}
+	}
+	lifecycle.Cleanup()
 }
 
 func testServerCleanup(entClient *ent.Client, tracker *service.VideoRelayTracker) func() {
+	return testServerLifecycle(entClient, tracker).Cleanup
+}
+
+func testServerLifecycle(entClient *ent.Client, tracker *service.VideoRelayTracker) *AppLifecycle {
 	cfg := &config.Config{}
 
 	oauthSvc := service.NewOAuthService(nil, nil)
@@ -129,7 +167,7 @@ func testServerCleanup(entClient *ent.Client, tracker *service.VideoRelayTracker
 	schedulerSnapshotSvc := service.NewSchedulerSnapshotService(nil, nil, nil, nil, cfg)
 	opsSystemLogSinkSvc := service.NewOpsSystemLogSink(nil)
 
-	return provideCleanup(
+	return provideAppLifecycle(
 		entClient,
 		nil, // redis
 		&service.OpsMetricsCollector{},
@@ -185,5 +223,6 @@ func testServerCleanup(entClient *ent.Client, tracker *service.VideoRelayTracker
 		tracker,
 		nil, // referenceMediaService
 		nil, // userAccountBlocks
+		nil, // imageStorageSettings
 	)
 }

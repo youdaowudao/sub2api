@@ -130,12 +130,6 @@ func (s *ImageStorageSettingService) prepareImageDirectory(dir string, create, p
 	s.mu.Lock()
 	existing := s.directories[localImageDirectoryID(dir)]
 	s.mu.Unlock()
-	if existing != nil && existing.store != nil {
-		if probe {
-			return existing.store, existing.store.probeWritable()
-		}
-		return existing.store, nil
-	}
 	for other := range others {
 		if other != dir && imageDirectoriesOverlap(other, dir) {
 			return nil, errors.New("choose a directory outside the current and previous image directories")
@@ -145,9 +139,15 @@ func (s *ImageStorageSettingService) prepareImageDirectory(dir string, create, p
 	if maxBytes <= 0 {
 		maxBytes = defaultLocalImageCapacity
 	}
-	store, err := openLocalImageStore(dir, maxBytes, create)
-	if err != nil {
-		return nil, err
+	var store *LocalImageStore
+	if existing != nil && existing.store != nil {
+		store = existing.store
+	} else {
+		var err error
+		store, err = openLocalImageStore(dir, maxBytes, create)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for other := range others {
 		if other == dir {
@@ -169,6 +169,11 @@ func (s *ImageStorageSettingService) prepareImageDirectory(dir string, create, p
 func (s *ImageStorageSettingService) attachDirectoryLocked(store *LocalImageStore) bool {
 	id := localImageDirectoryID(store.root)
 	if existing := s.directories[id]; existing != nil && existing.store != nil {
+		return true
+	}
+	if s.sharedWorkers {
+		store.sharedOwner = s
+		s.directories[id] = &imageDirectory{path: store.root, store: store}
 		return true
 	}
 	s.localQuota.Lock()
@@ -193,7 +198,7 @@ func (s *ImageStorageSettingService) restoreImageDirectories(record *imageStorag
 		s.mu.Lock()
 		existing := s.directories[id]
 		s.mu.Unlock()
-		if existing != nil && (existing.store != nil || !active) {
+		if existing != nil && (existing.store != nil || !active && !s.sharedWorkers) {
 			continue
 		}
 		store, err := s.prepareImageDirectory(path, active, active, paths)
@@ -233,7 +238,7 @@ func (s *ImageStorageSettingService) retainImageDirectories(record *imageStorage
 		}
 		seen[path] = true
 		dir := s.directories[localImageDirectoryID(path)]
-		if path != previous && dir != nil && dir.drained() {
+		if path != previous && ((s.sharedWorkers && sharedImageDirectoryDrained(path)) || (!s.sharedWorkers && dir != nil && dir.drained())) {
 			continue
 		}
 		record.PreviousDirs = append(record.PreviousDirs, path)
@@ -263,8 +268,14 @@ func (s *ImageStorageSettingService) publishImageDownloadIndexLocked(record *ima
 	s.downloadIndex.Store(index)
 }
 
-func (s *ImageStorageSettingService) openImageDirectory(id string) *LocalImageStore {
+func (s *ImageStorageSettingService) openImageDirectory(ctx context.Context, id string) *LocalImageStore {
 	index := s.downloadIndex.Load()
+	if s.sharedWorkers && (index == nil || id == "" && index.legacy == nil || id != "" && index.stores[id] == nil) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		s.refreshSharedDownloadIndex(ctx)
+		cancel()
+		index = s.downloadIndex.Load()
+	}
 	if index == nil {
 		return nil
 	}
@@ -279,7 +290,7 @@ func (s *ImageStorageSettingService) openImageDirectory(id string) *LocalImageSt
 func (s *ImageStorageSettingService) startImageDirectoryWorker() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.directoryWorker != nil {
+	if s.directoryWorker != nil || s.directoryWorkerStopped {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -316,6 +327,9 @@ func (s *ImageStorageSettingService) runImageDirectoryWorker(ctx context.Context
 }
 
 func (s *ImageStorageSettingService) needsImageDirectoryWorkerLocked() bool {
+	if s.sharedWorkers {
+		return true // a peer can select a new local directory while this worker serves requests
+	}
 	if !s.imageLoaded || !s.localQuotaReady {
 		return true
 	}
@@ -330,6 +344,10 @@ func (s *ImageStorageSettingService) needsImageDirectoryWorkerLocked() bool {
 }
 
 func (s *ImageStorageSettingService) imageDirectoryRound(ctx context.Context) {
+	if s.sharedWorkers {
+		s.sharedImageDirectoryRound(ctx)
+		return
+	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	s.mu.Lock()

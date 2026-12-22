@@ -25,7 +25,11 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 		g.RequirePrivacySet && !a.IsPrivacySet() || !a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
 		return nil, ErrVideoRelayQueuePermission
 	}
-	if _, blocked := s.gateway.userAccountBlocks.BlockedAccountIDs(claim.UserID)[a.ID]; blocked {
+	blockedIDs, err := s.gateway.userAccountBlocks.ReadBlockedAccountIDs(ctx, claim.UserID)
+	if err != nil {
+		return nil, ErrVideoRelayQueueBusy
+	}
+	if _, blocked := blockedIDs[a.ID]; blocked {
 		return nil, ErrVideoRelayQueuePermission
 	}
 	currentPolicy := videoRelayNoIPRules
@@ -33,7 +37,13 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 		if s.gateway.cfg == nil {
 			return nil, ErrVideoRelayQueuePermission
 		}
-		currentPolicy = VideoRelayIPPolicy(k, s.gateway.cfg, s.gateway.cfg.ForwardedClientIPSettings())
+		ipSettings := s.gateway.cfg.ForwardedClientIPSettings()
+		if sources.ForwardedIPSettings != nil {
+			ipSettings = forwardedClientIPSettingsFromValues(s.gateway.cfg, sources.ForwardedIPSettings)
+		} else if s.gateway.settingService != nil && s.gateway.settingService.sharedWorkers {
+			return nil, ErrVideoRelayQueueBusy
+		}
+		currentPolicy = VideoRelayIPPolicy(k, s.gateway.cfg, ipSettings)
 	}
 	if currentPolicy != payload.IPPolicy {
 		return nil, ErrVideoRelayQueuePermission
@@ -333,7 +343,7 @@ func (t *VideoRelayTracker) processQueueClaim(parent context.Context, repo Video
 				return ErrVideoRelayNoSend
 			}
 			var err error
-			route, err = s.queueRoute(ctx, claim, &payload, sources, thresholds)
+			route, err = s.queueRoute(authorizeCtx, claim, &payload, sources, thresholds)
 			if err != nil {
 				return err
 			}

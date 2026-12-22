@@ -72,6 +72,21 @@ func (a *Account) OpenAIImageTestSize() string {
 	return openAIImageSizeTestSizes[tiers[0]]
 }
 
+// The account routing setting has three existing capability buckets. The
+// additional billing tier must not change which configured accounts can serve
+// a request: dimensions above 4K used the 4K bucket, and the literal 8K label
+// used the same preference routing as other unrecognized size strings.
+func classifyOpenAIImageRoutingTier(size string) (string, bool) {
+	tier, ok := ClassifyImageBillingTier(size)
+	if tier != ImageBillingSize8K {
+		return tier, ok
+	}
+	if strings.EqualFold(strings.TrimSpace(size), ImageBillingSize8K) {
+		return "", false
+	}
+	return ImageBillingSize4K, true
+}
+
 type openAIImageSizeRoutingCtxKey struct{}
 
 type openAIImageSizePassCtxKey struct{}
@@ -198,7 +213,7 @@ func openAIImageSizeRoutingUsesPreference(ctx context.Context) bool {
 	if !ok {
 		return false
 	}
-	_, explicit := ClassifyImageBillingTier(size)
+	_, explicit := classifyOpenAIImageRoutingTier(size)
 	return !explicit
 }
 
@@ -243,7 +258,7 @@ func selectOpenAIAccountByImageSizePasses(ctx context.Context, selectFn openAIAc
 	if !ok {
 		return selectFn(ctx)
 	}
-	if tier, explicit := ClassifyImageBillingTier(size); explicit {
+	if tier, explicit := classifyOpenAIImageRoutingTier(size); explicit {
 		return selectFn(context.WithValue(ctx, openAIImageSizePassCtxKey{}, &openAIImageSizePass{tier: tier}))
 	}
 	start := time.Now()
@@ -298,7 +313,7 @@ func (s *OpenAIGatewayService) OpenAIImageSizeTierUnsupported(
 	requiredCapability OpenAIEndpointCapability,
 	requiredImageCapability OpenAIImagesCapability,
 ) (string, bool) {
-	tier, ok := ClassifyImageBillingTier(size)
+	tier, ok := classifyOpenAIImageRoutingTier(size)
 	if !ok || s == nil || s.accountRepo == nil {
 		return "", false
 	}

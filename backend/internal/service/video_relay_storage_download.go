@@ -72,7 +72,7 @@ func (s *VideoRelayService) downloadStored(ctx context.Context, task *VideoRelay
 	if task.StorageState != VideoStorageStored || task.StorageSize == nil || *task.StorageSize <= 0 || s.storage == nil {
 		return nil, nil
 	}
-	snapshot := s.storage.VideoStorageSnapshot()
+	snapshot := s.storage.videoStorageForAdmission(ctx)
 	if snapshot == nil || snapshot.Store == nil || snapshot.Target != task.StorageTarget {
 		return nil, nil
 	}

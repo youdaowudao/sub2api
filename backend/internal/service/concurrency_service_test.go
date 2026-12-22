@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -191,6 +192,20 @@ func TestCleanupStaleProcessSlots_DelegatesPrefix(t *testing.T) {
 	svc := NewConcurrencyService(cache)
 	require.NoError(t, svc.CleanupStaleProcessSlots(context.Background()))
 	require.Equal(t, RequestIDPrefix(), cache.cleanupPrefix)
+}
+
+func TestProvideConcurrencyServiceStartupSlotCleanupSwitch(t *testing.T) {
+	const supervisorSkipEnv = "SUB2API_SKIP_STARTUP_SLOT_CLEANUP"
+	t.Setenv(supervisorSkipEnv, "")
+	cfg := &config.Config{}
+	cache := &trackingConcurrencyCache{}
+	ProvideConcurrencyService(cache, nil, cfg)
+	require.Equal(t, RequestIDPrefix(), cache.cleanupPrefix, "cleans up stale slots on cold boot by default")
+
+	t.Setenv(supervisorSkipEnv, "1")
+	cache = &trackingConcurrencyCache{}
+	ProvideConcurrencyService(cache, nil, cfg)
+	require.Empty(t, cache.cleanupPrefix, "skipped automatically during hot reload via supervisor env")
 }
 
 func TestAcquireAccountSlot_Success(t *testing.T) {
