@@ -203,11 +203,38 @@ type nativeMemoryHarnessOptions struct {
 	ingressMode    string
 	moderation     bool
 	moderationGate *nativeMemoryModerationGate
+	settingsGate   *nativeMemoryModerationSettingsGate
 }
 
 type nativeMemoryModerationGate struct {
 	started chan struct{}
 	release chan struct{}
+}
+
+type nativeMemoryModerationSettingsGate struct {
+	armed   chan struct{}
+	release chan struct{}
+}
+
+type nativeMemoryModerationSettingRepo struct {
+	*contentModerationHandlerSettingRepo
+	gate *nativeMemoryModerationSettingsGate
+}
+
+func (r *nativeMemoryModerationSettingRepo) GetMultiple(ctx context.Context, keys []string) (map[string]string, error) {
+	// Keep the moderation runtime snapshot empty before the refusal. Its
+	// existing pre-request check fails open when configuration is unavailable.
+	select {
+	case <-r.gate.armed:
+	default:
+		return nil, fmt.Errorf("synthetic moderation settings unavailable before refusal")
+	}
+	select {
+	case <-r.gate.release:
+		return r.contentModerationHandlerSettingRepo.GetMultiple(ctx, keys)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 type nativeMemoryModerationRepo struct {
@@ -248,7 +275,11 @@ func newNativeMemoryHarness(t *testing.T, total, ws, connection, user, readLimit
 		upstream.captureSmall = true
 		settings := &contentModerationHandlerSettingRepo{values: map[string]string{service.SettingKeyRiskControlEnabled: "true"}}
 		moderationRepo = &contentModerationHandlerTestRepo{}
-		moderationService = service.NewContentModerationService(settings, &nativeMemoryModerationRepo{contentModerationHandlerTestRepo: moderationRepo, gate: options[0].moderationGate}, nil, nil, nil, nil, nil, nil)
+		var moderationSettings service.SettingRepository = settings
+		if options[0].settingsGate != nil {
+			moderationSettings = &nativeMemoryModerationSettingRepo{contentModerationHandlerSettingRepo: settings, gate: options[0].settingsGate}
+		}
+		moderationService = service.NewContentModerationService(moderationSettings, &nativeMemoryModerationRepo{contentModerationHandlerTestRepo: moderationRepo, gate: options[0].moderationGate}, nil, nil, nil, nil, nil, nil)
 		settingService = service.NewSettingService(settings, nil)
 	}
 	upstreamServer := httptest.NewServer(http.HandlerFunc(upstream.serveWS))
@@ -660,6 +691,11 @@ func TestWSNativeMemoryModelAndModerationBody(t *testing.T) {
 	obs = h.observe(t)
 	require.Equal(t, `"gpt-5.1"`, gjson.GetBytes(obs.body, "model").Raw)
 	h.complete(t, conn, obs)
+	// Field order is unrestricted. Reuse the already-read model token even
+	// when the model follows input, and preserve the complete wire bytes.
+	lateModel := fmt.Appendf(nil, `{"type":"response.create","previous_response_id":%q,"store":false,"input":[{"type":"message","role":"user","content":"model after input"}],"model":"gpt-5.1"}`, obs.id)
+	obs = h.send(t, conn, lateModel, "ws")
+	h.complete(t, conn, obs)
 	// The compatibility rewrite materializes a different body before the
 	// BeforeRequest hook. Confirm the real moderation consumer later reads
 	// this turn's latest user content, and that the upstream gets the trigger
@@ -712,8 +748,8 @@ func TestWSNativeMemoryRetainsActualTransformedBody(t *testing.T) {
 }
 
 // A terminal refusal may leave an asynchronous audit consumer using a short
-// string borrowed out of a large image frame. Closing the connection must not
-// release that reservation until the existing audit task finishes.
+// string borrowed out of a large image frame. Closing the connection must
+// retain the source until excerpt consumption, then release it before storage.
 func TestWSNativeMemoryKeepsAuditOwnerUntilConsumed(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -725,22 +761,31 @@ func TestWSNativeMemoryKeepsAuditOwnerUntilConsumed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gate := &nativeMemoryModerationGate{started: make(chan struct{}, 1), release: make(chan struct{})}
+			settingsGate := &nativeMemoryModerationSettingsGate{armed: make(chan struct{}), release: make(chan struct{})}
 			var releaseOnce sync.Once
 			releaseAudit := func() { releaseOnce.Do(func() { close(gate.release) }) }
-			h := newNativeMemoryHarness(t, 64<<20, 48<<20, 24<<20, 32<<20, 8<<20, 15<<20, nativeMemoryHarnessOptions{moderation: true, moderationGate: gate})
+			var releaseSettingsOnce sync.Once
+			releaseSettings := func() { releaseSettingsOnce.Do(func() { close(settingsGate.release) }) }
+			h := newNativeMemoryHarness(t, 64<<20, 48<<20, 24<<20, 32<<20, 8<<20, 15<<20, nativeMemoryHarnessOptions{moderation: true, moderationGate: gate, settingsGate: settingsGate})
 			defer releaseAudit()
+			defer releaseSettings()
 			conn := h.dial(t, 1701, "audit-ownership", 101)
 			previous := h.prewarm(t, conn)
 			body := fmt.Appendf(nil, `{"type":"response.create","model":"gpt-5.1","store":false,"previous_response_id":%q,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"latest fixture prompt"},{"type":"input_image","image_url":"data:image/png;base64,%s"}]}]}`, previous, strings.Repeat("A", 32<<10))
 			obs := h.send(t, conn, body, "ws")
+			// The refusal starts an asynchronous consumer with a cold runtime
+			// snapshot. It cannot prepare the excerpt until this gate opens.
+			close(settingsGate.armed)
 			h.readFailed(t, conn, obs, tc.action)
+			h.close(t, conn)
+			require.Equal(t, int64(len(body)), h.budget.Snapshot().WSUsed, "the unread audit prompt must remain charged after socket close")
+			releaseSettings()
 			select {
 			case <-gate.started:
 			case <-time.After(3 * time.Second):
 				t.Fatal("asynchronous moderation did not reach its repository")
 			}
-			h.close(t, conn)
-			require.Equal(t, int64(len(body)), h.budget.Snapshot().WSUsed, "only the in-use audit allocation should remain charged after socket close")
+			require.Zero(t, h.budget.Snapshot().Used, "storage of the detached excerpt must not keep the original frame charged")
 			releaseAudit()
 			require.Eventually(t, func() bool {
 				logs := h.moderationRepo.logSnapshot()

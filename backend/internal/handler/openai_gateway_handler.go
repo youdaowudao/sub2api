@@ -5537,10 +5537,19 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithOwner(c *gin.Context
 	)
 	// The audit text can be a borrowed string view into the received frame.
 	// Keep its allocation charged until the asynchronous moderation consumer
-	// has redacted and persisted the excerpt, even if the socket has closed.
+	// has detached the redacted excerpt, even if the socket has closed. The
+	// persistence and notification paths only consume the detached result.
 	var promptOwner *pkghttputil.WSBodyMemoryOwner
+	var promptConsumed func()
 	if cmSvc != nil && promptExcerpt != "" {
 		promptOwner = sourceOwner.Hold()
+		if promptOwner != nil {
+			promptConsumed = func() {
+				promptExcerpt = ""
+				promptOwner.Drop()
+				promptOwner = nil
+			}
+		}
 	}
 	recordProvider := mark.EffectiveProvider(accountPlatform)
 	recordAction := mark.EffectiveAction()
@@ -5568,6 +5577,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithOwner(c *gin.Context
 				Category:        recordCategory,
 				Model:           model,
 				Prompt:          promptExcerpt,
+				PromptConsumed:  promptConsumed,
 				UpstreamMessage: mark.Message,
 				UpstreamBody:    mark.Body,
 				UpstreamStatus:  mark.UpstreamStatus,
@@ -5576,6 +5586,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithOwner(c *gin.Context
 			})
 		}
 		promptExcerpt = ""
+		// Early return before extracting the excerpt also ends consumption.
 		promptOwner.Drop()
 		if forwardErrored && gwSvc != nil {
 			gwSvc.RecordCyberPolicyUsageLog(ctx, service.CyberPolicyUsageInput{
@@ -5675,9 +5686,21 @@ func recordOpenAISafetyIfMarkedWithOwner(cmSvc *service.ContentModerationService
 	var promptOwner *pkghttputil.WSBodyMemoryOwner
 	if in.Prompt != "" {
 		promptOwner = sourceOwner.Hold()
+		if promptOwner != nil {
+			in.PromptConsumed = func() {
+				in.Prompt = ""
+				in.PromptConsumed = nil
+				promptOwner.Drop()
+				promptOwner = nil
+			}
+		}
 	}
 	go func() {
-		defer promptOwner.Drop()
+		defer func() {
+			in.Prompt = ""
+			in.PromptConsumed = nil
+			promptOwner.Drop()
+		}()
 		ctx, cancel := context.WithTimeout(context.Background(), imageSafetyRecordTimeout)
 		defer cancel()
 		cmSvc.RecordOpenAISafetyEvent(ctx, in)

@@ -360,9 +360,10 @@ func (m *wsMaterializer) set(body []byte, path string, value any) ([]byte, error
 
 // setMappedModel preserves the exact JSON token that the ordinary budgeted
 // setter would write. The mapping callback has already run; only the needless
-// full-body copy is skipped. Escaped, missing and changed tokens still take the
-// usual raw-field editor, with the same budgeted JSON string encoding.
-func (m *wsMaterializer) setMappedModel(body []byte, model string) ([]byte, error) {
+// full-body copy is skipped. modelField is the already-read model token of
+// this exact body. Escaped, missing and changed tokens still take the usual
+// raw-field editor, with the same budgeted JSON string encoding.
+func (m *wsMaterializer) setMappedModel(body []byte, model string, modelField gjson.Result) ([]byte, error) {
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -371,7 +372,7 @@ func (m *wsMaterializer) setMappedModel(body []byte, model string) ([]byte, erro
 		return m.track(nil, nil, err)
 	}
 	defer owner.Drop()
-	if bytes.Equal(rawWSPath(body, "model"), raw) {
+	if modelField.Raw == string(raw) {
 		return body, nil
 	}
 	return m.setRaw(body, "model", raw)
