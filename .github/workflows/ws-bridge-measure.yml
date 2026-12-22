@@ -213,4 +213,4 @@ jobs:
           go version | grep -q 'go1.27.5'
       - name: Unit tests of the touched path
         working-directory: backend
-        run: go test -tags=unit ./internal/service ./internal/handler ./internal/pkg/httputil
+        run: go test -p=1 -tags=unit ./internal/service ./internal/handler ./internal/pkg/httputil
