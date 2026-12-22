@@ -23,23 +23,17 @@ func (s *VideoRelayService) runStorageWorker(ctx context.Context, repo VideoRela
 			nextLoad = time.Time{}
 		default:
 		}
-		snapshot := s.storage.VideoStorageSnapshot()
-		if s.storage.sharedWorkers {
-			// A cached client may belong to a previous worker's administrative
-			// configuration. Only a confirmed shared read authorizes a new claim.
-			snapshot = nil
-		}
-		if snapshot == nil && !time.Now().Before(nextLoad) {
+		if s.storage.VideoStorageSnapshot() == nil && !time.Now().Before(nextLoad) {
 			loadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			loaded, err := s.storage.LoadVideoStorage(loadCtx)
+			_, err := s.storage.LoadVideoStorage(loadCtx)
 			cancel()
 			if err != nil {
 				nextLoad = time.Now().Add(time.Minute)
 			} else {
 				nextLoad = time.Time{}
-				snapshot = loaded
 			}
 		}
+		snapshot := s.storage.VideoStorageSnapshot()
 		var target string
 		var enabled bool
 		if snapshot != nil && snapshot.Store != nil {
@@ -50,7 +44,7 @@ func (s *VideoRelayService) runStorageWorker(ctx context.Context, repo VideoRela
 		task, err := repo.ClaimVideoStorage(claimCtx, target, enabled)
 		cancel()
 		if err == nil && task != nil {
-			s.ProcessStorageClaim(ctx, repo, task, started, snapshot)
+			s.ProcessStorageClaim(ctx, repo, task, started)
 			continue
 		}
 		if err != nil && ctx.Err() == nil {
@@ -82,7 +76,7 @@ func storageSnapshotReason(snapshot *VideoStorageSnapshot, task *VideoRelayTask,
 }
 
 // ProcessStorageClaim consumes a previously acquired database lease.
-func (s *VideoRelayService) ProcessStorageClaim(parent context.Context, repo VideoRelayStorageRepository, task *VideoRelayTask, started time.Time, admitted ...*VideoStorageSnapshot) {
+func (s *VideoRelayService) ProcessStorageClaim(parent context.Context, repo VideoRelayStorageRepository, task *VideoRelayTask, started time.Time) {
 	if task.StorageDueAt == nil || task.SettledAt == nil || task.StorageReadAt.IsZero() {
 		return
 	}
@@ -124,10 +118,7 @@ func (s *VideoRelayService) ProcessStorageClaim(parent context.Context, repo Vid
 			finish(VideoRelayStorageFinish{State: task.StorageState, Reason: task.StorageError, Version: task.StorageVersion})
 			return
 		}
-		var snapshot *VideoStorageSnapshot
-		if len(admitted) == 0 || admitted[0] != nil || !s.storage.sharedWorkers {
-			snapshot = s.storage.videoStorageForAdmission(work)
-		}
+		snapshot := s.storage.VideoStorageSnapshot()
 		if reason := storageSnapshotReason(snapshot, task, false); reason != "" {
 			finish(VideoRelayStorageFinish{State: task.StorageState, Reason: reason, Version: task.StorageVersion, RetryCleanup: true})
 			return
@@ -158,20 +149,12 @@ func (s *VideoRelayService) ProcessStorageClaim(parent context.Context, repo Vid
 
 	// A persisted PUT intent may represent an object even when the previous
 	// process never observed the PUT result. Reconcile before sending again.
-	var snapshot *VideoStorageSnapshot
-	if len(admitted) != 0 && s.storage.sharedWorkers && (task.StorageSize == nil || admitted[0] == nil) {
-		snapshot = admitted[0] // the fresh claim read suffices until transfer admission
-	} else {
-		snapshot = s.storage.videoStorageForAdmission(work)
-	}
+	snapshot := s.storage.VideoStorageSnapshot()
 	if reason := storageSnapshotReason(snapshot, task, false); reason != "" {
 		retry(reason, false)
 		return
 	}
 	if task.StorageSize != nil {
-		if work.Err() != nil {
-			return
-		}
 		head, err := snapshot.Store.Head(work, task.StorageKey)
 		if head.Body != nil {
 			_ = head.Body.Close()
@@ -239,9 +222,9 @@ func (s *VideoRelayService) ProcessStorageClaim(parent context.Context, repo Vid
 		return
 	}
 	task.StorageSize = &size
-	// Last admission point: read the shared configuration after the copy and
-	// persisted PUT intent, including any peer update during those operations.
-	snapshot = s.storage.videoStorageForAdmission(transfer)
+	// Last admission point: invalidation during the copy or CAS must not
+	// authorize a new PUT with the earlier client.
+	snapshot = s.storage.VideoStorageSnapshot()
 	if reason := storageSnapshotReason(snapshot, task, true); reason != "" {
 		retry(reason, false)
 		return

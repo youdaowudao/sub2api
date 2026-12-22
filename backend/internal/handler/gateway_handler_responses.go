@@ -732,8 +732,6 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				quotaPlatformForCyber = service.QuotaPlatform(attemptPolicy.AttemptCtx, apiKey)
 			}
 			h.recordGatewayCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, body, quotaPlatformForCyber, pricingAt, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
-		} else if actor.probe == nil && service.GetOpsOpenAISafety(c) != nil {
-			recordOpenAISafetyIfMarked(h.gatewayContentModerationService(), c, apiKey, account, reqModel, body)
 		}
 
 		// 池委派 OpenAI 网关链的结果按 OpenAI 口径入账（见 submitDelegatedOpenAIUsage）。

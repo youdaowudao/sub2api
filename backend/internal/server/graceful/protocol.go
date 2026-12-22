@@ -29,9 +29,10 @@ const (
 
 	defaultWorkerReadyTimeout = 300 * time.Second
 
-	cmdDrain         = "DRAIN"
-	cmdShutdown      = "SHUTDOWN"
-	cmdForceShutdown = "FORCE_SHUTDOWN"
+	cmdDrain              = "DRAIN"
+	cmdShutdown           = "SHUTDOWN"
+	cmdForceShutdown      = "FORCE_SHUTDOWN"
+	cmdPredecessorsExited = "PREDECESSORS_EXITED"
 
 	evtReady  = "READY"
 	evtReload = "RELOAD"
@@ -71,12 +72,13 @@ type SupervisorConfig struct {
 // Runtime manages listener inheritance and supervisor handshake inside a worker
 // (or standalone process on Windows / SUB2API_NO_SUPERVISOR=1).
 type Runtime struct {
-	listener     net.Listener
-	managedLn    *managedListener
-	supervised   bool
-	notifyReady  func() error
-	waitShutdown func() ShutdownSignal
-	closeFn      func()
+	listener           net.Listener
+	managedLn          *managedListener
+	supervised         bool
+	predecessorsExited <-chan struct{}
+	notifyReady        func() error
+	waitShutdown       func() ShutdownSignal
+	closeFn            func()
 }
 
 // managedListener coordinates two critical zero-downtime invariants with Go's net/http:
@@ -193,6 +195,15 @@ func (r *Runtime) NotifyReady() error {
 		return nil
 	}
 	return r.notifyReady()
+}
+
+// PredecessorsExited returns a one-shot notification for a replacement worker.
+// It is nil on cold startup and when the supervisor does not support the notice.
+func (r *Runtime) PredecessorsExited() <-chan struct{} {
+	if r == nil {
+		return nil
+	}
+	return r.predecessorsExited
 }
 
 // WaitShutdown blocks until the worker is instructed to drain or stop.

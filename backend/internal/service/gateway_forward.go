@@ -915,7 +915,6 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 					}
 					return nil, fmt.Errorf("claude safeguard: %s", msg)
 				}
-				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(sseErr.RawData), resp.Header.Get("x-request-id"))
 				return nil, s.sseStreamErrorEventFailover(ctx, c, account, resp, sseErr.RawData, reqModel, c.Writer.Size() != writerSizeBeforeStream)
 			}
 			// 流中断（缺失 terminal 事件、读错误、数据间隔超时等）时保留已观测到的

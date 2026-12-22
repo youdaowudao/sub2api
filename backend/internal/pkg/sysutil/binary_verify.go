@@ -94,7 +94,8 @@ func CleanSupervisorEnv(environ []string) []string {
 	for _, kv := range environ {
 		if strings.HasPrefix(kv, "SUB2API_WORKER=") ||
 			strings.HasPrefix(kv, "SUB2API_WORKER_GENERATION=") ||
-			strings.HasPrefix(kv, "SUB2API_SKIP_STARTUP_SLOT_CLEANUP=") {
+			strings.HasPrefix(kv, "SUB2API_SKIP_STARTUP_SLOT_CLEANUP=") ||
+			strings.HasPrefix(kv, PredecessorNoticeEnv+"=") {
 			continue
 		}
 		filtered = append(filtered, kv)

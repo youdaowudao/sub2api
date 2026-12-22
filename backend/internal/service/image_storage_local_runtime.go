@@ -130,6 +130,18 @@ func (s *ImageStorageSettingService) prepareImageDirectory(dir string, create, p
 	s.mu.Lock()
 	existing := s.directories[localImageDirectoryID(dir)]
 	s.mu.Unlock()
+	var store *LocalImageStore
+	if existing != nil {
+		store = existing.store
+	}
+	return s.validateImageDirectory(dir, create, probe, others, store)
+}
+
+func (s *ImageStorageSettingService) scanImageDirectory(dir string, create, probe bool, others map[string]bool) (*LocalImageStore, error) {
+	return s.validateImageDirectory(dir, create, probe, others, nil)
+}
+
+func (s *ImageStorageSettingService) validateImageDirectory(dir string, create, probe bool, others map[string]bool, store *LocalImageStore) (*LocalImageStore, error) {
 	for other := range others {
 		if other != dir && imageDirectoriesOverlap(other, dir) {
 			return nil, errors.New("choose a directory outside the current and previous image directories")
@@ -139,10 +151,7 @@ func (s *ImageStorageSettingService) prepareImageDirectory(dir string, create, p
 	if maxBytes <= 0 {
 		maxBytes = defaultLocalImageCapacity
 	}
-	var store *LocalImageStore
-	if existing != nil && existing.store != nil {
-		store = existing.store
-	} else {
+	if store == nil {
 		var err error
 		store, err = openLocalImageStore(dir, maxBytes, create)
 		if err != nil {
@@ -171,11 +180,6 @@ func (s *ImageStorageSettingService) attachDirectoryLocked(store *LocalImageStor
 	if existing := s.directories[id]; existing != nil && existing.store != nil {
 		return true
 	}
-	if s.sharedWorkers {
-		store.sharedOwner = s
-		s.directories[id] = &imageDirectory{path: store.root, store: store}
-		return true
-	}
 	s.localQuota.Lock()
 	defer s.localQuota.Unlock()
 	if store.used > math.MaxInt64-s.localQuota.used {
@@ -198,7 +202,7 @@ func (s *ImageStorageSettingService) restoreImageDirectories(record *imageStorag
 		s.mu.Lock()
 		existing := s.directories[id]
 		s.mu.Unlock()
-		if existing != nil && (existing.store != nil || !active && !s.sharedWorkers) {
+		if existing != nil && (existing.store != nil || !active) {
 			continue
 		}
 		store, err := s.prepareImageDirectory(path, active, active, paths)
@@ -238,7 +242,7 @@ func (s *ImageStorageSettingService) retainImageDirectories(record *imageStorage
 		}
 		seen[path] = true
 		dir := s.directories[localImageDirectoryID(path)]
-		if path != previous && ((s.sharedWorkers && sharedImageDirectoryDrained(path)) || (!s.sharedWorkers && dir != nil && dir.drained())) {
+		if !s.handoffPending && path != previous && dir != nil && dir.drained() {
 			continue
 		}
 		record.PreviousDirs = append(record.PreviousDirs, path)
@@ -268,14 +272,8 @@ func (s *ImageStorageSettingService) publishImageDownloadIndexLocked(record *ima
 	s.downloadIndex.Store(index)
 }
 
-func (s *ImageStorageSettingService) openImageDirectory(ctx context.Context, id string) *LocalImageStore {
+func (s *ImageStorageSettingService) openImageDirectory(id string) *LocalImageStore {
 	index := s.downloadIndex.Load()
-	if s.sharedWorkers && (index == nil || id == "" && index.legacy == nil || id != "" && index.stores[id] == nil) {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		s.refreshSharedDownloadIndex(ctx)
-		cancel()
-		index = s.downloadIndex.Load()
-	}
 	if index == nil {
 		return nil
 	}
@@ -327,10 +325,7 @@ func (s *ImageStorageSettingService) runImageDirectoryWorker(ctx context.Context
 }
 
 func (s *ImageStorageSettingService) needsImageDirectoryWorkerLocked() bool {
-	if s.sharedWorkers {
-		return true // a peer can select a new local directory while this worker serves requests
-	}
-	if !s.imageLoaded || !s.localQuotaReady {
+	if s.handoffPending || !s.imageLoaded || !s.localQuotaReady {
 		return true
 	}
 	selection := s.localSelection(s.imageRecord)
@@ -344,16 +339,30 @@ func (s *ImageStorageSettingService) needsImageDirectoryWorkerLocked() bool {
 }
 
 func (s *ImageStorageSettingService) imageDirectoryRound(ctx context.Context) {
-	if s.sharedWorkers {
-		s.sharedImageDirectoryRound(ctx)
-		return
-	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	s.mu.Lock()
 	record, loaded, ready := s.imageRecord, s.imageLoaded, s.localQuotaReady
 	wasLoaded, wasReady := loaded, ready
+	pending, exited, configurationReady, invalidRecord := s.handoffPending, s.predecessorsExited, s.handoffConfigReady, s.handoffInvalidRecord
 	s.mu.Unlock()
+	if pending && exited {
+		if invalidRecord {
+			loadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_ = s.reloadHandoffStorageLocked(loadCtx)
+			cancel()
+			s.mu.Lock()
+			record, configurationReady = s.imageRecord, s.handoffConfigReady
+			s.mu.Unlock()
+		}
+		if configurationReady {
+			s.inventoryAfterPredecessors(record)
+		}
+		return
+	}
+	if pending && loaded && ready {
+		return
+	}
 	if !loaded && s.pendingWrite == nil {
 		loadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		var err error
@@ -385,7 +394,9 @@ func (s *ImageStorageSettingService) imageDirectoryRound(ctx context.Context) {
 		}
 	}
 	s.mu.Unlock()
-	for _, store := range stores {
-		store.cleanup(time.Now())
+	if !pending {
+		for _, store := range stores {
+			store.cleanup(time.Now())
+		}
 	}
 }

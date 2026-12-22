@@ -116,27 +116,28 @@ func (s *ImageStorageSettingService) readAdminImageStorage(ctx context.Context) 
 		return nil, nil, err
 	}
 	if pending := s.pendingWrite; pending != nil && !sameImageStorageVersion(row, pending.previous) {
-		if row != nil && row.UpdatedAt.Equal(pending.revision) && row.Value == pending.value {
-			s.publishImageStorage(pending.record, pending.store)
-		} else {
-			ready := s.restoreImageDirectories(record, nil)
-			s.mu.Lock()
-			s.localQuotaReady = ready
-			s.mu.Unlock()
-			s.publishImageStorage(record, nil)
-		}
+		s.publishConfirmedImageStorageWrite(row, record, pending)
 		s.finishImageVideoChange(s.videoSettingsChangedFromPending(record))
 		s.pendingWrite = nil
 	}
 	return row, record, nil
 }
 
-func (s *ImageStorageSettingService) GetWithSelection(ctx context.Context) (*ImageStorageSettings, ImageStorageSelection, error) {
-	unlock, err := s.lockImageStorageIfShared(ctx)
-	if err != nil {
-		return nil, ImageStorageSelection{}, ErrImageTaskUnavailable.WithCause(err)
+// Caller holds saveMu and has confirmed that the row differs from the
+// pre-write revision. Reuse a staged directory when our write won.
+func (s *ImageStorageSettingService) publishConfirmedImageStorageWrite(row *Setting, record *imageStorageRecord, pending *pendingImageStorageWrite) {
+	if row != nil && row.UpdatedAt.Equal(pending.revision) && row.Value == pending.value {
+		s.publishImageStorage(pending.record, pending.store)
+	} else {
+		ready := s.restoreImageDirectories(record, nil)
+		s.mu.Lock()
+		s.localQuotaReady = ready
+		s.mu.Unlock()
+		s.publishImageStorage(record, nil)
 	}
-	defer unlock()
+}
+
+func (s *ImageStorageSettingService) GetWithSelection(ctx context.Context) (*ImageStorageSettings, ImageStorageSelection, error) {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	_, record, err := s.readAdminImageStorage(ctx)
@@ -210,6 +211,13 @@ func imageDirectorySaveError(err error) error {
 
 func (s *ImageStorageSettingService) publishImageStorage(record *imageStorageRecord, staged *LocalImageStore) {
 	s.mu.Lock()
+	s.publishImageStorageLocked(record, staged)
+	s.mu.Unlock()
+	s.startImageDirectoryWorker()
+}
+
+// Caller holds mu.
+func (s *ImageStorageSettingService) publishImageStorageLocked(record *imageStorageRecord, staged *LocalImageStore) {
 	s.imageRecord, s.imageLoaded = record, true
 	s.resolved = false
 	paths := s.directoryPaths(record)
@@ -217,14 +225,12 @@ func (s *ImageStorageSettingService) publishImageStorage(record *imageStorageRec
 		s.attachDirectoryLocked(staged)
 	}
 	for id, dir := range s.directories {
-		if _, keep := paths[dir.path]; !keep && dir.drained() {
+		if _, keep := paths[dir.path]; !s.handoffPending && !keep && dir.drained() {
 			delete(s.directories, id)
 		}
 	}
 	s.localQuotaReady = s.imageDirectoriesAccountedLocked(paths)
 	s.publishImageDownloadIndexLocked(record)
-	s.mu.Unlock()
-	s.startImageDirectoryWorker()
 }
 
 func sameImageS3Settings(a, b ImageStorageSettings) bool {

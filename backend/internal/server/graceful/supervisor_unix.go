@@ -60,14 +60,16 @@ type workerExit struct {
 }
 
 type managedWorker struct {
-	pid       int
-	gen       int
-	startedAt time.Time
-	cmd       *exec.Cmd
-	readySeen atomic.Bool
-	ctrlMu    sync.Mutex
-	ctrlWrite *os.File
-	closed    bool
+	pid                  int
+	gen                  int
+	startedAt            time.Time
+	cmd                  *exec.Cmd
+	readySeen            atomic.Bool
+	awaitsPredecessors   bool
+	predecessorsNotified bool
+	ctrlMu               sync.Mutex
+	ctrlWrite            *os.File
+	closed               bool
 }
 
 func (w *managedWorker) sendCommand(command string) bool {
@@ -81,6 +83,16 @@ func (w *managedWorker) sendCommand(command string) bool {
 	}
 	_, err := fmt.Fprintf(w.ctrlWrite, "%s\n", command)
 	return err == nil
+}
+
+// Called only by the supervisor event loop, after READY or a recorded exit.
+func notifyPredecessorsExited(active *managedWorker, draining map[int]*managedWorker) {
+	if active == nil || !active.awaitsPredecessors || active.predecessorsNotified || len(draining) != 0 {
+		return
+	}
+	if active.sendCommand(cmdPredecessorsExited) {
+		active.predecessorsNotified = true
+	}
 }
 
 func (w *managedWorker) closeCtrl() {
@@ -512,6 +524,8 @@ func RunSupervisor(cfg SupervisorConfig) int {
 					log.Printf("[Supervisor] Worker (pid=%d, gen=%d) is READY and serving", active.pid, active.gen)
 				}
 
+				notifyPredecessorsExited(active, draining)
+
 				if pendingReload && !shuttingDown {
 					pendingReload = false
 					lastReloadTriggeredAt = time.Time{}
@@ -568,6 +582,9 @@ func RunSupervisor(cfg SupervisorConfig) int {
 			if w, ok := draining[ex.pid]; ok {
 				w.closeCtrl()
 				delete(draining, ex.pid)
+				if !shuttingDown {
+					notifyPredecessorsExited(active, draining)
+				}
 				log.Printf("[Supervisor] Retiring worker (pid=%d, gen=%d) finished draining and exited", w.pid, w.gen)
 				continue
 			}
@@ -692,6 +709,7 @@ func spawnWorkerProcess(
 	env = setOrReplaceEnv(env, sysutil.ExecutablePathEnv, entrypointPath)
 	env = append(env,
 		WorkerEnv+"=1",
+		sysutil.PredecessorNoticeEnv+"=1",
 		WorkerGenerationEnv+"="+strconv.Itoa(generation),
 	)
 	if skipSlotCleanup {
@@ -715,11 +733,12 @@ func spawnWorkerProcess(
 
 	pid := cmd.Process.Pid
 	w := &managedWorker{
-		pid:       pid,
-		gen:       generation,
-		startedAt: time.Now(),
-		cmd:       cmd,
-		ctrlWrite: ctrlWrite,
+		awaitsPredecessors: skipSlotCleanup,
+		pid:                pid,
+		gen:                generation,
+		startedAt:          time.Now(),
+		cmd:                cmd,
+		ctrlWrite:          ctrlWrite,
 	}
 
 	evtDone := make(chan struct{})

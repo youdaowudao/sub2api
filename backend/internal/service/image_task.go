@@ -37,6 +37,7 @@ var (
 	ErrImageResultUnavailable       = infraerrors.New(http.StatusServiceUnavailable, "image_result_unavailable", "image result is temporarily unavailable; retry the original link before it expires")
 	ErrImageTaskNotFound            = infraerrors.New(http.StatusNotFound, "IMAGE_TASK_NOT_FOUND", "image task not found")
 	ErrImageTaskForbidden           = infraerrors.New(http.StatusForbidden, "IMAGE_TASK_FORBIDDEN", "image task does not belong to this API key")
+	ErrImageTaskHandover            = infraerrors.New(http.StatusServiceUnavailable, "IMAGE_TASK_HANDOVER", "服务正在升级，旧进程仍未退出，本地存储的异步生图暂缓受理；本次未生成、未扣费，请稍后重试。")
 	ErrImageTaskUnavailable         = infraerrors.New(http.StatusServiceUnavailable, "IMAGE_TASK_UNAVAILABLE", "image task storage is unavailable")
 )
 
@@ -150,9 +151,9 @@ func (b ImageTaskBinding) IsLocal() bool {
 }
 
 type ImageTaskService struct {
-	resolveSubmission func(...context.Context) (ImageTaskBinding, error)
+	resolveSubmission func() (ImageTaskBinding, error)
 	localStore        *LocalImageStore
-	lookupLocalStore  func(context.Context, string) *LocalImageStore
+	lookupLocalStore  func(string) *LocalImageStore
 	store             ImageTaskStore
 	uploader          *ImageResultUploader
 	enabled           bool
@@ -228,14 +229,14 @@ func (s *ImageTaskService) Enabled() bool {
 	return enabled
 }
 
-func (s *ImageTaskService) ResolveForSubmit(contexts ...context.Context) (ImageTaskBinding, error) {
+func (s *ImageTaskService) ResolveForSubmit() (ImageTaskBinding, error) {
 	if s == nil || s.store == nil {
 		return ImageTaskBinding{}, ErrImageTasksDisabled
 	}
 	var binding ImageTaskBinding
 	if s.resolveSubmission != nil {
 		var err error
-		binding, err = s.resolveSubmission(contexts...)
+		binding, err = s.resolveSubmission()
 		if err != nil {
 			return ImageTaskBinding{}, err
 		}
@@ -633,11 +634,6 @@ func (s *ImageTaskService) completeLocal(ctx context.Context, task *ImageTaskRec
 	if statusCode < 200 || statusCode >= 300 {
 		return fail("result_unknown", "The original response did not contain a confirmed image; do not resubmit.")
 	}
-	claim, err := s.claimUpload(ctx, task)
-	if claim == nil || err != nil {
-		return err
-	}
-	task = claim
 	writer := &localImageWriter{store: binding.uploader.localStore, id: id, baseURL: binding.uploader.localBaseURL}
 	defer writer.end()
 	uploader := binding.originalUploader()
@@ -701,7 +697,7 @@ func (s *ImageTaskService) OpenLocalResult(ctx context.Context, id, indexText, t
 	}
 	directory := s.localStore
 	if s.lookupLocalStore != nil {
-		directory = s.lookupLocalStore(ctx, task.LocalDirectoryID)
+		directory = s.lookupLocalStore(task.LocalDirectoryID)
 	}
 	download, err := directory.openResult(id, index, ref, task.ResultExpiresAt)
 	if err != nil {

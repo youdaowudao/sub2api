@@ -62,17 +62,16 @@ type localImageQuota struct {
 }
 
 type LocalImageStore struct {
-	root        string
-	rootInfo    os.FileInfo
-	baseURL     string
-	maxBytes    int64
-	quota       *localImageQuota
-	used        int64
-	dirs        map[string]*localImageDirectory
-	stop        chan struct{}
-	done        chan struct{}
-	stopOnce    sync.Once
-	sharedOwner *ImageStorageSettingService
+	root     string
+	rootInfo os.FileInfo
+	baseURL  string
+	maxBytes int64
+	quota    *localImageQuota
+	used     int64
+	dirs     map[string]*localImageDirectory
+	stop     chan struct{}
+	done     chan struct{}
+	stopOnce sync.Once
 }
 
 func normalizeLocalImageOrigin(baseURL string) (string, error) {
@@ -322,9 +321,6 @@ func (s *LocalImageStore) available() bool {
 	if s == nil || s.checkRoot() != nil {
 		return false
 	}
-	if s.sharedOwner != nil {
-		return true // shared admission has already checked the full authoritative inventory
-	}
 	s.quota.Lock()
 	defer s.quota.Unlock()
 	return s.quota.used < s.maxBytes
@@ -432,40 +428,17 @@ func (s *LocalImageStore) removeExpiredTask(id string, pending bool, now time.Ti
 }
 
 type localImageWriter struct {
-	baseURL  string
-	store    *LocalImageStore
-	id       string
-	refs     []LocalImageReference
-	started  bool
-	taskLock *os.File
+	baseURL string
+	store   *LocalImageStore
+	id      string
+	refs    []LocalImageReference
+	started bool
 }
 
 func (w *localImageWriter) start() error {
 	s, id := w.store, w.id
 	if !localImageTaskID.MatchString(id) || s.checkRoot() != nil {
 		return fmt.Errorf("%w: image directory is unavailable", errLocalImageUnavailable)
-	}
-	if s.sharedOwner != nil {
-		// The shared quota lock is held by saveValidated while creating the
-		// task directory. The task lock protects it between image writes.
-		dir := filepath.Join(s.root, id)
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			return errLocalImageUnavailable
-		}
-		if err := os.Chmod(dir, 0o700); err != nil {
-			_ = os.Remove(dir)
-			return errLocalImageUnavailable
-		}
-		info, err := privateImageDirectory(dir)
-		if err == nil {
-			w.taskLock, err = lockLocalImageDirectory(context.Background(), dir, info, true, false)
-		}
-		if err != nil || w.taskLock == nil {
-			_ = os.Remove(dir)
-			return errLocalImageUnavailable
-		}
-		w.started = true
-		return nil
 	}
 	s.quota.Lock()
 	defer s.quota.Unlock()
@@ -492,13 +465,6 @@ func (w *localImageWriter) end() {
 	if !w.started {
 		return
 	}
-	if w.store.sharedOwner != nil {
-		if w.taskLock != nil {
-			_ = w.taskLock.Close()
-			w.taskLock = nil
-		}
-		return
-	}
 	w.store.quota.Lock()
 	defer w.store.quota.Unlock()
 	w.store.dirs[w.id].active = false
@@ -523,20 +489,12 @@ func (w *localImageWriter) saveValidated(ctx context.Context, contentType string
 	if ctx.Err() != nil {
 		return "", errLocalImageUnavailable
 	}
-	s := w.store
-	size := int64(len(data))
-	if s.sharedOwner != nil {
-		release, err := w.reserveSharedWrite(ctx, size)
-		if err != nil {
-			return "", err
-		}
-		defer release()
-	}
 	if !w.started {
 		if err := w.start(); err != nil {
 			return "", err
 		}
 	}
+	s := w.store
 	if s.checkRoot() != nil {
 		return "", errLocalImageUnavailable
 	}
@@ -553,17 +511,16 @@ func (w *localImageWriter) saveValidated(ctx context.Context, contentType string
 	if _, err := rand.Read(token[:]); err != nil {
 		return "", errLocalImageUnavailable
 	}
-	if s.sharedOwner == nil {
-		s.quota.Lock()
-		if size > s.maxBytes-s.quota.used {
-			s.quota.Unlock()
-			return "", fmt.Errorf("%w: local capacity limit reached", errLocalImageUnavailable)
-		}
-		s.used += size
-		s.quota.used += size
-		s.dirs[w.id].bytes += size
+	size := int64(len(data))
+	s.quota.Lock()
+	if size > s.maxBytes-s.quota.used {
 		s.quota.Unlock()
+		return "", fmt.Errorf("%w: local capacity limit reached", errLocalImageUnavailable)
 	}
+	s.used += size
+	s.quota.used += size
+	s.dirs[w.id].bytes += size
+	s.quota.Unlock()
 
 	var temp string
 	saved := false
@@ -575,7 +532,7 @@ func (w *localImageWriter) saveValidated(ctx context.Context, contentType string
 		if temp != "" {
 			removeErr = os.Remove(temp)
 		}
-		if s.sharedOwner == nil && (removeErr == nil || errors.Is(removeErr, os.ErrNotExist)) {
+		if removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
 			s.quota.Lock()
 			s.used -= size
 			s.quota.used -= size

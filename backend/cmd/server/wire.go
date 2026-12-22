@@ -37,6 +37,7 @@ type Application struct {
 	PromptAudit   *securityaudit.PromptService
 	PluginManager *service.PluginManager
 	Lifecycle     *AppLifecycle
+	Handoff       workerHandoff
 	Cleanup       func()
 }
 
@@ -66,9 +67,10 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		// Lifecycle and cleanup function providers
 		provideAppLifecycle,
 		provideCleanupFromLifecycle,
+		newWorkerHandoff,
 
 		// Application struct
-		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Lifecycle", "Cleanup"),
+		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Lifecycle", "Handoff", "Cleanup"),
 	)
 	return nil, nil
 }

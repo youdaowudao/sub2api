@@ -242,9 +242,6 @@ func (s *OpenAIGatewayService) videoCatalogForGroupWithSources(
 	getRate := sync.OnceValue(effectiveRate)
 	manage, showSuccess := ctx.Value(videoSuccessCatalogKey{}).(bool)
 	snapshot := s.settingService.videoSuccessSnapshot()
-	if showSuccess || diag != nil && diag.statsMatches != nil {
-		snapshot = s.videoSuccessRequestSnapshot(ctx)
-	}
 	var statsMatches map[string]VideoStatsMatch
 	if diag != nil && diag.statsMatches != nil {
 		statsMatches = diag.statsMatches

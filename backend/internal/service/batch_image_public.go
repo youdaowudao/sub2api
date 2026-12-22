@@ -946,10 +946,7 @@ func batchImageRepeatSuffixWidth(count int) int {
 }
 
 func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, owner BatchImageOwner, requestedProvider, model string) (BatchImageProvider, *Account, error) {
-	blocked, err := s.userAccountBlocks.ReadBlockedAccountIDs(ctx, owner.UserID)
-	if err != nil {
-		return nil, nil, err
-	}
+	blocked := s.userAccountBlocks.BlockedAccountIDs(owner.UserID)
 	var reusableAccounts []Account
 	var reusablePlatform string
 	for _, providerName := range batchImageProviderSelectionOrder(requestedProvider) {

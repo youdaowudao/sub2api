@@ -124,11 +124,6 @@ func (s *ImageTaskService) CompleteGeminiBound(ctx context.Context, id string, r
 		}
 	}
 
-	claim, err := s.claimUpload(ctx, task)
-	if claim == nil || err != nil {
-		return err
-	}
-	task = claim
 	uploader := binding.uploader
 	var local *localImageWriter
 	if binding.IsLocal() {

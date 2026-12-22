@@ -230,9 +230,13 @@ func runMainServer(rt *graceful.Runtime) {
 	}
 	log.Printf("Server started on %s (pid=%d, boot_id=%s)", listenAddr, os.Getpid(), sysutil.BootID())
 
-	var stopBackground func()
-	if app.Lifecycle != nil {
-		stopBackground = app.Lifecycle.StopBackground
+	stopHandoff := startWorkerHandoff(rt.PredecessorsExited(), app.Handoff)
+	defer stopHandoff()
+	stopBackground := func() {
+		stopHandoff()
+		if app.Lifecycle != nil && app.Lifecycle.StopBackground != nil {
+			app.Lifecycle.StopBackground()
+		}
 	}
 
 	select {

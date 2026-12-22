@@ -123,6 +123,9 @@ func TestGeminiImageTaskRetainsSVGOriginalsAndRecoversLocal(t *testing.T) {
 	preview := geminiTaskInline("image/png", base64.StdEncoding.EncodeToString(localTestPNG(t)))
 	parts := `{"thought":true,"inlineData":` + svg1 + `},{"inlineData":` + preview + `},{"inlineData":` + svg1 + `,"inline_data":` + second + `},{"inlineData":` + geminiTaskInline(ImageSVGContentType, "bad!") + `,"inline_data":` + second + `}`
 	require.NoError(t, svc.CompleteGeminiBound(ctx, task.ID, geminiTaskPayload(parts, true), binding))
+	require.Equal(t, 1, store.gets)
+	require.Equal(t, 2, store.sets)
+	require.Zero(t, store.claims)
 
 	reopened := localTestTaskService(store, local, nil)
 	finished, err := reopened.Get(ctx, owner, task.ID)
@@ -180,7 +183,7 @@ func (s *geminiTaskObjectStorage) Save(_ context.Context, key, contentType strin
 func TestGeminiImageTaskS3SafetyPartialSuccessAndUnknown(t *testing.T) {
 	ctx := context.Background()
 	storage := &geminiTaskObjectStorage{url: "http://images.example.invalid/original.svg"}
-	store := &imageTaskMemoryStore{}
+	store := &countedLocalTaskStore{}
 	svc := NewImageTaskServiceWithUploader(store, NewImageResultUploader(storage, "images/", 0, nil), time.Hour, time.Minute)
 	binding, err := svc.ResolveForSubmit()
 	require.NoError(t, err)
@@ -199,15 +202,18 @@ func TestGeminiImageTaskS3SafetyPartialSuccessAndUnknown(t *testing.T) {
 	owner := ImageTaskOwner{UserID: 7, APIKeyID: 9}
 	task, err := svc.CreateBound(ctx, owner, binding)
 	require.NoError(t, err)
-	store.task.CreatedAt = time.Now().Add(-36 * time.Minute).Unix()
-	store.task.ExecutionUntil = time.Now().Add(-6 * time.Minute).UnixMilli()
+	store.record.CreatedAt = time.Now().Add(-36 * time.Minute).Unix()
+	store.record.ExecutionUntil = time.Now().Add(-6 * time.Minute).UnixMilli()
 	unknown, err := svc.Get(ctx, owner, task.ID)
 	require.NoError(t, err)
 	require.Equal(t, "unknown", unknown.Status)
-	require.Equal(t, ImageTaskStatusProcessing, store.task.Status)
+	require.Equal(t, ImageTaskStatusProcessing, store.record.Status)
 	encoded := geminiTaskInline(ImageSVGContentType, base64.StdEncoding.EncodeToString([]byte(geminiTaskSVG)))
 	parts := `{"inlineData":` + encoded + `},{"inlineData":` + encoded + `}`
 	require.NoError(t, svc.CompleteGeminiBound(ctx, task.ID, geminiTaskPayload(parts, false), binding))
+	require.Equal(t, 2, store.gets, "one preceding poll and the single completion read")
+	require.Equal(t, 2, store.sets)
+	require.Zero(t, store.claims)
 	finished, err := svc.Get(ctx, owner, task.ID)
 	require.NoError(t, err)
 	require.Equal(t, ImageTaskStatusCompleted, finished.Status)

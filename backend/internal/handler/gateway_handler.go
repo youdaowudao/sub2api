@@ -1247,8 +1247,6 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 					quotaPlatformForCyber = service.QuotaPlatform(attemptPolicy.AttemptCtx, currentAPIKey)
 				}
 				h.recordGatewayCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && result == nil, attemptBody, quotaPlatformForCyber, pricingAt, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
-			} else if actor.probe == nil && service.GetOpsOpenAISafety(c) != nil {
-				recordOpenAISafetyIfMarked(h.gatewayContentModerationService(), c, currentAPIKey, account, reqModel, attemptBody)
 			}
 
 			if actor.handleProbeLocalGuard(c, err) {

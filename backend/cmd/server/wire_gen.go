@@ -57,9 +57,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	if err != nil {
 		return nil, err
 	}
-	videoSuccessCache := repository.NewVideoSuccessCache(redisClient)
 	leaderLockCache := repository.NewLeaderLockCache(redisClient)
-	settingService := service.ProvideSettingService(scopedAdminKeyRepository, settingRepository, groupRepository, proxyRepository, configConfig, secretEncryptor, videoSuccessCache, leaderLockCache)
+	settingService := service.ProvideSettingService(scopedAdminKeyRepository, settingRepository, groupRepository, proxyRepository, configConfig, secretEncryptor)
 	emailCache := repository.NewEmailCache(redisClient)
 	emailService := service.NewEmailService(settingRepository, emailCache)
 	turnstileVerifier := repository.NewTurnstileVerifier()
@@ -386,6 +385,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		PromptAudit:   promptService,
 		PluginManager: pluginManager,
 		Lifecycle:     appLifecycle,
+		Handoff:       newWorkerHandoff(settingService, userAccountBlockService, imageStorageSettingService),
 		Cleanup:       v,
 	}
 	return application, nil
@@ -406,6 +406,7 @@ type Application struct {
 	PromptAudit   *securityaudit.PromptService
 	PluginManager *service.PluginManager
 	Lifecycle     *AppLifecycle
+	Handoff       workerHandoff
 	Cleanup       func()
 }
 

@@ -54,6 +54,8 @@ func (s *SettingService) UpdateSettingsOmitting(ctx context.Context, settings *S
 	}
 	omitted.dropFrom(updates)
 
+	s.settingsWriteMu.Lock()
+	defer s.settingsWriteMu.Unlock()
 	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
 		return err
 	}
@@ -93,6 +95,8 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx contex
 	}
 	omitted.dropFrom(updates)
 
+	s.settingsWriteMu.Lock()
+	defer s.settingsWriteMu.Unlock()
 	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
 		return err
 	}

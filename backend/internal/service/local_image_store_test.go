@@ -45,7 +45,6 @@ type countedLocalTaskStore struct {
 	record            *ImageTaskRecord
 	gets, sets        int
 	claims            int
-	claimErr          error
 	failSets          int
 	persistOnError    bool
 	terminalCASReplay bool
@@ -101,9 +100,6 @@ func (s *countedLocalTaskStore) CompareAndSwap(ctx context.Context, before, afte
 	}
 	if ttl == 0 {
 		s.claims++
-		if s.claimErr != nil {
-			return false, s.claimErr
-		}
 		if !bytes.Equal(current, expected) {
 			return false, nil
 		}
@@ -190,7 +186,7 @@ func TestLocalImageTaskLifecycleAndReads(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, svc.CompleteBound(ctx, task.ID, http.StatusOK, raw, binding))
 	require.Equal(t, 2, store.sets)
-	require.Equal(t, 1, store.claims)
+	require.Zero(t, store.claims)
 	require.Equal(t, 1, store.gets)
 	require.Equal(t, 1, upstreamReads)
 	require.Equal(t, "completed", store.record.Status)
@@ -405,9 +401,11 @@ func TestLocalImageTaskCompletionRetryAndUnknown(t *testing.T) {
 			view, err := svc.Get(context.Background(), owner, task.ID)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantStatus, view.Status)
-			require.NoError(t, svc.CompleteBound(context.Background(), task.ID, 200, localTestResult(t, localTestPNG(t)), binding))
-			require.NoError(t, svc.FailBound(context.Background(), task.ID, 504, imageTaskErrorJSON("timeout_error", "late failure"), binding))
-			require.Equal(t, 1, store.claims)
+			if tc.wantStatus == "completed" {
+				require.NoError(t, svc.CompleteBound(context.Background(), task.ID, 200, localTestResult(t, localTestPNG(t)), binding))
+				require.NoError(t, svc.FailBound(context.Background(), task.ID, 504, imageTaskErrorJSON("timeout_error", "late failure"), binding))
+			}
+			require.Zero(t, store.claims)
 			require.Equal(t, 3, store.sets)
 		})
 	}
@@ -521,10 +519,6 @@ func TestLocalImageUnavailableReadAndRecordFailure(t *testing.T) {
 	require.Equal(t, 1, store.sets)
 	require.NoDirExists(t, filepath.Join(local.root, task.ID))
 	store.getErr = nil
-	store.claimErr = errors.New("synthetic claim failure")
-	require.ErrorIs(t, svc.CompleteBound(context.Background(), task.ID, 200, localTestResult(t, localTestPNG(t)), binding), ErrImageTaskUnavailable)
-	require.NoDirExists(t, filepath.Join(local.root, task.ID))
-	store.claimErr = nil
 	store.record.CreatedAt = time.Now().Add(-36 * time.Minute).Unix()
 	store.record.ExecutionUntil = time.Now().Add(-6 * time.Minute).UnixMilli()
 	view, err := svc.Get(context.Background(), owner, task.ID)
@@ -535,16 +529,13 @@ func TestLocalImageUnavailableReadAndRecordFailure(t *testing.T) {
 	require.Zero(t, local.used)
 }
 
-func TestLocalImageTaskClaimPrecedesOriginalDelivery(t *testing.T) {
+func TestLocalImageTaskCompletesOnceAndPreservesTerminalResult(t *testing.T) {
 	local := testLocalStore(t, 1<<20)
 	store := &countedLocalTaskStore{}
 	data := localTestPNG(t)
-	entered, resume := make(chan struct{}), make(chan struct{})
-	var resumeOnce sync.Once
-	t.Cleanup(func() { resumeOnce.Do(func() { close(resume) }) })
+	var upstreamReads int
 	client := &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
-		close(entered)
-		<-resume
+		upstreamReads++
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}}, Body: io.NopCloser(bytes.NewReader(data))}, nil
 	})}
 	svc := localTestTaskService(store, local, client)
@@ -555,27 +546,15 @@ func TestLocalImageTaskClaimPrecedesOriginalDelivery(t *testing.T) {
 	task, err := svc.CreateBound(ctx, owner, binding)
 	require.NoError(t, err)
 	result := json.RawMessage(`{"data":[{"url":"https://upstream.example.test/original.png"}]}`)
-	done := make(chan error, 1)
-	go func() { done <- svc.CompleteBound(ctx, task.ID, 200, result, binding) }()
-	select {
-	case <-entered:
-	case err := <-done:
-		t.Fatalf("delivery did not begin: %v", err)
-	case <-time.After(time.Second * 5):
-		t.Fatal("delivery did not begin")
-	}
-	require.NotEmpty(t, store.record.UploadClaim)
 	require.NoError(t, svc.CompleteBound(ctx, task.ID, 200, result, binding))
+	require.Equal(t, 1, store.gets)
+	require.Equal(t, 2, store.sets)
+	require.Zero(t, store.claims)
+	require.Equal(t, 1, upstreamReads)
 	require.NoError(t, svc.FailBound(ctx, task.ID, 504, imageTaskErrorJSON("timeout_error", "late failure"), binding))
-	pending, err := svc.Get(ctx, owner, task.ID)
-	require.NoError(t, err)
-	require.Equal(t, ImageTaskStatusProcessing, pending.Status)
-	resumeOnce.Do(func() { close(resume) })
-	require.NoError(t, <-done)
 	completed, err := svc.Get(ctx, owner, task.ID)
 	require.NoError(t, err)
 	require.Equal(t, ImageTaskStatusCompleted, completed.Status)
-	require.Equal(t, 1, store.claims)
 	require.Equal(t, 2, store.sets)
 	require.Equal(t, int64(len(data)), local.used)
 }

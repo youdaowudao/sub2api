@@ -513,26 +513,21 @@ func TestCompositeGenericRefusalGovernanceAndUsage(t *testing.T) {
 			require.Len(t, h.gwUpstream.snapshot(), 1)
 			require.Equal(t, model, gjson.GetBytes(h.gwUpstream.snapshot()[0].Body, "model").String())
 			require.Empty(t, h.openAIUpstream.snapshot())
-			require.Eventually(t, func() bool { return len(moderationRepo.snapshot()) == 1 }, 2*time.Second, 10*time.Millisecond)
-			risk := moderationRepo.snapshot()[0]
 			blockKey := service.CyberSessionExplicitBlockKey(key.ID, c, []byte(body))
 			require.NotEmpty(t, blockKey)
 			blocked, err := cache.(service.CyberSessionBlockStore).FindCyberSessionBlocked(context.Background(), []string{blockKey})
 			require.NoError(t, err)
 			if tc.claude {
+				require.Eventually(t, func() bool { return len(moderationRepo.snapshot()) == 1 }, 2*time.Second, 10*time.Millisecond)
+				risk := moderationRepo.snapshot()[0]
 				require.Equal(t, service.ContentModerationActionClaudeSafeguard, risk.Action)
 				require.Equal(t, blockKey, blocked)
 				require.NotNil(t, service.GetOpsCyberPolicy(c))
 				require.EqualValues(t, 1, userRepo.updates.Load())
 			} else {
-				require.Equal(t, service.ContentModerationActionOpenAISafety, risk.Action)
-				require.Equal(t, service.ContentModerationModeRiskControlLogOnly, risk.Mode)
-				require.Equal(t, service.PlatformZhipu, risk.Provider)
+				require.Never(t, func() bool { return len(moderationRepo.snapshot()) != 0 }, 100*time.Millisecond, 10*time.Millisecond)
 				require.Nil(t, service.GetOpsCyberPolicy(c))
 				require.Empty(t, blocked)
-				require.Zero(t, risk.ViolationCount)
-				require.False(t, risk.AutoBanned)
-				require.False(t, risk.EmailSent)
 				moderationRepo.mu.Lock()
 				countCalls, emailUpdates := moderationRepo.countCalls, moderationRepo.emailUpdates
 				moderationRepo.mu.Unlock()

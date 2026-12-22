@@ -187,9 +187,6 @@ func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *AP
 		}
 	}
 	load := s.videoPanelChannelLoader(ctx)
-	if len(candidates) != 0 {
-		ctx = context.WithValue(ctx, videoSuccessRequestSnapshotKey{}, s.videoGateway.readVideoSuccessCatalogSnapshot(ctx))
-	}
 	for _, g := range candidates {
 		row := VideoCatalogGroup{VideoCatalogGroupRef: videoGroupRef(g), Models: []VideoCatalogModel{}}
 		videos, err := s.videoGateway.videoCatalogForGroup(withVideoSuccess(ctx, false), g, func() (*channelLookup, error) { return load(g.ID) }, func() float64 {
@@ -254,9 +251,7 @@ func (s *ModelPlazaService) AdminVideoCatalog(ctx context.Context, id int64, inc
 		PriceCards: []ChannelModelPricing{}, ModelCosts: map[string]VideoCatalogModelCost{}, Issues: []VideoCatalogIssue{}, PriceWarningMarginPercent: 50,
 	}
 	out.Selected = selected
-	statsSnapshot := s.videoGateway.readVideoSuccessCatalogSnapshot(ctx)
-	ctx = context.WithValue(ctx, videoSuccessRequestSnapshotKey{}, statsSnapshot)
-	selected.ShowCountsToUsers = statsSnapshot.config.ShowCounts
+	selected.ShowCountsToUsers = s.videoGateway.settingService.videoSuccessSnapshot().config.ShowCounts
 	selected.PresentationInvalid = canMaintainOfficial && g.VideoPresentationInvalid
 	for _, card := range g.ModelPricing {
 		if card.BillingMode == BillingModeVideo {

@@ -45,7 +45,6 @@ type videoStorageSlowSettings struct {
 	videoStorageEmptySettings
 	slow  bool
 	reads int
-	limit time.Duration
 }
 
 func (s *videoStorageSlowSettings) GetValue(ctx context.Context, key string) (string, error) {
@@ -53,9 +52,6 @@ func (s *videoStorageSlowSettings) GetValue(ctx context.Context, key string) (st
 		return s.videoStorageEmptySettings.GetValue(ctx, key)
 	}
 	s.reads++
-	if deadline, ok := ctx.Deadline(); ok {
-		s.limit = time.Until(deadline)
-	}
 	<-ctx.Done()
 	return "", ctx.Err()
 }
@@ -660,23 +656,12 @@ func TestVideoRelayStorageOtherCompletionEntrypoints(t *testing.T) {
 			done, err := repo.Get(ctx, task.TaskID, task.UserID, task.APIKeyID)
 			require.NoError(t, err)
 			require.Equal(t, service.VideoRelayCharged, done.BillingState)
-			if optional {
-				require.Equal(t, service.VideoRelayStatusCompleted, done.Status)
-				require.Empty(t, done.StorageState)
-				require.Empty(t, done.StorageKey)
-				if entry == "background-storage-slow" {
-					require.Equal(t, 1, settingsRepo.reads)
-					require.Positive(t, settingsRepo.limit)
-					require.LessOrEqual(t, settingsRepo.limit, time.Second)
-				} else {
-					require.Zero(t, settingsRepo.reads)
-				}
-			} else {
-				require.Equal(t, service.VideoStoragePending, done.StorageState)
-				require.Equal(t, *done.SettledAt, *done.StorageDueAt)
-				require.Equal(t, snapshot.Target, done.StorageTarget)
-				require.Regexp(t, `^private/videos/[0-9a-f]{32}\.mp4$`, done.StorageKey)
-			}
+			require.Equal(t, service.VideoRelayStatusCompleted, done.Status)
+			require.Equal(t, service.VideoStoragePending, done.StorageState)
+			require.Equal(t, *done.SettledAt, *done.StorageDueAt)
+			require.Equal(t, snapshot.Target, done.StorageTarget)
+			require.Regexp(t, `^private/videos/[0-9a-f]{32}\.mp4$`, done.StorageKey)
+			require.Zero(t, settingsRepo.reads, "settlement must use the cached storage snapshot")
 			require.Zero(t, objectCalls.Load(), "settlement must not contact object storage")
 			assertVideoRelayFunds(t, integrationDB, task, 9.5, 0, 1)
 		})

@@ -54,6 +54,13 @@ func newSupervisedWorkerRuntime() (*Runtime, error) {
 		return nil, fmt.Errorf("inherited control pipes are invalid")
 	}
 
+	var predecessorsExited chan struct{}
+	if sysutil.AwaitsPredecessors() {
+		predecessorsExited = make(chan struct{})
+	} else if os.Getenv("SUB2API_SKIP_STARTUP_SLOT_CLEANUP") == "1" {
+		log.Println("[Server] Previous supervisor does not support handoff notification; complete service restart required")
+	}
+	var predecessorsOnce sync.Once
 	var (
 		evtMu                sync.Mutex
 		evtClosed            bool
@@ -203,6 +210,10 @@ func newSupervisedWorkerRuntime() (*Runtime, error) {
 				triggerServiceStop(false)
 			case cmdForceShutdown:
 				forceAbort()
+			case cmdPredecessorsExited:
+				if predecessorsExited != nil {
+					predecessorsOnce.Do(func() { close(predecessorsExited) })
+				}
 			}
 		}
 		// Pipe EOF means the supervisor closed control or died unexpectedly.
@@ -210,9 +221,10 @@ func newSupervisedWorkerRuntime() (*Runtime, error) {
 	}()
 
 	return &Runtime{
-		listener:   mLn,
-		managedLn:  mLn,
-		supervised: true,
+		listener:           mLn,
+		managedLn:          mLn,
+		supervised:         true,
+		predecessorsExited: predecessorsExited,
 		notifyReady: func() error {
 			readyOnce.Do(func() {
 				if isTriggered() {

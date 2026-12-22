@@ -463,8 +463,6 @@ func (s *GatewayService) handleHTTPErrorResponse(ctx context.Context, resp *http
 
 	if safeguardHit {
 		MarkClaudeSafeguardErrorForAccount(c, account, resp.StatusCode, body, nil, firstNonEmpty(requestedModel...))
-	} else {
-		MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
 	}
 	MarkResponseCommitted(c)
 

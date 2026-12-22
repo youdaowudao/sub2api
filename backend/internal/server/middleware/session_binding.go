@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"net/http"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -16,28 +15,9 @@ import (
 // 同时作为审计日志、会话绑定校验的统一客户端 IP 来源。
 // IP 取值与 API Key IP 限制共用转发 IP 开关：开启时旧版原始转发头逻辑
 // 接管解析，关闭时使用 Gin 的 server.trusted_proxies 可信代理链。
-func SessionBindingContext(cfg *config.Config, settings ...*service.SettingService) gin.HandlerFunc {
-	var settingService *service.SettingService
-	if len(settings) != 0 {
-		settingService = settings[0]
-	}
+func SessionBindingContext(cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		forwardedIPSettings := cfg.ForwardedClientIPSettings()
-		// Unmatched paths serve the frontend or a 404. Health/setup probes
-		// and the discarded telemetry endpoint do not consume a security IP.
-		switch c.FullPath() {
-		case "", "/health", "/setup/status", "/api/event_logging/batch":
-		default:
-			if settingService != nil {
-				var err error
-				forwardedIPSettings, err = settingService.ReadForwardedClientIPSettings(c.Request.Context())
-				if err != nil {
-					ip.SetForwardedIPSettings(c, false, nil)
-					AbortWithError(c, http.StatusServiceUnavailable, "FORWARDED_IP_SETTINGS_UNAVAILABLE", "Could not verify client IP policy")
-					return
-				}
-			}
-		}
 		ip.SetForwardedIPSettings(c, forwardedIPSettings.TrustForwardedIP, forwardedIPSettings.Headers)
 		userAgent := normalizePersistentText(c.Request.UserAgent(), maxPersistentUserAgentBytes)
 		c.Request.Header.Set("User-Agent", userAgent)

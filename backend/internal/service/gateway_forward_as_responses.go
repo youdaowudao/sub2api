@@ -211,8 +211,6 @@ func (s *GatewayService) ForwardAsResponses(
 
 		if safeguardHit {
 			MarkClaudeSafeguardErrorForAccount(c, account, resp.StatusCode, respBody, nil, firstNonEmpty(mappedModel, originalModel))
-		} else {
-			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
 		}
 
 		// Non-failover error: keep the upstream status in Ops, but do not leak
@@ -283,7 +281,6 @@ func (s *GatewayService) ForwardAsResponses(
 				}
 				return result, fmt.Errorf("claude safeguard: %s", msg)
 			}
-			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(sseErr.RawData), resp.Header.Get("x-request-id"))
 			return nil, s.sseStreamErrorEventFailover(ctx, c, account, resp, sseErr.RawData, mappedModel, c.Writer.Size() != writerSizeBeforeStream)
 		case errors.Is(handleErr, errAnthropicNativeStreamIdle) && s.rateLimitService != nil:
 			s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
@@ -632,8 +629,6 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 		statusCode, errCode := http.StatusBadGateway, "server_error"
 		if streamStatus.upstreamErrPayload != "" && MarkClaudeSafeguardErrorForAccount(c, account, http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage, genericAnthropicRiskModel(c, mappedModel, originalModel)) {
 			statusCode, errCode = http.StatusBadRequest, "invalid_request_error"
-		} else if streamStatus.upstreamErrPayload != "" {
-			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(streamStatus.upstreamErrPayload), requestID)
 		}
 		writeResponsesError(c, statusCode, errCode, failure.message)
 		return &ForwardResult{

@@ -135,10 +135,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		}()
 	}
 	resetAutoCooldownSelection(ctx)
-	excludedIDs, err = s.userAccountBlocks.withExcludedAccounts(ctx, excludedIDs)
-	if err != nil {
-		return nil, err
-	}
+	excludedIDs = s.userAccountBlocks.withExcludedAccounts(ctx, excludedIDs)
 	// 调试日志：记录调度入口参数
 	excludedIDsList := make([]int64, 0, len(excludedIDs))
 	for id := range excludedIDs {

@@ -45,6 +45,7 @@ type helperModeConfig struct {
 	CrashBeforeReady  bool   `json:"crash_before_ready"`
 	HangBeforeReady   bool   `json:"hang_before_ready"`
 	ReadyTimeoutMs    int    `json:"ready_timeout_ms"`
+	ReadyDelayMs      int    `json:"ready_delay_ms"`
 	HardStopTimeoutMs int    `json:"hard_stop_timeout_ms"`
 	ShutdownDrainMs   int    `json:"shutdown_drain_ms"`
 	ShutdownTimeoutMs int    `json:"shutdown_timeout_ms"`
@@ -53,13 +54,15 @@ type helperModeConfig struct {
 }
 
 type versionPayload struct {
-	Version         string `json:"version"`
-	PID             int    `json:"pid"`
-	BootID          string `json:"boot_id"`
-	Supervised      bool   `json:"supervised"`
-	Generation      string `json:"generation"`
-	SkipSlotCleanup bool   `json:"skip_slot_cleanup"`
-	Legacy          bool   `json:"legacy"`
+	Version              string `json:"version"`
+	PID                  int    `json:"pid"`
+	BootID               string `json:"boot_id"`
+	Supervised           bool   `json:"supervised"`
+	Generation           string `json:"generation"`
+	SkipSlotCleanup      bool   `json:"skip_slot_cleanup"`
+	Legacy               bool   `json:"legacy"`
+	AwaitingPredecessors bool   `json:"awaiting_predecessors"`
+	PredecessorsExited   bool   `json:"predecessors_exited"`
 }
 
 func TestMain(m *testing.M) {
@@ -176,14 +179,22 @@ func runHelperProcess() {
 	})
 
 	r.GET("/version", func(c *gin.Context) {
+		var predecessorsExited bool
+		select {
+		case <-rt.PredecessorsExited():
+			predecessorsExited = true
+		default:
+		}
 		c.JSON(http.StatusOK, versionPayload{
-			Version:         mode.Version,
-			PID:             os.Getpid(),
-			BootID:          sysutil.BootID(),
-			Supervised:      rt.Supervised(),
-			Generation:      os.Getenv(graceful.WorkerGenerationEnv),
-			SkipSlotCleanup: os.Getenv(service.SkipStartupSlotCleanupEnv) == "1",
-			Legacy:          mode.Legacy,
+			Version:              mode.Version,
+			PID:                  os.Getpid(),
+			BootID:               sysutil.BootID(),
+			Supervised:           rt.Supervised(),
+			Generation:           os.Getenv(graceful.WorkerGenerationEnv),
+			SkipSlotCleanup:      os.Getenv(service.SkipStartupSlotCleanupEnv) == "1",
+			Legacy:               mode.Legacy,
+			AwaitingPredecessors: rt.PredecessorsExited() != nil,
+			PredecessorsExited:   predecessorsExited,
 		})
 	})
 
@@ -246,6 +257,9 @@ func runHelperProcess() {
 		Protocols:         protocols,
 	}
 
+	if mode.ReadyDelayMs > 0 {
+		time.Sleep(time.Duration(mode.ReadyDelayMs) * time.Millisecond)
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		var serveErr error
