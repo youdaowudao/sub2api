@@ -239,7 +239,6 @@ func Decode(raw string) *Snapshot {
 	}
 	var v Snapshot
 	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&v); err != nil {
 		return nil
 	}
