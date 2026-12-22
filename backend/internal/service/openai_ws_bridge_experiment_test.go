@@ -508,6 +508,52 @@ func TestWSBridgeCopyModeRejectedFieldRetry(t *testing.T) {
 	}
 }
 
+// The upstream rejects a segmented turn with 400 while the quota has no room to
+// join the full body: the client must still get that 400, not a memory close.
+func TestWSBridgeCopyModeRejectedFieldWithoutQuota(t *testing.T) {
+	const limit = int64(64 << 20)
+	budget := httputil.NewBodyMemoryBudgetWithLimits(limit, limit, limit, limit)
+	extra := `"max_output_tokens":77,`
+	frames := []string{
+		wsExpFrame("", extra, "["+wsExpUser(strings.Repeat("h", 1<<20))+"]"),
+		wsExpFrame("resp_1", extra, "["+wsExpUser("second")+"]"),
+	}
+	var release []func()
+	var fillErr error
+	run := runWSExp(t, wsBridgeCopyModeStream3, frames, wsExpOptions{
+		budget: budget,
+		replies: []wsExpReply{
+			{stream: wsExpCompleted("resp_1", "["+wsExpAssistant+"]")},
+			{status: http.StatusBadRequest, stream: `{"error":{"code":"unsupported_parameter","message":"Unsupported parameter: max_output_tokens","param":"max_output_tokens"}}`},
+		},
+		onCall: func(call int) {
+			if call != 1 {
+				return
+			}
+			base, releaseBase := httputil.WithRequestBodyMemoryBudget(context.Background(), budget)
+			ctx, releaseWS, err := httputil.BeginWSRequestBodyMemory(base, 1024, 77)
+			if err != nil {
+				releaseBase()
+				fillErr = err
+				return
+			}
+			release = append(release, releaseWS, releaseBase)
+			snapshot := budget.Snapshot()
+			fillErr = httputil.ReserveRequestBodyMemory(ctx, snapshot.WSLimit-snapshot.WSUsed-(256<<10))
+		},
+	})
+	for _, fn := range release {
+		fn()
+	}
+	require.NoError(t, fillErr)
+	require.Len(t, run.calls, 2, "no rewrite may be sent")
+	require.Equal(t, []string{"full", "seg"}, run.paths)
+	require.Contains(t, run.err, "upstream http bridge error: status=400")
+	require.NotEmpty(t, run.events)
+	require.True(t, strings.HasPrefix(run.events[len(run.events)-1], "error|"), "client got %q", run.events)
+	require.Zero(t, budget.Snapshot().Used)
+}
+
 func TestWSBridgeCopyModeRateLimitAccountSwitch(t *testing.T) {
 	script := func() wsExpOptions {
 		return wsExpOptions{replies: []wsExpReply{

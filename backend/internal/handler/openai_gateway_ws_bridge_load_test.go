@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"runtime/metrics"
 	"sort"
 	"strconv"
@@ -62,6 +63,7 @@ const (
 type wsLoadEnv struct {
 	role, mode, candidate, quota, swap  string
 	users, sizeMiB, repeat, soakSeconds int
+	variant                             string
 	total, ws, conn, user               int64
 	gatewayAddr, diagAddr, upstreamAddr string
 	outFile, stateFile                  string
@@ -88,6 +90,7 @@ func TestWSBridgeLoad(t *testing.T) {
 	}
 	env := wsLoadEnv{
 		role:         role,
+		variant:      os.Getenv("SUB2API_WS_LOAD_VARIANT"),
 		mode:         wsLoadString("SUB2API_WS_LOAD_MODE", "scenarios"),
 		candidate:    wsLoadString("SUB2API_WS_LOAD_CANDIDATE", "base"),
 		quota:        wsLoadString("SUB2API_WS_LOAD_QUOTA", "prod"),
@@ -138,6 +141,17 @@ type wsLoadMetrics struct {
 	Goroutines   int     `json:"goroutines"`
 	ActiveWS     int64   `json:"active_ws"`
 	Panics       int64   `json:"panics"`
+
+	// cgroup memory.stat and runtime heap detail for attribution.
+	Anon         int64  `json:"anon"`
+	File         int64  `json:"file"`
+	Sock         int64  `json:"sock"`
+	PeakAnon     int64  `json:"peak_anon"`
+	PeakFile     int64  `json:"peak_file"`
+	PeakSock     int64  `json:"peak_sock"`
+	HeapReleased uint64 `json:"heap_released"`
+	HeapFree     uint64 `json:"heap_free"`
+	HeapGoal     uint64 `json:"heap_goal"`
 
 	// Peaks since the last reset, sampled about every 20 ms.
 	PeakLedgerTotal int64  `json:"peak_ledger_total"`
@@ -239,10 +253,28 @@ func (s *wsLoadSampler) read() wsLoadMetrics {
 		{Name: "/memory/classes/heap/unused:bytes"},
 		{Name: "/gc/cycles/total:gc-cycles"},
 		{Name: "/cpu/classes/gc/total:cpu-seconds"},
+		{Name: "/memory/classes/heap/released:bytes"},
+		{Name: "/memory/classes/heap/free:bytes"},
+		{Name: "/gc/heap/goal:bytes"},
 	}
 	metrics.Read(samples)
 	ledger := s.budget.Snapshot()
+	var anon, fileBytes, sock int64
+	for _, line := range strings.Split(wsLoadCgroupText(s.cgroup, "memory.stat"), "\n") {
+		name, value, _ := strings.Cut(line, " ")
+		n, _ := strconv.ParseInt(value, 10, 64)
+		switch name {
+		case "anon":
+			anon = n
+		case "file":
+			fileBytes = n
+		case "sock":
+			sock = n
+		}
+	}
 	return wsLoadMetrics{
+		Anon: anon, File: fileBytes, Sock: sock,
+		HeapReleased: samples[4].Value.Uint64(), HeapFree: samples[5].Value.Uint64(), HeapGoal: samples[6].Value.Uint64(),
 		LedgerTotal: ledger.Used, LedgerWS: ledger.WSUsed, WSDenied: ledger.WSDenied,
 		HeapAlloc: samples[0].Value.Uint64(), HeapInuse: samples[0].Value.Uint64() + samples[1].Value.Uint64(),
 		NumGC: samples[2].Value.Uint64(), GCCPUSeconds: samples[3].Value.Float64(),
@@ -263,6 +295,10 @@ func (s *wsLoadSampler) sample() wsLoadMetrics {
 	p.PeakRSS = max(p.PeakRSS, now.RSS)
 	p.PeakCg = max(p.PeakCg, now.CgCurrent)
 	p.PeakSwap = max(p.PeakSwap, now.SwapCurrent)
+	p.PeakAnon = max(p.PeakAnon, now.Anon)
+	p.PeakFile = max(p.PeakFile, now.File)
+	p.PeakSock = max(p.PeakSock, now.Sock)
+	now.PeakAnon, now.PeakFile, now.PeakSock = p.PeakAnon, p.PeakFile, p.PeakSock
 	now.PeakLedgerTotal, now.PeakLedgerWS = p.PeakLedgerTotal, p.PeakLedgerWS
 	now.PeakHeapAlloc, now.PeakHeapInuse = p.PeakHeapAlloc, p.PeakHeapInuse
 	now.PeakRSS, now.PeakCg, now.PeakSwap = p.PeakRSS, p.PeakCg, p.PeakSwap
@@ -395,6 +431,8 @@ func wsLoadGateway(t *testing.T, env wsLoadEnv) {
 	diag.HandleFunc("/snapshot", func(w http.ResponseWriter, _ *http.Request) { reply(w, sampler.snapshot()) })
 	diag.HandleFunc("/reset", func(w http.ResponseWriter, _ *http.Request) { sampler.reset() })
 	diag.HandleFunc("/gc", func(w http.ResponseWriter, _ *http.Request) { runtime.GC() })
+	diag.HandleFunc("/scavenge", func(w http.ResponseWriter, _ *http.Request) { debug.FreeOSMemory() })
+	diag.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) { reply(w, service.WSBridgeExperimentStats()) })
 	diag.HandleFunc("/billing", func(w http.ResponseWriter, _ *http.Request) { reply(w, usageRepo.records()) })
 	diag.HandleFunc("/fill", func(w http.ResponseWriter, r *http.Request) {
 		leave, err := strconv.ParseInt(r.URL.Query().Get("leave"), 10, 64)
@@ -466,6 +504,12 @@ const (
 	wsLoadAssistantItem
 	wsLoadCallItem
 	wsLoadOutputItem
+	wsLoadCustomCallItem
+	wsLoadCustomOutputItem
+	wsLoadSearchCallItem
+	wsLoadSearchOutputItem
+	wsLoadFuncCallItem
+	wsLoadFuncOutputItem
 )
 
 type wsLoadDigest struct {
@@ -477,6 +521,7 @@ type wsLoadDigest struct {
 // (user, turn, idx); JSON keys are sorted so a re-encode keeps the same bytes.
 type wsLoadItem struct {
 	kind, user, turn, idx, size int
+	pair                        int // tool history: ties an output to its call
 	mu                          sync.Mutex
 	cached                      [2]*wsLoadDigest
 }
@@ -526,7 +571,26 @@ func (it *wsLoadItem) write(w io.Writer, rewritten bool) error {
 	var head, tail string
 	body := 0
 	callID := fmt.Sprintf("call_u%03d_t%05d", it.user, it.turn)
+	if it.kind >= wsLoadCustomCallItem {
+		callID = fmt.Sprintf("call_u%03d_t%05d_p%04d", it.user, it.turn, it.pair)
+	}
 	switch it.kind {
+	case wsLoadCustomCallItem:
+		head, body, tail = fmt.Sprintf(`{"call_id":%q,"input":"`, callID), it.size, `","name":"fixture","type":"custom_tool_call"}`
+	case wsLoadCustomOutputItem:
+		head, body, tail = fmt.Sprintf(`{"call_id":%q,"output":"`, callID), it.size, `","type":"custom_tool_call_output"}`
+	case wsLoadSearchCallItem:
+		head = fmt.Sprintf(`{"arguments":{"query":"run"},"call_id":%q,"execution":"client","type":"tool_search_call"}`, callID)
+	case wsLoadSearchOutputItem:
+		if wsLoadSearchAsOutput {
+			head, body, tail = fmt.Sprintf(`{"call_id":%q,"output":"`, callID), it.size, `","type":"tool_search_output"}`
+			break
+		}
+		head, body, tail = fmt.Sprintf(`{"call_id":%q,"tools":[{"description":"`, callID), it.size, fmt.Sprintf(`","name":"run_%04d","parameters":{"type":"object"},"type":"function"}],"type":"tool_search_output"}`, it.pair)
+	case wsLoadFuncCallItem:
+		head = fmt.Sprintf(`{"arguments":"{}","call_id":%q,"name":"plain","type":"function_call"}`, callID)
+	case wsLoadFuncOutputItem:
+		head, body, tail = fmt.Sprintf(`{"call_id":%q,"output":"`, callID), it.size, `","type":"function_call_output"}`
 	case wsLoadMarkerItem:
 		head = fmt.Sprintf(`{"content":"load-marker u=%03d t=%05d","role":"user","type":"message"}`, it.user, it.turn)
 	case wsLoadTextItem:
@@ -593,9 +657,38 @@ func (it *wsLoadItem) digest(rewritten bool) wsLoadDigest {
 	return *it.cached[slot]
 }
 
+// Set once by the driver in toolhist mode. The upstream then only records each
+// body digest; candidates are compared against each other afterwards.
+var wsLoadToolHistory bool
+
+// toolhist variant "output": tool_search_output carries an output string. The
+// "tools" variant carries tool definitions, which the adapter also promotes
+// into the request's tools.
+var wsLoadSearchAsOutput bool
+
+// addToolHistory rotates custom, tool_search and function call pairs so each
+// kind carries about a third of the bytes.
+func (u *wsLoadUser) addToolHistory(size int) {
+	for pair := 0; size > 0; pair++ {
+		n := min(size, wsLoadMiB)
+		size -= n
+		call, output, callSize := wsLoadFuncCallItem, wsLoadFuncOutputItem, 0
+		switch pair % 3 {
+		case 0:
+			call, output, callSize = wsLoadCustomCallItem, wsLoadCustomOutputItem, n/4
+		case 1:
+			call, output = wsLoadSearchCallItem, wsLoadSearchOutputItem
+		}
+		u.add(call, callSize)
+		u.items[len(u.items)-1].pair = pair
+		u.add(output, n-callSize)
+		u.items[len(u.items)-1].pair = pair
+	}
+}
+
 func wsLoadHasTools(items []*wsLoadItem) bool {
 	for _, it := range items {
-		if it.kind == wsLoadCallItem {
+		if it.kind == wsLoadCallItem || it.kind == wsLoadCustomCallItem {
 			return true
 		}
 	}
@@ -612,7 +705,11 @@ func wsLoadWriteBody(w io.Writer, items []*wsLoadItem, previous string, ws, tool
 		head += fmt.Sprintf(`,"previous_response_id":%q`, previous)
 	}
 	if tools {
-		head += `,"tools":[{"type":"custom","name":"fixture"}]`
+		if wsLoadToolHistory {
+			head += `,"tools":[{"type":"custom","name":"fixture"},{"type":"tool_search"},{"type":"function","name":"plain","parameters":{"type":"object"}}]`
+		} else {
+			head += `,"tools":[{"type":"custom","name":"fixture"}]`
+		}
 	}
 	if _, err := io.WriteString(w, head+`,"input":[`); err != nil {
 		return err
@@ -904,6 +1001,9 @@ func (u *wsLoadUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case expect == nil:
 		u.failures("upstream got a body with no registered expectation (marker u=%d t=%d, %d items)", key.user, key.turn, len(scanner.items))
+	case wsLoadToolHistory:
+		obs.ws, obs.http = true, true
+		wantFunctionTools = false
 	case !obs.ws && !obs.http:
 		want := expect.ws
 		if want == nil {
@@ -1002,6 +1102,8 @@ func (u *wsLoadUser) newTurn(size int, tool bool) int {
 		u.add(wsLoadCallItem, 0)
 		u.add(wsLoadOutputItem, size)
 		u.addText(1 << 10)
+	} else if wsLoadToolHistory && size >= wsLoadMiB {
+		u.addToolHistory(size)
 	} else {
 		u.addText(size)
 	}
@@ -1545,6 +1647,7 @@ func (d *wsLoadDriver) step(name string, users []*wsLoadUser, size int, tool, he
 		d.upstream.register(wsLoadKey{u.id, u.turn}, "ws", u.items) // digest outside the timed part
 	}
 	d.must("/reset", nil)
+	before := d.metrics()
 	start := time.Now()
 	release := func() {}
 	if held {
@@ -1580,6 +1683,9 @@ func (d *wsLoadDriver) step(name string, users []*wsLoadUser, size int, tool, he
 	line["history_bytes"] = wsLoadHistoryBytes(live)
 	ok := line["ok"].(int)
 	end := d.metrics()
+	line["cpu_s_round"] = end.CPUSeconds - before.CPUSeconds
+	line["gc_cpu_s_round"] = end.GCCPUSeconds - before.GCCPUSeconds
+	line["num_gc_round"] = int64(end.NumGC) - int64(before.NumGC)
 	if ok > 0 && len(live) > 0 {
 		line["peak_ledger_ws_copies"] = float64(end.PeakLedgerWS) / float64(ok) / float64(wsLoadHistoryBytes(live))
 	}
@@ -1781,6 +1887,63 @@ func (d *wsLoadDriver) scenarios(users []*wsLoadUser) {
 			d.must("/unfill", nil)
 		}
 	}
+}
+
+// frameSizes mirrors the first-turn framing used by scenarios.
+func (d *wsLoadDriver) frameSizes() []int {
+	total := d.env.sizeMiB * wsLoadMiB
+	if total >= 64*wsLoadMiB && total < 100*wsLoadMiB {
+		total = wsLoadFrameMax
+	}
+	return []int{total}
+}
+
+// continuation builds each history with one first turn and then runs the three
+// S3 rounds, held so waiting ledger copies can be read.
+func (d *wsLoadDriver) continuation(users []*wsLoadUser, held bool) {
+	for _, size := range d.frameSizes() {
+		d.step("S1S2", users, size, false, false, nil)
+	}
+	d.step("S3-round1", users, wsLoadRoundBytes, false, held, nil)
+	d.step("S3-round2-tools", users, wsLoadRoundBytes, true, held, nil)
+	d.step("S3-round3", users, wsLoadRoundBytes, false, held, nil)
+}
+
+// speed times continuation rounds without any upstream hold.
+func (d *wsLoadDriver) speed(users []*wsLoadUser) {
+	d.continuation(users, false)
+	for i := 1; i <= 6; i++ {
+		d.step("C"+strconv.Itoa(i), users, wsLoadRoundBytes, false, false, nil)
+	}
+}
+
+// s7Filled runs only the quota-filled full resend. solo skips all earlier
+// gateway traffic; residue first runs the continuation rounds; scavenge also
+// returns freed memory to the OS before measuring.
+func (d *wsLoadDriver) s7Filled(users []*wsLoadUser) {
+	if d.env.variant == "solo" {
+		for _, u := range users {
+			u.newTurn(d.frameSizes()[0], false)
+		}
+	} else {
+		d.continuation(users, false)
+		d.closeAll(users)
+		d.waitReleased("s7 start")
+	}
+	for _, u := range users {
+		u.dead, u.httpOnly = false, false
+		u.generation++
+	}
+	if d.env.variant == "scavenge" {
+		d.must("/scavenge", nil)
+	}
+	d.upstream.setDelay(3 * time.Second)
+	leave := min(int64(d.env.sizeMiB)*6*wsLoadMiB, d.env.ws)
+	d.must("/fill?leave="+strconv.FormatInt(leave, 10), nil)
+	d.sampleLine("S7-filled-quota", map[string]any{"ws_quota_left": leave})
+	d.codexRound("S7-filled", users)
+	d.upstream.setDelay(0)
+	d.must("/unfill", nil)
 }
 
 // soak mixes continuations, idling, disconnects and HTTP requests for a long time.
@@ -2024,9 +2187,18 @@ func wsLoadDrive(t *testing.T, env wsLoadEnv) {
 	for i := range users {
 		users[i] = &wsLoadUser{id: i + 1}
 	}
-	if env.mode == "soak" {
+	switch env.mode {
+	case "soak":
 		d.soak(users)
-	} else {
+	case "speed":
+		d.speed(users)
+	case "toolhist":
+		wsLoadToolHistory = true
+		wsLoadSearchAsOutput = env.variant == "output"
+		d.continuation(users, true)
+	case "s7":
+		d.s7Filled(users)
+	default:
 		d.scenarios(users)
 	}
 
@@ -2050,6 +2222,9 @@ func wsLoadDrive(t *testing.T, env wsLoadEnv) {
 	d.sampleLine("S8-closed", map[string]any{"goroutines_at_start": baseline.Goroutines})
 
 	billing := d.checkBilling()
+	var stats map[string]int64
+	d.must("/stats", &stats)
+	d.emit(map[string]any{"type": "stats", "stats": stats})
 	d.metrics()
 	d.mu.Lock()
 	peaks, failures, failed := d.max, d.failures, append([]string(nil), d.failed...)

@@ -1072,7 +1072,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						messageCount++
 					}
 				}
+				noteWSBridgeStat("prefix_condition_reached")
 				if messageCount <= len(bridgeCurrentItems) {
+					noteWSBridgeStat("prefix_compare")
 					comparable, comparableOwner, compareErr := setWSBodyInput(ctx, currentBridgePayload.payloadRaw, previous, true)
 					if compareErr == nil {
 						var nextOwner *pkghttputil.WSBodyMemoryOwner
@@ -1107,6 +1109,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						prefixMatch = openAIWSRawItemsHasPrefix(bridgeCurrentItems, normalizedPrefix)
 					}
 					if prefixMatch {
+						noteWSBridgeStat("prefix_match")
 						if memoryEnabled {
 							turnMemory.drop()
 							turnMemory = currentItemsMemory.hold()
@@ -1117,12 +1120,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			}
 			if needsBridgeReplay && turnReplayInputExists {
+				noteWSBridgeStat("continuation_turns")
+				if wsBridgeExperiment.copyMode == wsBridgeCopyModeStream3 && (!memoryEnabled || prewarm || !wsSegmentedBridgeEligible(account, hooks)) {
+					noteWSBridgeStat("full:prewarm_or_ineligible")
+				}
 				if wsBridgeExperiment.copyMode == wsBridgeCopyModeStream3 && memoryEnabled && !prewarm && wsSegmentedBridgeEligible(account, hooks) {
 					segmented, envelope, segmentErr := newWSSegmentedBody(ctx, account, currentBridgePayload.payloadRaw, turnMemory, mergedHistory)
 					if segmentErr != nil {
 						return fmt.Errorf("set websocket http bridge replay input: %w", segmentErr)
 					}
 					if segmented != nil {
+						noteWSBridgeStat("segmented")
 						attemptSegmented = segmented
 						bridgePayloadRaw = envelope
 						bridgePayloadBytes = segmented.size(envelope)

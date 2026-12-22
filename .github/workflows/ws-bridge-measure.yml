@@ -43,6 +43,7 @@ jobs:
 
   smoke:
     needs: build
+    if: needs.build.outputs.stage != 'followup'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -202,6 +203,132 @@ jobs:
         if: always()
         with:
           name: ws-load-soak-${{ matrix.candidate }}-${{ matrix.run }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+  speed:
+    needs: build
+    if: needs.build.outputs.stage == 'followup'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [22, 64]
+    env:
+      USERS: 20
+      SIZE: ${{ matrix.size }}
+      QUOTA: future
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: ws-load-binary
+          path: .
+      - name: Free memory and show the machine
+        run: |
+          sudo systemctl stop docker.socket docker containerd snapd.socket snapd mysql postgresql apache2 nginx 'php*-fpm' 2>/dev/null || true
+          nproc; free -h; lscpu | head -20
+      - name: Run candidates alternately on this machine
+        run: |
+          chmod +x ws-load.test
+          failed=0
+          for i in 1 2 3 4 5; do
+            for c in off stream3; do
+              BIN="$PWD/ws-load.test" OUT="$PWD/out" MODE=speed CANDIDATE="$c" REP_START="$i" REP_END="$i" bash .github/ws-bridge-measure-run.sh || failed=1
+            done
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ws-load-speed-${{ matrix.size }}${{ matrix.variant && format('-{0}', matrix.variant) || '' }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+  toolhist:
+    needs: build
+    if: needs.build.outputs.stage == 'followup'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [22, 64]
+        variant: [output, tools]
+    env:
+      USERS: 20
+      SIZE: ${{ matrix.size }}
+      QUOTA: future
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: ws-load-binary
+          path: .
+      - name: Free memory and show the machine
+        run: |
+          sudo systemctl stop docker.socket docker containerd snapd.socket snapd mysql postgresql apache2 nginx 'php*-fpm' 2>/dev/null || true
+          nproc; free -h; lscpu | head -20
+      - name: Run candidates alternately on this machine
+        run: |
+          chmod +x ws-load.test
+          failed=0
+          for i in 1 2 3; do
+            for c in off drop2 stream3; do
+              BIN="$PWD/ws-load.test" OUT="$PWD/out" MODE=toolhist VARIANT="${{ matrix.variant }}" CANDIDATE="$c" REP_START="$i" REP_END="$i" bash .github/ws-bridge-measure-run.sh || failed=1
+            done
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ws-load-toolhist-${{ matrix.size }}${{ matrix.variant && format('-{0}', matrix.variant) || '' }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+  s7:
+    needs: build
+    if: needs.build.outputs.stage == 'followup'
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [64]
+    env:
+      USERS: 20
+      SIZE: ${{ matrix.size }}
+      QUOTA: future
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: ws-load-binary
+          path: .
+      - name: Free memory and show the machine
+        run: |
+          sudo systemctl stop docker.socket docker containerd snapd.socket snapd mysql postgresql apache2 nginx 'php*-fpm' 2>/dev/null || true
+          nproc; free -h; lscpu | head -20
+      - name: Run candidates alternately on this machine
+        run: |
+          chmod +x ws-load.test
+          failed=0
+          for i in 1 2 3 4 5; do
+            for v in solo residue scavenge; do
+              for c in off stream3; do
+                BIN="$PWD/ws-load.test" OUT="$PWD/out" MODE=s7 VARIANT="$v" CANDIDATE="$c" REP_START="$i" REP_END="$i" bash .github/ws-bridge-measure-run.sh || failed=1
+              done
+            done
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ws-load-s7-${{ matrix.size }}${{ matrix.variant && format('-{0}', matrix.variant) || '' }}
           path: out/
           if-no-files-found: warn
           retention-days: 30

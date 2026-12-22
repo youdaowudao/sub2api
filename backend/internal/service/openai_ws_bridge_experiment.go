@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 	"unsafe"
 
@@ -58,6 +59,30 @@ func ShouldHintWSQuotaFallback(err error) bool {
 	}
 	var rejection *pkghttputil.BodyMemoryBudgetRejection
 	return errors.As(err, &rejection) && rejection.WS && (rejection.TotalExceeded || rejection.WSExceeded)
+}
+
+// Experiment-only counters, unbounded and never reset.
+var wsBridgeStats sync.Map
+
+func noteWSBridgeStat(name string) {
+	counter, _ := wsBridgeStats.LoadOrStore(name, new(atomic.Int64))
+	if value, ok := counter.(*atomic.Int64); ok {
+		value.Add(1)
+	}
+}
+
+// WSBridgeExperimentStats reports how often each experiment path was taken.
+func WSBridgeExperimentStats() map[string]int64 {
+	out := map[string]int64{}
+	wsBridgeStats.Range(func(key, value any) bool {
+		name, nameOK := key.(string)
+		counter, counterOK := value.(*atomic.Int64)
+		if nameOK && counterOK {
+			out[name] = counter.Load()
+		}
+		return true
+	})
+	return out
 }
 
 type wsBridgeAttemptKey struct{}
@@ -138,6 +163,7 @@ func wsSegmentedHasConflict(ctx context.Context, body []byte) bool {
 func newWSSegmentedBody(ctx context.Context, account *Account, payload []byte, replay wsMemoryReplay, mergedHistory bool) (*wsSegmentedBody, []byte, error) {
 	mem := newWSMaterializer(ctx)
 	if mem == nil {
+		noteWSBridgeStat("full:no_memory_budget")
 		return nil, nil, nil
 	}
 	defer mem.close()
@@ -146,16 +172,19 @@ func newWSSegmentedBody(ctx context.Context, account *Account, payload []byte, r
 		return nil, nil, mem.err
 	}
 	if !input.IsArray() || !json.Valid(payload) || !utf8.Valid(payload) || jsonHasUnpairedSurrogate(payload) {
+		noteWSBridgeStat("full:payload_not_plain_array")
 		return nil, nil, nil
 	}
 	// A Lite request that still needs parallel_tool_calls=false re-encodes the
 	// whole body, items included.
 	if isOpenAIResponsesLiteWebSocketPayload(payload) && gjson.GetBytes(payload, "parallel_tool_calls").Type != gjson.False {
+		noteWSBridgeStat("full:lite_parallel_rewrite")
 		return nil, nil, nil
 	}
 	triggers, lastIsTrigger := 0, false
 	for _, item := range replay.items {
 		if !json.Valid(item) || !utf8.Valid(item) || jsonHasUnpairedSurrogate(item) || wsSegmentedHasConflict(ctx, item) {
+			noteWSBridgeStat("full:history_item_invalid_or_conflicting")
 			return nil, nil, nil
 		}
 		lastIsTrigger = gjson.Get(openAIWSPayloadStringView(item), "type").String() == "compaction_trigger"
@@ -165,6 +194,7 @@ func newWSSegmentedBody(ctx context.Context, account *Account, payload []byte, r
 	}
 	// Moving compaction triggers is a whole-array transform.
 	if mergedHistory && (triggers > 1 || (triggers == 1 && !lastIsTrigger)) {
+		noteWSBridgeStat("full:compaction_reorder")
 		return nil, nil, nil
 	}
 	envelope := replaceOpenAIRawInput(payload, input, nil, mem)
@@ -172,6 +202,7 @@ func newWSSegmentedBody(ctx context.Context, account *Account, payload []byte, r
 		return nil, nil, mem.err
 	}
 	if wsSegmentedHasConflict(ctx, envelope) {
+		noteWSBridgeStat("full:envelope_conflict")
 		return nil, nil, nil
 	}
 	headers, err := pkghttputil.ReserveWSBodyMemoryOwner(ctx, int64(len(replay.items))*int64(unsafe.Sizeof([]byte(nil))))
@@ -352,6 +383,7 @@ func (s *wsSegmentedBody) pieces(envelope []byte) [][]byte {
 
 // materialize builds a temporary or retry full body and charges it.
 func (s *wsSegmentedBody) materialize(ctx context.Context, envelope []byte) ([]byte, *pkghttputil.WSBodyMemoryOwner, error) {
+	noteWSBridgeStat("materialize")
 	size := s.size(envelope)
 	owner, err := pkghttputil.ReserveWSBodyMemoryOwner(ctx, int64(size))
 	if err != nil {

@@ -2,6 +2,7 @@
 # Runs one WS bridge load combination REPEATS times. Each repeat starts a fresh
 # gateway process and a fresh driver process in separate memory cages.
 # Env: BIN OUT USERS SIZE QUOTA CANDIDATE REPEATS MODE SWAP SOAK_SECONDS HINT
+#      VARIANT REP_START REP_END
 set -u
 case "$QUOTA" in
   prod) total=4096; ws=2048 ;;
@@ -10,13 +11,14 @@ case "$QUOTA" in
 esac
 swap="${SWAP:-0}"
 failed=0
-for repeat in $(seq 1 "$REPEATS"); do
-  name="size${SIZE}-${QUOTA}-${CANDIDATE}-${MODE}-swap${swap}-hint${HINT:-0}-rep${repeat}"
+for repeat in $(seq "${REP_START:-1}" "${REP_END:-${REPEATS:-1}}"); do
+  name="size${SIZE}-${QUOTA}-${CANDIDATE}-${MODE}${VARIANT:+_$VARIANT}-swap${swap}-hint${HINT:-0}-rep${repeat}"
   dir="$OUT/$name"
   mkdir -p "$dir"
   unit="wsload-gw-${repeat}-$$"
   common=(
     --setenv=SUB2API_WS_LOAD_MODE="$MODE"
+    --setenv=SUB2API_WS_LOAD_VARIANT="${VARIANT:-}"
     --setenv=SUB2API_WS_LOAD_CANDIDATE="$CANDIDATE"
     --setenv=SUB2API_WS_LOAD_QUOTA="$QUOTA"
     --setenv=SUB2API_WS_LOAD_SWAP="$swap"
@@ -37,6 +39,9 @@ for repeat in $(seq 1 "$REPEATS"); do
   fi
   if [ "${HINT:-0}" = 1 ]; then
     gateway_env+=(--setenv=SUB2API_WS_TOTAL_QUOTA_HINT=1)
+  fi
+  if [ "$MODE" = s7 ]; then
+    gateway_env+=(--setenv=GODEBUG=gctrace=1)
   fi
   echo "=== $name"
   free -m
