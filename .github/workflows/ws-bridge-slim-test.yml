@@ -1,9 +1,9 @@
 name: WS Bridge Slim Test
 
 # 只用于 ws-bridge-measure 实验分支，不合入 dev。
+# 合入测试台后，三包单测由 ws-bridge-measure.yml 承担；矩阵单独在此手动保留。
 on:
-  push:
-    branches: ['ws-bridge-measure-slim']
+  workflow_dispatch:
 
 permissions:
   contents: read
