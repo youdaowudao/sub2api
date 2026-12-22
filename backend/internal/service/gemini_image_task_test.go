@@ -28,7 +28,7 @@ const geminiTaskSVG = `<svg xmlns="http://www.w3.org/2000/svg"><g id="layer"><re
 
 func TestGeminiImageTaskForwardNativePreservesUsageAndBody(t *testing.T) {
 	body := `{"contents":[{"role":"user","parts":[{"text":"原文"},{"inlineData":{"mimeType":"image/png","data":"cGlj"},"imageMetadata":{"referenceType":"BASE_IMAGE"}},{"inlineData":{"mimeType":"image/png","data":"bWFzaw=="},"imageMetadata":{"referenceType":"MASK"}}]}],"generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":{"imageSize":"8K","aspectRatio":"16:9","background":"TRANSPARENT","task":"UPSCALE"}}}`
-	payload := `{"modelVersion":"nano-banana-3","candidates":[{"content":{"parts":[{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":11,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":7}]}}`
+	payload := `{"modelVersion":"nano-banana-3","candidates":[{"content":{"parts":[{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},{"inlineData":{"mimeType":"image/svg+xml","data":"PHN2Zz48L3N2Zz4="}}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":11,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":7}]}}`
 	serviceSync, _ := newGeminiSkippedWriteService(http.StatusOK, payload)
 	serviceAsync, upstream := newGeminiSkippedWriteService(http.StatusOK, payload)
 	c, recorder := newGeminiNativeTestContext(t)
@@ -44,7 +44,7 @@ func TestGeminiImageTaskForwardNativePreservesUsageAndBody(t *testing.T) {
 	require.Equal(t, "8K", async.ImageSize)
 	require.Equal(t, syncResult.ImageSize, async.ImageSize)
 	require.Equal(t, syncResult.ImageCount, async.ImageCount)
-	require.Equal(t, 2, async.ImageCount)
+	require.Equal(t, 1, async.ImageCount)
 	require.Equal(t, syncResult.UpstreamResponseModel, async.UpstreamResponseModel)
 	require.True(t, response.HasResponse())
 	require.Zero(t, recorder.Body.Len())
@@ -123,6 +123,9 @@ func TestGeminiImageTaskRetainsSVGOriginalsAndRecoversLocal(t *testing.T) {
 	preview := geminiTaskInline("image/png", base64.StdEncoding.EncodeToString(localTestPNG(t)))
 	parts := `{"thought":true,"inlineData":` + svg1 + `},{"inlineData":` + preview + `},{"inlineData":` + svg1 + `,"inline_data":` + second + `},{"inlineData":` + geminiTaskInline(ImageSVGContentType, "bad!") + `,"inline_data":` + second + `}`
 	require.NoError(t, svc.CompleteGeminiBound(ctx, task.ID, geminiTaskPayload(parts, true), binding))
+	require.Equal(t, 1, store.gets)
+	require.Equal(t, 2, store.sets)
+	require.Zero(t, store.claims)
 
 	reopened := localTestTaskService(store, local, nil)
 	finished, err := reopened.Get(ctx, owner, task.ID)
@@ -180,7 +183,7 @@ func (s *geminiTaskObjectStorage) Save(_ context.Context, key, contentType strin
 func TestGeminiImageTaskS3SafetyPartialSuccessAndUnknown(t *testing.T) {
 	ctx := context.Background()
 	storage := &geminiTaskObjectStorage{url: "http://images.example.invalid/original.svg"}
-	store := &imageTaskMemoryStore{}
+	store := &countedLocalTaskStore{}
 	svc := NewImageTaskServiceWithUploader(store, NewImageResultUploader(storage, "images/", 0, nil), time.Hour, time.Minute)
 	binding, err := svc.ResolveForSubmit()
 	require.NoError(t, err)
@@ -199,14 +202,18 @@ func TestGeminiImageTaskS3SafetyPartialSuccessAndUnknown(t *testing.T) {
 	owner := ImageTaskOwner{UserID: 7, APIKeyID: 9}
 	task, err := svc.CreateBound(ctx, owner, binding)
 	require.NoError(t, err)
-	store.task.CreatedAt = time.Now().Add(-36 * time.Minute).Unix()
+	store.record.CreatedAt = time.Now().Add(-36 * time.Minute).Unix()
+	store.record.ExecutionUntil = time.Now().Add(-6 * time.Minute).UnixMilli()
 	unknown, err := svc.Get(ctx, owner, task.ID)
 	require.NoError(t, err)
 	require.Equal(t, "unknown", unknown.Status)
-	require.Equal(t, ImageTaskStatusProcessing, store.task.Status)
+	require.Equal(t, ImageTaskStatusProcessing, store.record.Status)
 	encoded := geminiTaskInline(ImageSVGContentType, base64.StdEncoding.EncodeToString([]byte(geminiTaskSVG)))
 	parts := `{"inlineData":` + encoded + `},{"inlineData":` + encoded + `}`
 	require.NoError(t, svc.CompleteGeminiBound(ctx, task.ID, geminiTaskPayload(parts, false), binding))
+	require.Equal(t, 2, store.gets, "one preceding poll and the single completion read")
+	require.Equal(t, 2, store.sets)
+	require.Zero(t, store.claims)
 	finished, err := svc.Get(ctx, owner, task.ID)
 	require.NoError(t, err)
 	require.Equal(t, ImageTaskStatusCompleted, finished.Status)
@@ -214,6 +221,12 @@ func TestGeminiImageTaskS3SafetyPartialSuccessAndUnknown(t *testing.T) {
 	require.JSONEq(t, `{"data":[{"url":"https://images.example.invalid/original.svg"}]}`, string(finished.Result))
 	require.Len(t, storage.keys, 2)
 	require.NotEqual(t, storage.keys[0], storage.keys[1])
+	require.NoError(t, svc.CompleteGeminiBound(ctx, task.ID, geminiTaskPayload(parts, false), binding))
+	require.NoError(t, svc.FailBound(ctx, task.ID, 504, imageTaskErrorJSON("timeout_error", "late failure"), binding))
+	require.Len(t, storage.keys, 2)
+	unchanged, err := svc.Get(ctx, owner, task.ID)
+	require.NoError(t, err)
+	require.Equal(t, finished, unchanged)
 
 	task, err = svc.CreateBound(ctx, owner, binding)
 	require.NoError(t, err)

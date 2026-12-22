@@ -104,12 +104,16 @@ type geminiImageTaskOutput struct {
 }
 
 func (s *ImageTaskService) CompleteGeminiBound(ctx context.Context, id string, response *GeminiImageTaskResponse, binding ImageTaskBinding) error {
+	task, err := s.pending(ctx, id)
+	if task == nil || err != nil {
+		return err
+	}
 	fail := func(status int, code, message string) error {
 		failCtx := ctx
 		if code == "image_result_unavailable" {
 			failCtx = WithImageTaskFailureStage(ctx, "delivery")
 		}
-		return s.FailBound(failCtx, id, status, imageTaskErrorJSON(code, message), binding)
+		return s.finishRecord(failCtx, task, ImageTaskStatusFailed, status, nil, imageTaskErrorJSON(code, message), time.Now().UTC(), nil, "", true)
 	}
 	if signal, ok := detectGeminiResponseObjectSignal(response.body); ok {
 		switch signal.Kind {
@@ -192,12 +196,12 @@ func (s *ImageTaskService) CompleteGeminiBound(ctx context.Context, id string, r
 	}
 	at := time.Now().UTC().Truncate(time.Second)
 	if local == nil {
-		return s.finishRecord(ctx, id, ImageTaskStatusCompleted, response.status, out, nil, at, nil, "", true)
+		return s.finishRecord(ctx, task, ImageTaskStatusCompleted, response.status, out, nil, at, nil, "", true)
 	}
 	if err := local.complete(at); err != nil {
 		return fail(http.StatusBadGateway, "image_result_unavailable", "The generated images could not be finalized in local storage. Do not resubmit the generation.")
 	}
-	return s.finishRecord(ctx, id, ImageTaskStatusCompleted, response.status, out, nil, at, local.refs, uploader.localDirectoryID, true)
+	return s.finishRecord(ctx, task, ImageTaskStatusCompleted, response.status, out, nil, at, local.refs, uploader.localDirectoryID, true)
 }
 
 var (

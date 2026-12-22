@@ -548,7 +548,13 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 		}
 
 		// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
-		inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(modelName, body))
+		var estimate service.InflightEstimateRequest
+		if action == "generateContent" || action == "streamGenerateContent" {
+			estimate = geminiInflightEstimate(h.billingCacheService, modelName, body)
+		} else {
+			estimate = tokenInflightEstimate(modelName, body)
+		}
+		inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, estimate)
 		if err != nil {
 			reqLog.Info("gemini.inflight_reservation_rejected", zap.Error(err))
 			status, code, message, retryAfter := billingErrorDetails(err)
@@ -687,6 +693,10 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 	}
 	fs := NewFailoverState(maxAccountSwitches, hasBoundSession)
 	fs.SetBoundAccountID(stickyBoundAccountID)
+	stickyGuard := newStickySessionRollbackGuard(h.gatewayService, sessionKey)
+	defer func() {
+		stickyGuard.RollbackIfUnserved(c.Request.Context(), reqLog)
+	}()
 
 	// 单账号分组首次 503 就不设模型限流标记，避免设 29s 限流导致后续请求连续快速失败；
 	// 是否单账号分组在 antigravity 账号遇到 503 或模型限流预检查时才判定。
@@ -755,6 +765,8 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 			}
 		}
 		account := selection.Account
+		stickyGroupID := effectiveStickyGroupID(groupID, selection)
+		stickyGuard.RecordSelection(groupID, selection)
 		observeOpsSelectedAccount(c, account)
 
 		// 检测账号切换：如果粘性会话绑定的账号与当前选择的账号不同，清除 thoughtSignature
@@ -881,9 +893,12 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 		}
 		// 等待路径保持既有 eager 绑定（无门时 helper 直接绑定）；调度器已抢槽
 		// 的直达路径无门时由选号内部绑定，这里只在门下补准入后绑定。
-		if selection.ProfitGateActive() || !selection.Acquired {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, groupID, sessionKey, account.ID); err != nil {
+		if (selection.ProfitGateActive() || !selection.Acquired) && shouldBindStickyAfterAdmission(selection) {
+			bound, err := h.gatewayService.BindStickySessionAfterProfitAdmissionStatus(admissionCtx, stickyGroupID, sessionKey, account.ID)
+			if err != nil {
 				reqLog.Warn("gemini.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+			} else {
+				stickyGuard.RecordPostAdmissionBind(stickyGroupID, bound, account.ID)
 			}
 		}
 		// 账号槽位/等待计数需要在超时或断开时安全回收
@@ -950,6 +965,9 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 				failoverAction := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch failoverAction {
 				case FailoverContinue:
+					if h.gatewayService.ShouldClearStickyAccount(c.Request.Context(), account, modelName) {
+						stickyGuard.MarkAccountCleared(stickyGroupID, account.ID)
+					}
 					continue
 				case FailoverExhausted:
 					if cachedContentBinding != nil {
@@ -1035,6 +1053,15 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 				).Error("gemini.record_usage_failed", zap.Error(err))
 			}
 		})
+		stickyGuard.MarkServed()
+		if stickyGuard.ShouldRefreshOnSuccess(stickyGroupID, account.ID) {
+			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+			replaceable := stickyGuard.ReplaceableAccountIDs(stickyGroupID, account.ID, nil)
+			if bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, stickyGroupID, sessionKey, account.ID, replaceable); bindErr != nil {
+				reqLog.Warn("gemini.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
+			}
+			cancelBind()
+		}
 		reqLog.Debug("gemini.request_completed",
 			zap.Int64("account_id", account.ID),
 			zap.Int("switch_count", fs.SwitchCount),

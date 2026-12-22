@@ -218,11 +218,22 @@ func (st *anthropicCompatStream) failure() *anthropicCompatStreamFailure {
 // 由调用方转为 UpstreamFailoverError；尚未向客户端写出内容时不写终止错误，由
 // handler 换号重试。其余失败写出终止错误，并带上已观测到的 usage；未观测到任何
 // usage 时结果为 nil。
-func finishAnthropicCompatStreamFailure(c *gin.Context, writerSizeBeforeStream int, failure *anthropicCompatStreamFailure, result *ForwardResult, writeFailure func()) (*ForwardResult, error) {
+func finishAnthropicCompatStreamFailure(c *gin.Context, writerSizeBeforeStream int, failure *anthropicCompatStreamFailure, result *ForwardResult, writeFailure func(), accounts ...*Account) (*ForwardResult, error) {
 	var sseErr *sseStreamErrorEventError
 	if errors.As(failure.err, &sseErr) {
+		if result != nil && result.Usage.hasObservedTokens() {
+			usageCopy := result.Usage
+			sseErr.ObservedUsage = &usageCopy
+		}
 		if c.Writer.Size() != writerSizeBeforeStream {
 			writeFailure()
+		}
+		var account *Account
+		if len(accounts) > 0 {
+			account = accounts[0]
+		}
+		if result != nil && result.Usage.hasObservedTokens() && isClaudeSafeguardForAccount(account, http.StatusOK, []byte(sseErr.RawData), genericAnthropicRiskModel(c, result.UpstreamModel, result.Model)) {
+			return result, failure.err
 		}
 		return nil, failure.err
 	}
@@ -286,6 +297,30 @@ func commitAnthropicCompatStreamFailure(c *gin.Context, failure *anthropicCompat
 	MarkOpsStreamError(c, failure.errType, failure.message, http.StatusBadGateway)
 	MarkResponseCommitted(c)
 	if _, err := io.WriteString(c.Writer, frame); err != nil {
+		return
+	}
+	c.Writer.Flush()
+}
+
+func writePreOutputResponsesFailedSSE(c *gin.Context, statusCode int, code, message string) {
+	MarkOpsStreamError(c, code, message, statusCode)
+	evt := apicompat.ResponsesStreamEvent{
+		Type:           "response.failed",
+		SequenceNumber: 0,
+		Response: &apicompat.ResponsesResponse{
+			ID:        "resp_" + strings.ReplaceAll(uuid.NewString(), "-", ""),
+			Object:    "response",
+			CreatedAt: time.Now().Unix(),
+			Status:    "failed",
+			Output:    []apicompat.ResponsesOutput{},
+			Error:     &apicompat.ResponsesError{Code: code, Message: message},
+		},
+	}
+	payload, err := json.Marshal(evt)
+	if err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(c.Writer, "event: response.failed\ndata: %s\n\n", payload); err != nil {
 		return
 	}
 	c.Writer.Flush()

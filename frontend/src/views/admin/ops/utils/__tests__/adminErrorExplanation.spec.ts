@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { OpsErrorDetail, OpsErrorRecord } from '@/api/admin/ops'
-import { adminListMessage, adminPayloadMessage, excludedAdminError, explainAdminError, explainAdminUpstreamTimeout } from '../adminErrorExplanation'
+import { adminListMessage, adminPayloadMessage, clientClosedStage, excludedAdminError, explainAdminError, explainAdminUpstreamTimeout } from '../adminErrorExplanation'
 
 const t = (key: string) => key
 const ns = 'admin.ops.errorExplanation.'
@@ -14,6 +14,23 @@ const record = (value: Partial<OpsErrorRecord> = {}): OpsErrorRecord => ({
 } as OpsErrorRecord)
 
 describe('administrator-only error explanations', () => {
+  it('recognizes the two recorded client disconnect stages and preserves the recorded latency', () => {
+    const before = detail({ status_code: 499, error_owner: 'client', message: 'Client closed the connection before the request was forwarded 请求已收完，还没转发，客户端就断开了连接。' })
+    const waiting = detail({ status_code: 499, error_owner: 'client', message: 'Client closed the connection while waiting for the response 请求已开始处理，还没拿到结果，客户端就断开了连接。' })
+    const translate = (key: string, params?: Record<string, string | number>) => key + (params ? ':' + params.seconds : '')
+    expect(clientClosedStage(before)).toBe('closedBeforeForward')
+    expect(explainAdminError(before, undefined, translate)).toMatchObject({
+      summary: ns + 'messages.closedBeforeForward', advice: ns + 'advice.closedBeforeForward', diagnostic: []
+    })
+    expect(explainAdminError({ ...waiting, upstream_latency_ms: 131400 }, undefined, translate)).toMatchObject({
+      summary: ns + 'messages.closedAwaitingResponse', advice: ns + 'advice.closedAwaitingResponse',
+      diagnostic: [ns + 'closedUpstreamTime:131.4']
+    })
+    expect(explainAdminError(waiting, undefined, translate).diagnostic).toEqual([ns + 'closedUpstreamTimeUnknown'])
+    expect(clientClosedStage({ ...waiting, message: '' })).toBeUndefined()
+    expect(clientClosedStage({ ...waiting, error_owner: 'provider' })).toBeUndefined()
+    expect(clientClosedStage({ ...waiting, status_code: 502 })).toBeUndefined()
+  })
   it('explains the recorded upload interruption and keeps its fixed message', () => {
     const message = 'Client closed the connection before the request body was received 上传中断：请求体还没传完，客户端已断开连接。'
     const d = detail({

@@ -154,7 +154,17 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		return requestBodyBuffer{}, err
 	}
 
+	observation := requestobservation.From(req.Context())
 	enc := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding")))
+	if observation != nil {
+		elapsed := time.Since(startedAt).Milliseconds()
+		observation.Update(func(v *requestobservation.Snapshot) {
+			v.UploadMS = &elapsed
+			if enc != "" && enc != "identity" {
+				v.InboundEncodedBytes = int64(len(raw.data))
+			}
+		})
+	}
 	if limit := requestBodySizeLimit(req.Context()); limit > 0 && int64(len(raw.data)) > limit {
 		raw.release(req.Context())
 		return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
@@ -169,9 +179,8 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		return requestBodyBuffer{}, fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
 	}
 
-	requestobservation.From(req.Context()).Update(func(v *requestobservation.Snapshot) {
+	observation.Update(func(v *requestobservation.Snapshot) {
 		v.InboundEncoding = enc
-		v.InboundEncodedBytes = int64(len(raw.data))
 		v.InboundDecodedBytes = int64(len(decoded.data))
 	})
 	req.Header.Del("Content-Encoding")

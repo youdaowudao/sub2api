@@ -13,6 +13,22 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// wsRawBodyCanRewrite checks whether raw interval edits preserve the old
+// decoder's object semantics. Duplicate keys, malformed input and invalid
+// UTF-8 continue through the original decoder. A failed scratch reservation
+// also falls back to the old path so it retains its existing error semantics.
+func wsRawBodyCanRewrite(body []byte, mem *wsMaterializer) bool {
+	if !json.Valid(body) || !utf8.Valid(body) || !parseRawJSONView(body).IsObject() {
+		return false
+	}
+	scope, release := pkghttputil.WithRequestBodyMemoryScope(mem.ctx)
+	_, conflict, err := requestmodel.ConflictingFieldWithMemory("application/json", body, func(n int64) error {
+		return pkghttputil.ReserveRequestBodyMemory(scope, n)
+	})
+	release()
+	return err == nil && !conflict
+}
+
 // wsRawInputSkeleton retains the original input views through the caller's
 // owner, while the original object decoder edits only the rest of the body.
 // Unknown or ambiguous structures use the existing full decoder.

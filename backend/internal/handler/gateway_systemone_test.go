@@ -39,7 +39,7 @@ func TestSystemOneRejectsNonTypeSafeGroupBeforeScheduling(t *testing.T) {
 
 	(&GatewayHandler{cfg: &config.Config{Gateway: config.GatewayConfig{MaxBodySize: 1 << 20}}}).SystemOne(c)
 	require.Equal(t, http.StatusNotFound, recorder.Code)
-	require.Contains(t, recorder.Body.String(), "only available for TypeSafe")
+	require.Contains(t, recorder.Body.String(), "System One is only available for System One-capable groups")
 }
 
 func newTypeSafeGroupContext(t *testing.T, path, body, groupPlatform string) (*gin.Context, *httptest.ResponseRecorder) {

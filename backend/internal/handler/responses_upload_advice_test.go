@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -188,7 +189,7 @@ func TestResponsesUploadProgressOpsRecord(t *testing.T) {
 			ops := service.NewOpsService(nil, &opsAdvancedSettingsRepoStub{advanced: settings}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 			router := gin.New()
 			router.Use(OpsErrorLoggerMiddleware(ops))
-			router.POST(tc.path, middleware.RejectConflictingRequestFields(), func(c *gin.Context) {
+			router.POST(tc.path, middleware.RequestBodyLimit(1024), middleware.RejectConflictingRequestFields(), func(c *gin.Context) {
 				c.Status(http.StatusNoContent)
 			})
 
@@ -221,26 +222,36 @@ func TestResponsesUploadProgressOpsRecord(t *testing.T) {
 			require.Len(t, opsErrorLogQueue, 1)
 			entry := (<-opsErrorLogQueue).entry
 			require.Equal(t, tc.status, entry.StatusCode)
-			if tc.atEOF {
-				require.Equal(t, "internal", entry.ErrorPhase)
-				require.Equal(t, "api_error", entry.ErrorType)
-				require.Equal(t, "platform", entry.ErrorOwner)
-				require.Equal(t, "gateway", entry.ErrorSource)
-				require.Equal(t, "P2", entry.Severity)
-				require.Empty(t, entry.ErrorMessage)
-				require.Empty(t, entry.ErrorBody)
-				return
-			}
 			require.Equal(t, "request", entry.ErrorPhase)
 			require.Equal(t, "invalid_request_error", entry.ErrorType)
 			require.Equal(t, "client", entry.ErrorOwner)
 			require.Equal(t, "client_request", entry.ErrorSource)
 			require.Equal(t, "P3", entry.Severity)
+			if tc.path == "/responses" || tc.path == "/v1/responses" {
+				require.NotNil(t, entry.RequestObservation)
+				raw, err := json.Marshal(entry.RequestObservation)
+				require.NoError(t, err)
+				var upload struct {
+					MS *int64 `json:"upload_ms"`
+				}
+				require.NoError(t, json.Unmarshal(raw, &upload))
+				require.NotNil(t, upload.MS)
+				require.GreaterOrEqual(t, *upload.MS, int64(0))
+				if tc.atEOF {
+					require.Empty(t, entry.RequestObservation.FailurePhase)
+					require.Empty(t, entry.RequestObservation.FailureKind)
+				} else {
+					require.Equal(t, "read_body", entry.RequestObservation.FailurePhase)
+				}
+			}
 			switch tc.name {
 			case "timeout":
 				require.Regexp(t, timeout+" 上传超时："+progress+"。若反复发生，请保留原会话和截图，在新会话用文字摘要继续。", rec.Body.String())
 				require.Equal(t, timeout, entry.ErrorMessage)
 				require.Equal(t, rec.Body.String(), entry.ErrorBody)
+			case "client_disconnect_after_eof":
+				require.Equal(t, "Client closed the connection before the request was forwarded 请求已收完，还没转发，客户端就断开了连接。", entry.ErrorMessage)
+				require.Empty(t, entry.ErrorBody)
 			case "client_disconnect", "speech_client_disconnect":
 				require.Equal(t, interruption, entry.ErrorMessage)
 				require.Regexp(t, "^"+progress+"，随后连接断开。$", entry.ErrorBody)

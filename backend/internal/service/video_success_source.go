@@ -153,10 +153,23 @@ func (s *SettingService) SaveVideoSuccessSource(ctx context.Context, input Video
 	if err := s.settingRepo.Set(ctx, videoSuccessSettingKey, string(raw)); err != nil {
 		return infraerrors.ServiceUnavailable("VIDEO_SUCCESS_SAVE", "统计设置未保存，请稍后重试")
 	}
+	s.publishVideoSuccessConfig(c, false)
+	return nil
+}
+
+// publishVideoSuccessConfig keeps results only for the same source. The caller
+// serializes configuration writes with videoSuccess.save.
+func (s *SettingService) publishVideoSuccessConfig(c videoSuccessStored, unavailable bool) {
+	v := &s.videoSuccess
+	old := s.videoSuccessSnapshot()
+	if old.unavailable == unavailable && sameVideoSuccessSchedule(old.config, c) &&
+		old.config.ShowCounts == c.ShowCounts && slices.Equal(old.config.Sites, c.Sites) {
+		return
+	}
 	for {
 		current := v.current.Load()
-		next := &videoSuccessSnapshot{config: c}
-		if current != nil {
+		next := &videoSuccessSnapshot{config: c, unavailable: unavailable}
+		if current != nil && !unavailable {
 			if current.config.URL == c.URL {
 				next.feed = current.feed
 			}
@@ -179,7 +192,6 @@ func (s *SettingService) SaveVideoSuccessSource(ctx context.Context, input Video
 		default:
 		}
 	}
-	return nil
 }
 
 func (s *ModelPlazaService) RefreshVideoSuccess(ctx context.Context) error {

@@ -60,6 +60,41 @@ func readAccountAdminWindowStats(ctx context.Context, sqlq sqlExecutor, ids []in
 	return stats, rows.Err()
 }
 
+func (r *usageLogRepository) GetAccountGroupWindowStats(ctx context.Context, start, end time.Time) (results []usagestats.AccountGroupStat, err error) {
+	query := `
+		SELECT s.account_id, COALESCE(s.group_id, 0), COALESCE(g.name, ''),
+			s.requests, s.tokens, s.cost, s.standard_cost, s.user_cost
+		FROM (
+			SELECT account_id, group_id,` + accountWindowAggregateColumns + `
+			FROM usage_logs
+			WHERE created_at >= $1 AND created_at < $2
+			GROUP BY account_id, group_id
+		) s
+		LEFT JOIN groups g ON g.id = s.group_id`
+	rows, err := r.sql.QueryContext(ctx, query, start, end)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			results, err = nil, closeErr
+		}
+	}()
+
+	results = make([]usagestats.AccountGroupStat, 0)
+	for rows.Next() {
+		var row usagestats.AccountGroupStat
+		if err := rows.Scan(&row.AccountID, &row.GroupID, &row.GroupName, &row.Requests, &row.Tokens, &row.Cost, &row.StandardCost, &row.UserCost); err != nil {
+			return nil, err
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
 func appendAccountStatsWindowBounds(query string, args []any, end time.Time, groupID int64) (string, []any) {
 	if !end.IsZero() {
 		args = append(args, end)

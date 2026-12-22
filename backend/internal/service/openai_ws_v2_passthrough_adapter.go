@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -747,7 +748,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	} else {
 		firstClientMessage = next
 	}
-	requestModel := strings.TrimSpace(gjson.GetBytes(firstClientMessage, "model").String())
+	firstModelField := gjson.GetBytes(firstClientMessage, "model")
+	requestModel := strings.TrimSpace(firstModelField.String())
 	requestPreviousResponseID := strings.TrimSpace(gjson.GetBytes(firstClientMessage, "previous_response_id").String())
 	promptCacheKey := strings.TrimSpace(gjson.GetBytes(firstClientMessage, "prompt_cache_key").String())
 	logOpenAIWSV2Passthrough(
@@ -775,8 +777,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if hooks != nil {
 		initialRequestModel = strings.TrimSpace(hooks.InitialRequestModel)
 	}
-	if initialRequestModel == "" {
-		initialRequestModel = openAIWSPassthroughRequestModelForFrame(firstClientMessage)
+	if initialRequestModel == "" && strings.TrimSpace(gjson.GetBytes(firstClientMessage, "type").String()) == "response.create" {
+		initialRequestModel = requestModel
 	}
 	if hooks != nil && hooks.MapRequestModel != nil {
 		mappedModel, mapErr := hooks.MapRequestModel(1, initialRequestModel)
@@ -787,7 +789,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if firstMemory == nil {
 				firstClientMessage = s.ReplaceModelInBody(firstClientMessage, mappedModel)
 			} else {
-				next, err := firstMemory.set(firstClientMessage, "model", mappedModel)
+				next, err := firstMemory.setMappedModel(firstClientMessage, mappedModel, firstModelField)
 				if err != nil {
 					return err
 				}
@@ -1062,6 +1064,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		// capturedSessionModel 的读写都发生在该 goroutine 内，因此无需
 		// 加锁/原子化。
 		filter: func(msgType coderws.MessageType, payload []byte) (out []byte, blocked *OpenAIFastBlockedError, filterErr error) {
+			sourcePayload := payload
 			memory := newWSMaterializer(ctx)
 			defer func() {
 				if memory != nil && memory.err != nil {
@@ -1166,12 +1169,28 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			requestModelForThisFrame := ""
 			if isResponseCreate {
-				requestModelForThisFrame = usageMeta.requestModelForFrame(payload)
+				// Read the current payload's model once, after its compatibility
+				// transformations. Keep the original token separately from the
+				// effective model used for mapping and session fallback.
+				modelField := gjson.GetBytes(payload, "model")
+				if strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.create" {
+					requestModelForThisFrame = strings.TrimSpace(modelField.String())
+				}
+				if requestModelForThisFrame == "" {
+					requestModelForThisFrame = usageMeta.sessionRequestModel
+				}
 				if requestModelForThisFrame == "" {
 					requestModelForThisFrame = capturedSessionModel
 				}
-				if hooks != nil && hooks.BeforeRequest != nil {
-					if err := hooks.BeforeRequest(turnNo, payload, requestModelForThisFrame); err != nil {
+				if hooks != nil {
+					var owner *pkghttputil.WSBodyMemoryOwner
+					if hooks.BeforeRequestWithOwner != nil {
+						owner = memory.outputOwner(payload)
+						if owner == nil && unsafe.SliceData(payload) == unsafe.SliceData(sourcePayload) && len(payload) <= len(sourcePayload) {
+							owner = clientFrameConn.readOwner
+						}
+					}
+					if err := hooks.beforeRequest(turnNo, payload, requestModelForThisFrame, owner); err != nil {
 						return payload, nil, err
 					}
 				}
@@ -1189,7 +1208,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						if memory == nil {
 							payload = s.ReplaceModelInBody(payload, upstreamModel)
 						} else {
-							next, err := memory.set(payload, "model", upstreamModel)
+							next, err := memory.setMappedModel(payload, upstreamModel, modelField)
 							if err != nil {
 								return payload, nil, err
 							}
@@ -1480,8 +1499,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
 				}
-				if (eventType == "error" || eventType == "response.failed") && markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
-					return nil
+				switch eventType {
+				case "error", "response.failed":
+					if markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
+						return nil
+					}
+				case "response.incomplete":
+					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
 				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
@@ -1694,7 +1718,11 @@ func openAIWSPassthroughRelayClientClose(exit openaiwsv2.RelayExit, completedTur
 func markOpenAIWSV2PassthroughCyberPolicy(c *gin.Context, payload []byte) bool {
 	usage := OpenAIUsage{}
 	parseOpenAIWSResponseUsageFromCompletedEvent(payload, &usage)
-	return markOpenAICyberPolicyEvent(c, payload, http.StatusOK, &usage)
+	if markOpenAICyberPolicyEvent(c, payload, http.StatusOK, &usage) {
+		return true
+	}
+	MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
+	return false
 }
 
 func (s *OpenAIGatewayService) mapOpenAIWSPassthroughDialError(

@@ -162,4 +162,15 @@ func TestGetDefaultImagePrice_FallbackHardcoded(t *testing.T) {
 
 	cost = svc.CalculateImageCost("gemini-3-pro-image", "2K", 1, nil, 1.0)
 	require.InDelta(t, 0.201, cost.TotalCost, 0.0001)
+
+	cost = svc.CalculateImageCost("gemini-3-pro-image", "8K", 1, nil, 1.0)
+	require.InDelta(t, 0.536, cost.TotalCost, 0.0001)
+}
+
+func TestNanoBanana3DefaultImagePrices(t *testing.T) {
+	svc := &BillingService{}
+	require.InDelta(t, 0.0336, svc.CalculateImageCost("gemini-nano-banana-3", "1K", 1, nil, 1.0).TotalCost, 1e-6)
+	require.InDelta(t, 0.0504, svc.CalculateImageCost("gemini-nano-banana-3", "2K", 1, nil, 1.0).TotalCost, 1e-6)
+	require.InDelta(t, 0.1130, svc.CalculateImageCost("gemini-nano-banana-3", "4K", 1, nil, 1.0).TotalCost, 1e-6)
+	require.InDelta(t, 0.3402, svc.CalculateImageCost("gemini-nano-banana-3", "8K", 1, nil, 1.0).TotalCost, 1e-6)
 }

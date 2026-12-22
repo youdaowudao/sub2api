@@ -177,7 +177,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 		}
 
 		// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
-		inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
+		inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, geminiCompatInflightEstimate(c, h.billingCacheService, group, reqModel, body))
 		if err != nil {
 			reqLog.Info("gateway.cc.inflight_reservation_rejected", zap.Error(err))
 			status, code, message, retryAfter := billingErrorDetails(err)
@@ -219,11 +219,15 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 	if groupPlatform == service.PlatformGemini && selectionSessionHash != "" {
 		selectionSessionHash = "gemini:" + selectionSessionHash
 	}
+	stickyGuard := newStickySessionRollbackGuard(h.gatewayService, selectionSessionHash)
+	defer func() {
+		stickyGuard.RollbackIfUnserved(c.Request.Context(), reqLog)
+	}()
 	// composite 账号池请求状态（B2：generic CC 循环池化）。池激活判定与 generic
 	// 调度器共用同一谓词（ctx 携带候选池且无 resolved 平台）；非池请求 poolDenials
 	// 恒为空、attempt 策略与委派分支不生效，整条路径零变化。
 	isPoolRequest := service.GenericCompositePoolActive(c.Request.Context())
-	if isPoolRequest && h.rejectCompositePoolCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatChat) {
+	if actor.probe == nil && h.rejectGatewayCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatChat) {
 		return
 	}
 	poolDenials := newCompositePoolPlatformDenials()
@@ -307,6 +311,8 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 			}
 		}
 		account := selection.Account
+		stickyGroupID := effectiveStickyGroupID(selectionGroupID, selection)
+		stickyGuard.RecordSelection(selectionGroupID, selection)
 		prevQuotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 		var switchedGroup bool
 		var nextCtx context.Context
@@ -425,9 +431,12 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 			actor.rejectProbeAccount(c)
 			return
 		}
-		if selection.ProfitGateActive() {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, groupID, selectionSessionHash, account.ID); err != nil {
+		if selection.ProfitGateActive() && shouldBindStickyAfterAdmission(selection) {
+			bound, err := h.gatewayService.BindStickySessionAfterProfitAdmissionStatus(admissionCtx, stickyGroupID, selectionSessionHash, account.ID)
+			if err != nil {
 				reqLog.Warn("gateway.cc.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+			} else {
+				stickyGuard.RecordPostAdmissionBind(stickyGroupID, bound, account.ID)
 			}
 		}
 		accountReleaseFunc = wrapReleaseOnDone(slotCtx, accountReleaseFunc)
@@ -527,8 +536,14 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
-		if delegated {
-			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+		if actor.probe == nil && delegated {
+			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+		} else if actor.probe == nil && service.GetOpsCyberPolicy(c) != nil {
+			quotaPlatformForCyber := service.QuotaPlatform(c.Request.Context(), apiKey)
+			if isPoolAttempt {
+				quotaPlatformForCyber = service.QuotaPlatform(attemptPolicy.AttemptCtx, apiKey)
+			}
+			h.recordGatewayCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, body, quotaPlatformForCyber, pricingAt, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
 		}
 
 		// 池委派 OpenAI 网关链的结果按 OpenAI 口径入账（见 submitDelegatedOpenAIUsage）。
@@ -588,6 +603,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 				quotaPlatform = service.QuotaPlatform(attemptPolicy.AttemptCtx, apiKey)
 			}
 			sessionID := service.ExtractClientSessionID(c)
+			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 			channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
 			h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
@@ -604,6 +620,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 					UserAgent:          userAgent,
 					IPAddress:          clientIP,
 					RequestPayloadHash: requestPayloadHash,
+					CyberBlocked:       cyberBlocked,
 					APIKeyService:      h.apiKeyService,
 					SessionID:          sessionID,
 					ChannelUsageFields: channelUsageFields,
@@ -626,6 +643,10 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 				action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch action {
 				case FailoverContinue:
+					service.ClearOpsOpenAISafety(c)
+					if h.gatewayService.ShouldClearStickyAccount(c.Request.Context(), account, schedReqModel) {
+						stickyGuard.MarkAccountCleared(stickyGroupID, account.ID)
+					}
 					continue
 				case FailoverExhausted:
 					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
@@ -647,15 +668,27 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 				zap.Bool("upstream_error_response_already_written", upstreamErrorAlreadyCommunicated),
 				zap.Error(err),
 			)
-			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(c.Request.Context()), groupID, selectionSessionHash, account.ID, err)
+			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(c.Request.Context()), stickyGroupID, selectionSessionHash, account.ID, err)
 			// 委派链流中断与 OpenAI handler 同语义：上游已计量的部分 usage 照常入账（#5148）；
 			// failover 错误恒定 result=nil，不会重复计费。
 			if delegatedResult != nil {
+				stickyGuard.MarkServed()
 				submitDelegatedUsage()
 			} else if result != nil {
+				stickyGuard.MarkServed()
 				submitForwardUsage(result)
 			}
 			return
+		}
+
+		stickyGuard.MarkServed()
+		if stickyGuard.ShouldRefreshOnSuccess(stickyGroupID, account.ID) {
+			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+			replaceable := stickyGuard.ReplaceableAccountIDs(stickyGroupID, account.ID, nil)
+			if bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, stickyGroupID, selectionSessionHash, account.ID, replaceable); bindErr != nil {
+				reqLog.Warn("gateway.cc.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
+			}
+			cancelBind()
 		}
 
 		// 6. Record usage

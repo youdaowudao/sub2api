@@ -23,11 +23,12 @@ import (
 
 // UsageHandler handles admin usage-related requests
 type UsageHandler struct {
-	usageService   *service.UsageService
-	apiKeyService  *service.APIKeyService
-	adminService   service.AdminService
-	cleanupService *service.UsageCleanupService
-	opsService     *service.OpsService
+	usageService                 *service.UsageService
+	apiKeyService                *service.APIKeyService
+	adminService                 service.AdminService
+	cleanupService               *service.UsageCleanupService
+	opsService                   *service.OpsService
+	accountGroupWindowStatsCache *snapshotCache
 }
 
 // NewUsageHandler creates a new admin usage handler
@@ -39,11 +40,12 @@ func NewUsageHandler(
 	opsService *service.OpsService,
 ) *UsageHandler {
 	return &UsageHandler{
-		usageService:   usageService,
-		apiKeyService:  apiKeyService,
-		adminService:   adminService,
-		cleanupService: cleanupService,
-		opsService:     opsService,
+		usageService:                 usageService,
+		apiKeyService:                apiKeyService,
+		adminService:                 adminService,
+		cleanupService:               cleanupService,
+		opsService:                   opsService,
+		accountGroupWindowStatsCache: newSnapshotCache(30 * time.Second),
 	}
 }
 

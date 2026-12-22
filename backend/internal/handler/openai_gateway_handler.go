@@ -85,6 +85,13 @@ func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
 	return err != nil && !errors.Is(err, errOpenAIWSUnsupportedModelSwitch) && !service.IsOpenAIWSSessionPreemptedError(err) && !errors.Is(err, service.ErrOpenAIWSBridgePreviousResponseUnavailable) && !errors.Is(err, service.ErrOpenAIWSBridgeLocalPrewarm) && !errors.Is(err, errOpenAIWSLocalTurnAdmission) && !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) && !errors.Is(err, coderws.ErrMessageTooBig) && !errors.Is(err, pkghttputil.ErrWSBodySizeLimit)
 }
 
+// shouldReportOpenAIHTTPAccountFailure excludes deterministic client request
+// errors and account-neutral rejections so malformed or policy-blocked requests
+// do not inflate healthy accounts' scheduler error rates.
+func shouldReportOpenAIHTTPAccountFailure(c *gin.Context, err error) bool {
+	return err != nil && !shouldSkipOpenAIAccountFailureReport(c, err)
+}
+
 // openAIWSIngressEndedByClient reports whether a finished ingress WebSocket turn
 // ended the way a healthy client ends one, rather than through an upstream or
 // account fault.
@@ -762,6 +769,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 				inflightEstimate = videoReadInflightEstimate(reqModel, body)
 			} else {
 				inflightEstimate = tokenInflightEstimate(reqModel, body)
+				inflightEstimate.ImageOutput = imageIntent
 			}
 		}
 		inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightEstimate)
@@ -799,6 +807,8 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
+	videoCompatSkipCount := 0
+	const maxVideoCompatSkips = 64
 	firstOutputTimeoutSwitchCount := 0
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
@@ -913,14 +923,12 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 					}
 				}
 				if videoRead {
-					if sparkModel, unsupported := h.gatewayService.OpenAIVideoReadSparkModelUnsupported(selectionCtx, apiKey, forwardModel); unsupported {
+					if status, message := h.gatewayService.OpenAIVideoReadSelectionFailure(selectionCtx, apiKey, forwardModel); status != 0 {
 						service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
-						h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("model %s does not support video_read", sparkModel), *streamStarted)
-						return
-					}
-					if h.gatewayService.OpenAIVideoReadLacksCompatibleCredential(selectionCtx, apiKey) {
-						service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
-						h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", openaivideo.ErrUnsupported.Error(), *streamStarted)
+						if message == service.OpenAIVideoReadToolUnsupportedMessage {
+							service.SetOpsUpstreamError(c, status, message, "")
+						}
+						h.handleStreamingAwareError(c, status, "invalid_request_error", message, *streamStarted)
 						return
 					}
 				}
@@ -1177,7 +1185,9 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			}
 			actor.probe.trace.CompleteForward(account.ID, actual, err)
 		} else if service.GetOpsCyberPolicy(c) != nil {
-			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && (!videoRead || result == nil), sessionHashBody, clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, ""), getRequestPayloadHash())
+			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, sessionHashBody, clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, ""), getRequestPayloadHash())
+		} else if service.GetOpsOpenAISafety(c) != nil {
+			h.recordOpenAISafetyIfMarked(c, apiKey, account, reqModel, sessionHashBody)
 		}
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
@@ -1218,7 +1228,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			channelUsageFields := clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, res.UpstreamModel)
 			requestObservation := observation.Freeze()
-			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, func(ctx context.Context) {
+			task := func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 					Result:             res,
 					APIKey:             apiKey,
@@ -1248,7 +1258,12 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 						zap.Int64("account_id", account.ID),
 					).Error("openai.record_usage_failed", zap.Error(err))
 				}
-			})
+			}
+			if videoRead {
+				h.submitMandatoryUsageRecordTask(c.Request.Context(), task)
+				return
+			}
+			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, task)
 		}
 		if err != nil {
 			if result != nil && result.ClientDisconnect {
@@ -1339,16 +1354,32 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 					service.RecordAutoCooldownAbandoned(c.Request.Context(), failoverErr)
-					lastFailoverErr = failoverErr
+					if lastFailoverErr == nil ||
+						lastFailoverErr.Stage == service.GatewayFailureStageRequestCompatibility ||
+						failoverErr.Stage != service.GatewayFailureStageRequestCompatibility {
+						lastFailoverErr = failoverErr
+					}
+					if failoverErr.Reason == service.OpenAIVideoReadToolUnsupportedReason {
+						videoCompatSkipCount++
+						if videoCompatSkipCount > maxVideoCompatSkips {
+							h.handleFailoverExhausted(c, lastFailoverErr, *streamStarted)
+							return
+						}
+						reqLog.Debug("openai.account_skipped_video_tool_unsupported",
+							zap.Int64("account_id", account.ID),
+							zap.Int("compat_skip_count", videoCompatSkipCount),
+						)
+						continue
+					}
 					if switchCount >= maxAccountSwitches {
 						service.MarkOpenAINativeHTTP2StreamErrorRecoveryStopped(c, failoverErr, "limit")
-						h.handleFailoverExhausted(c, failoverErr, *streamStarted)
+						h.handleFailoverExhausted(c, lastFailoverErr, *streamStarted)
 						return
 					}
 					switchCount++
 					requestobservation.FromRequest(c.Request).Update(func(v *requestobservation.Snapshot) { v.AccountSwitches++ })
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
-						h.handleFailoverExhausted(c, failoverErr, *streamStarted)
+						h.handleFailoverExhausted(c, lastFailoverErr, *streamStarted)
 						return
 					}
 					failoverSwitchFields := []zap.Field{
@@ -1371,7 +1402,7 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 					reqLog.Warn("openai.upstream_failover_switching", failoverSwitchFields...)
 					continue
 				}
-				if !shouldSkipOpenAIAccountFailureReport(c, err) {
+				if shouldReportOpenAIHTTPAccountFailure(c, err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
@@ -1420,7 +1451,8 @@ func shouldSkipOpenAIAccountFailureReport(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if service.HasOpsClientBusinessLimited(c) || openaivideo.IsAccountNeutralError(err) || service.IsReasoningEffortPolicyDenied(err) {
+	if service.IsOpsRequestScopedError(c) || service.GetOpsCyberPolicy(c) != nil || service.GetOpsOpenAISafety(c) != nil ||
+		service.HasOpsClientBusinessLimited(c) || openaivideo.IsAccountNeutralError(err) || service.IsReasoningEffortPolicyDenied(err) {
 		return true
 	}
 	var fastBlocked *service.OpenAIFastBlockedError
@@ -1934,7 +1966,10 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 			if service.GetOpsCyberPolicy(c) != nil {
 				cyberBlockBodyMsg = body
 			}
-			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil, cyberBlockBodyMsg, clientRequestedUsageFields(c, attemptPolicyMsg.Mapping, reqModel, ""), service.HashUsageRequestPayload(body))
+			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, cyberBlockBodyMsg, clientRequestedUsageFields(c, attemptPolicyMsg.Mapping, reqModel, ""), service.HashUsageRequestPayload(body))
+			if service.GetOpsCyberPolicy(c) == nil && service.GetOpsOpenAISafety(c) != nil {
+				h.recordOpenAISafetyIfMarked(c, apiKey, account, reqModel, body)
+			}
 		}
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
@@ -2096,7 +2131,9 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 					submitMessagesUsage(result)
 					return
 				}
-				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), false, nil, err)
+				if shouldReportOpenAIHTTPAccountFailure(c, err) {
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), false, nil, err)
+				}
 				wroteFallback := h.ensureAnthropicErrorResponse(c, streamStarted)
 				reqLog.Warn("openai_messages.forward_failed",
 					zap.Int64("account_id", account.ID),
@@ -3020,9 +3057,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	var cyberTurnBodiesMu sync.Mutex
 	cyberTurnBodies := make(map[int]cyberTurnBody)
 	defer func() {
+		cyberTurnBodiesMu.Lock()
+		defer cyberTurnBodiesMu.Unlock()
 		for _, held := range cyberTurnBodies {
 			held.owner.Drop()
 		}
+		clear(cyberTurnBodies)
 	}()
 	resetCyberTurnBodies := func(body []byte, owner *pkghttputil.WSBodyMemoryOwner) {
 		cyberTurnBodiesMu.Lock()
@@ -3033,10 +3073,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		cyberTurnBodies[1] = cyberTurnBody{body: body, owner: owner.Hold()}
 		cyberTurnBodiesMu.Unlock()
 	}
-	setCyberTurnBody := func(turn int, payload []byte) error {
-		body, owner, err := pkghttputil.CloneWSBody(clientLifecycleCtx, payload)
-		if err != nil {
-			return service.NewOpenAIWSBodyMemoryCloseError(err)
+	setCyberTurnBody := func(turn int, payload []byte, sourceOwner *pkghttputil.WSBodyMemoryOwner) error {
+		body, owner := payload, sourceOwner.Hold()
+		if sourceOwner == nil {
+			var err error
+			body, owner, err = pkghttputil.CloneWSBody(clientLifecycleCtx, payload)
+			if err != nil {
+				return service.NewOpenAIWSBodyMemoryCloseError(err)
+			}
 		}
 		cyberTurnBodiesMu.Lock()
 		old := cyberTurnBodies[turn]
@@ -3149,14 +3193,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 	// 余额模式在途预留（会话级）：按首帧估算一次，会话期间续期；每轮计费任务接管引用，
 	// 会话结束且所有轮次扣减落地后释放。
-	inflightCtx, inflightDone, inflightErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, firstMessage))
+	initialEstimate := tokenInflightEstimate(reqModel, firstMessage)
+	initialEstimate.ImageOutput = imageIntent
+	inflightCtx, inflightDone, inflightErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, initialEstimate)
 	if inflightErr != nil {
 		reqLog.Info("openai.websocket_inflight_reservation_rejected", zap.Error(inflightErr))
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 		return
 	}
 	if standardMode {
-		logicalAdmission.save(openAIWSLogicalTurnRecord{number: 1, key: apiKey, subscription: subscription, platform: service.QuotaPlatform(ctx, apiKey), model: reqModel, reservationCtx: inflightCtx, reservationDone: inflightDone, checked: true, admitted: true})
+		logicalAdmission.save(openAIWSLogicalTurnRecord{number: 1, key: apiKey, subscription: subscription, platform: service.QuotaPlatform(ctx, apiKey), model: reqModel, imageOutput: imageIntent, reservationCtx: inflightCtx, reservationDone: inflightDone, checked: true, admitted: true})
 		defer logicalAdmission.close()
 	} else {
 		defer inflightDone()
@@ -3552,10 +3598,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			MaxReasoningEffortOverLimit: maxReasoningEffortOverLimit,
 			ReasoningEffortMappings:     reasoningEffortMappings,
 			TurnStarted:                 recordTurnStart,
-			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
+			BeforeRequestWithOwner: func(turn int, payload []byte, originalModel string, sourceOwner *pkghttputil.WSBodyMemoryOwner) error {
 				c.Set(securityAuditWSTurnContextKey, turn)
 				service.BeginOpsStreamTurn(c, turn)
-				if err := setCyberTurnBody(turn, payload); err != nil {
+				service.SetOpsLocalErrorType(c, "", "")
+				if err := setCyberTurnBody(turn, payload, sourceOwner); err != nil {
 					return err
 				}
 				// 连接级 cyber session gate 也在 BeforeRequest 先执行，使 native 与
@@ -3618,6 +3665,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					if turnImageIntent && !service.GroupAllowsImageGeneration(turnKey.Group) {
 						return rejectAdmission(403, "ACCESS_DENIED", service.ImageGenerationPermissionMessage(), 0, false)
+					}
+					if rec.imageOutput != turnImageIntent {
+						rec.imageOutput = turnImageIntent
+						logicalAdmission.save(rec)
 					}
 				}
 				// 分组级模型白名单：后续 turn 同样校验客户端模型（省略 model 时
@@ -3777,8 +3828,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
 				// 避免同一逻辑 turn 换号后重复落风控。CyberBlocked 必须在 submit 前
 				// 同步预捕获（task 闭包由 worker 池异步执行，届时 mark 已清除）。
+				var turnFailover *service.UpstreamFailoverError
+				isTurnFailover := errors.As(turnErr, &turnFailover)
 				defer func() {
-					clearCyberPolicyAttemptState(c, !cyberBlockPendingAfterFailover)
+					clearCyberPolicyAttemptState(c, !isTurnFailover && !cyberBlockPendingAfterFailover)
 				}()
 				releaseTurnSlots()
 				if result == nil && turnErr == nil {
@@ -3834,7 +3887,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				turnUsageFields := turnMapping.ToUsageFields(turnRequestedModel, turnUpstreamModel)
 				cyberMarked := service.GetOpsCyberPolicy(c) != nil
-				h.recordCyberPolicyIfMarked(c, turnKey, account, turnSubscription, turnRequestedModel, turnErr != nil, cyberBlockBody, turnUsageFields, requestPayloadHash, wsTurn)
+				h.recordCyberPolicyIfMarkedWithOwner(c, turnKey, account, turnSubscription, turnRequestedModel, turnErr != nil, cyberBlockBody, cyberBody.owner, turnUsageFields, requestPayloadHash, wsTurn)
+				safetyMarked := service.GetOpsOpenAISafety(c) != nil
+				if !isTurnFailover {
+					if !cyberMarked && safetyMarked {
+						recordOpenAISafetyIfMarkedWithOwner(h.contentModerationService, c, turnKey, account, turnRequestedModel, cyberBlockBody, cyberBody.owner)
+					}
+					if turnErr != nil && (cyberMarked || safetyMarked) {
+						// The attempt marker is cleared before the outer proxy error is handled.
+						service.MarkOpsRequestScopedError(c, "invalid_request_error")
+					}
+				}
 				cyberBlockedThisConn, cyberBlockPendingAfterFailover = advanceOpenAIWSCyberBlockState(
 					cyberBlockedThisConn,
 					cyberBlockPendingAfterFailover,
@@ -3878,7 +3941,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if scheduleModel == "" {
 						scheduleModel = turnRequestedModel
 					}
-					h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, openAIForwardSucceededForScheduling(result), result.FirstTokenMs)
+					succeeded := openAIForwardSucceededForScheduling(result)
+					if succeeded || !cyberMarked && !safetyMarked {
+						h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, succeeded, result.FirstTokenMs)
+					}
 				}
 				inboundEndpoint := GetInboundEndpoint(c)
 				upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, result)
@@ -3946,7 +4012,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if estimateModel == "" {
 					estimateModel = originalModel
 				}
-				resCtx, done, err := reserveInflightBalanceCtx(rec.pricingCtx, h.billingCacheService, h.gatewayService, rec.key, rec.subscription, tokenInflightEstimate(estimateModel, payload))
+				estimate := tokenInflightEstimate(estimateModel, payload)
+				estimate.ImageOutput = rec.imageOutput
+				resCtx, done, err := reserveInflightBalanceCtx(rec.pricingCtx, h.billingCacheService, h.gatewayService, rec.key, rec.subscription, estimate)
 				if err != nil {
 					return rejectBilling(err)
 				}
@@ -4112,7 +4180,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return
 			}
 
-			if shouldReportOpenAIWSProxyAccountFailure(err) {
+			if shouldReportOpenAIWSProxyAccountFailure(err) && !shouldSkipOpenAIAccountFailureReport(c, err) {
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, err)
 			}
 			closeStatus, closeReason := summarizeWSCloseErrorForLog(err)
@@ -4380,6 +4448,20 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		// No upstream request was sent for this local capability mismatch. Keep
 		// the original client error without attributing it to upstream health.
 		h.handleStreamingAwareError(c, failoverErr.ClientStatusCode, "invalid_request_error", failoverErr.ClientMessage, streamStarted)
+		return
+	}
+	if failoverErr.Reason == service.OpenAIVideoReadToolUnsupportedReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		message := strings.TrimSpace(failoverErr.ClientMessage)
+		if message == "" {
+			message = service.OpenAIVideoReadToolUnsupportedMessage
+		}
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+		service.SetOpsUpstreamError(c, status, message, "")
+		h.handleStreamingAwareError(c, status, "invalid_request_error", message, streamStarted)
 		return
 	}
 	applyRateLimitRetryAfter(c, failoverErr, h.cfg)
@@ -5046,7 +5128,10 @@ func writeCyberSessionBlockedWSError(ctx context.Context, conn *coderws.Conn) {
 
 // cyberPolicyRecordedKey guards against double-firing recordCyberPolicyIfMarked
 // within one request (e.g. in a retry/failover loop).
-const cyberPolicyRecordedKey = "ops_cyber_recorded"
+const (
+	cyberPolicyRecordedKey  = "ops_cyber_recorded"
+	openAISafetyRecordedKey = "ops_openai_safety_recorded"
+)
 
 // cyberPolicyOpsErrorMeta carries request-scoped fields captured outside the
 // async goroutine for building the cyber ops_error_logs entry.
@@ -5074,6 +5159,7 @@ type cyberPolicyOpsErrorMeta struct {
 // (400 non-stream / 200 stream), per F6.
 func buildCyberPolicyOpsErrorEntry(meta cyberPolicyOpsErrorMeta, mark *service.CyberPolicyMark) *service.OpsInsertErrorLogInput {
 	rt := int16(service.RequestTypeCyberBlocked)
+	errType := mark.EffectiveOpsErrorType()
 	entry := &service.OpsInsertErrorLogInput{
 		RequestID:         meta.RequestID,
 		ClientRequestID:   meta.ClientRequestID,
@@ -5086,11 +5172,11 @@ func buildCyberPolicyOpsErrorEntry(meta cyberPolicyOpsErrorMeta, mark *service.C
 		UserAgent:         meta.UserAgent,
 		APIKeyPrefix:      meta.APIKeyPrefix,
 		ErrorPhase:        "request",
-		ErrorType:         "cyber_policy",
+		ErrorType:         errType,
 		Severity:          "P3",
 		StatusCode:        mark.UpstreamStatus,
 		IsBusinessLimited: true,
-		ErrorMessage:      "cyber_policy: " + mark.Message,
+		ErrorMessage:      errType + ": " + mark.Message,
 		// 原始 body 直接入队；ops service 落库前统一走 sanitizeErrorBodyForStorage 脱敏与截断。
 		ErrorBody:   mark.Body,
 		ErrorSource: "upstream_http",
@@ -5174,6 +5260,65 @@ const (
 	cyberBlockFormatAnthropic
 )
 
+func writeCyberSessionBlockedResponse(c *gin.Context, format cyberSessionBlockFormat) {
+	// body-signal compact 心跳可能已把响应头提交为 200（cyber 检查在用户槽位
+	// 长等待之后执行）：以 response.failed 终止事件回传；未提交时停拍后照常
+	// 写 JSON（#3887）。
+	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
+		service.MarkOpsStreamError(c, "permission_error", cyberSessionBlockedClientMsg, http.StatusForbidden)
+		service.MarkResponseCommitted(c)
+		if writeResponsesFailedSSE(c, "permission_error", "", cyberSessionBlockedClientMsg) {
+			return
+		}
+	}
+	if c != nil && c.Writer != nil && c.Writer.Written() &&
+		strings.HasPrefix(strings.ToLower(c.Writer.Header().Get("Content-Type")), "text/event-stream") {
+		service.MarkOpsStreamError(c, "permission_error", cyberSessionBlockedClientMsg, http.StatusForbidden)
+		service.MarkResponseCommitted(c)
+		switch {
+		case format == cyberBlockFormatResponses || inboundIsResponses(c):
+			_ = writeResponsesFailedSSE(c, "permission_error", "session_blocked_by_cyber_policy", cyberSessionBlockedClientMsg)
+		case format == cyberBlockFormatAnthropic:
+			c.SSEvent("error", gin.H{
+				"type": "error",
+				"error": gin.H{
+					"type":    "permission_error",
+					"message": cyberSessionBlockedClientMsg,
+				},
+			})
+			c.Writer.Flush()
+		default:
+			if flusher, ok := c.Writer.(http.Flusher); ok {
+				payload, err := json.Marshal(gin.H{
+					"error": gin.H{
+						"type":    "permission_error",
+						"code":    "session_blocked_by_cyber_policy",
+						"message": cyberSessionBlockedClientMsg,
+					},
+				})
+				if err == nil {
+					_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", payload)
+					flusher.Flush()
+				}
+			}
+		}
+		return
+	}
+	switch format {
+	case cyberBlockFormatAnthropic:
+		c.JSON(http.StatusForbidden, gin.H{"type": "error", "error": gin.H{
+			"type":    "permission_error",
+			"message": cyberSessionBlockedClientMsg,
+		}})
+	default: // cyberBlockFormatResponses 与 cyberBlockFormatChat：同构的 OpenAI error envelope
+		c.JSON(http.StatusForbidden, gin.H{"error": gin.H{
+			"type":    "permission_error",
+			"code":    "session_blocked_by_cyber_policy",
+			"message": cyberSessionBlockedClientMsg,
+		}})
+	}
+}
+
 // rejectIfCyberSessionBlocked checks the session-block table BEFORE account
 // selection. Returns true when the request was rejected (response already
 // written + ops entry enqueued). Fail-open: disabled switch / empty key /
@@ -5190,29 +5335,7 @@ func (h *OpenAIGatewayHandler) rejectIfCyberSessionBlocked(c *gin.Context, apiKe
 	if key == "" {
 		return false
 	}
-	// body-signal compact 心跳可能已把响应头提交为 200（cyber 检查在用户槽位
-	// 长等待之后执行）：以 response.failed 终止事件回传；未提交时停拍后照常
-	// 写 JSON（#3887）。
-	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
-		service.MarkOpsStreamError(c, "permission_error", cyberSessionBlockedClientMsg, http.StatusForbidden)
-		if writeResponsesFailedSSE(c, "permission_error", "", cyberSessionBlockedClientMsg) {
-			h.enqueueCyberSessionBlockedOpsEntry(c, apiKey, model, key)
-			return true
-		}
-	}
-	switch format {
-	case cyberBlockFormatAnthropic:
-		c.JSON(http.StatusForbidden, gin.H{"type": "error", "error": gin.H{
-			"type":    "permission_error",
-			"message": cyberSessionBlockedClientMsg,
-		}})
-	default: // cyberBlockFormatResponses 与 cyberBlockFormatChat：同构的 OpenAI error envelope
-		c.JSON(http.StatusForbidden, gin.H{"error": gin.H{
-			"type":    "permission_error",
-			"code":    "session_blocked_by_cyber_policy",
-			"message": cyberSessionBlockedClientMsg,
-		}})
-	}
+	writeCyberSessionBlockedResponse(c, format)
 	h.enqueueCyberSessionBlockedOpsEntry(c, apiKey, model, key)
 	return true
 }
@@ -5295,6 +5418,10 @@ func (h *OpenAIGatewayHandler) enqueueCyberSessionBlockedOpsEntry(c *gin.Context
 // 当前请求已发给用户，本方法只做事后记录，不影响响应。forwardErrored 为 true 时才写用量行，
 // 避免与正常 RecordUsage(forward 成功路径)重复。每请求至多记录一次。
 func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, cyberBlockBody []byte, channelFields service.ChannelUsageFields, requestPayloadHash string, wsTurns ...*openAIWSLogicalTurnRecord) {
+	h.recordCyberPolicyIfMarkedWithOwner(c, apiKey, account, subscription, model, forwardErrored, cyberBlockBody, nil, channelFields, requestPayloadHash, wsTurns...)
+}
+
+func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithOwner(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, cyberBlockBody []byte, sourceOwner *pkghttputil.WSBodyMemoryOwner, channelFields service.ChannelUsageFields, requestPayloadHash string, wsTurns ...*openAIWSLogicalTurnRecord) {
 	mark := service.GetOpsCyberPolicy(c)
 	if mark == nil {
 		return
@@ -5323,9 +5450,11 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 	}
 	inboundEndpoint := GetInboundEndpoint(c)
 	upstreamEndpoint := ""
+	accountPlatform := ""
 	var accountID int64
 	if account != nil {
 		accountID = account.ID
+		accountPlatform = account.Platform
 		upstreamEndpoint = resolveOpenAIUpstreamEndpoint(c, account, nil)
 	}
 	stream := false
@@ -5390,16 +5519,41 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 	}
 	var quotaPlatform string
 	requestObservation := requestobservation.FromRequest(c.Request).Freeze()
-	var settlementContext context.Context
+	settlementContext := requestCtx
 	releaseReservation := func() {}
 	if len(wsTurns) > 0 && wsTurns[0] != nil {
 		turn := wsTurns[0]
 		pricingAt, quotaPlatform = turn.pricingAt, turn.platform
-		if forwardErrored && gwSvc != nil && turn.reservationCtx != nil {
+		if turn.reservationCtx != nil {
 			settlementContext = turn.reservationCtx
-			releaseReservation = service.InflightReservationFromContext(settlementContext).Acquire()
 		}
 	}
+	if forwardErrored && gwSvc != nil {
+		releaseReservation = service.InflightReservationFromContext(settlementContext).Acquire()
+	}
+	promptExcerpt := service.ExtractPostModerationAuditText(
+		service.InferContentModerationProtocol(inboundEndpoint, cyberBlockBody),
+		cyberBlockBody,
+	)
+	// The audit text can be a borrowed string view into the received frame.
+	// Keep its allocation charged until the asynchronous moderation consumer
+	// has detached the redacted excerpt, even if the socket has closed. The
+	// persistence and notification paths only consume the detached result.
+	var promptOwner *pkghttputil.WSBodyMemoryOwner
+	var promptConsumed func()
+	if cmSvc != nil && promptExcerpt != "" {
+		promptOwner = sourceOwner.Hold()
+		if promptOwner != nil {
+			promptConsumed = func() {
+				promptExcerpt = ""
+				promptOwner.Drop()
+				promptOwner = nil
+			}
+		}
+	}
+	recordProvider := mark.EffectiveProvider(accountPlatform)
+	recordAction := mark.EffectiveAction()
+	recordCategory := mark.EffectiveCategory()
 	go func() {
 		defer releaseReservation()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -5418,7 +5572,12 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 				GroupID:         groupID,
 				GroupName:       groupName,
 				Endpoint:        inboundEndpoint,
+				Provider:        recordProvider,
+				Action:          recordAction,
+				Category:        recordCategory,
 				Model:           model,
+				Prompt:          promptExcerpt,
+				PromptConsumed:  promptConsumed,
 				UpstreamMessage: mark.Message,
 				UpstreamBody:    mark.Body,
 				UpstreamStatus:  mark.UpstreamStatus,
@@ -5426,6 +5585,9 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 				UpstreamOutTok:  mark.UpstreamOutTok,
 			})
 		}
+		promptExcerpt = ""
+		// Early return before extracting the excerpt also ends consumption.
+		promptOwner.Drop()
 		if forwardErrored && gwSvc != nil {
 			gwSvc.RecordCyberPolicyUsageLog(ctx, service.CyberPolicyUsageInput{
 				APIKey:             apiKey,
@@ -5457,6 +5619,94 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 	}()
 }
 
+func (h *OpenAIGatewayHandler) recordOpenAISafetyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, model string, requestBody []byte) {
+	if h == nil {
+		return
+	}
+	recordOpenAISafetyIfMarked(h.contentModerationService, c, apiKey, account, model, requestBody)
+}
+
+func recordOpenAISafetyIfMarked(cmSvc *service.ContentModerationService, c *gin.Context, apiKey *service.APIKey, account *service.Account, model string, requestBody []byte) {
+	recordOpenAISafetyIfMarkedWithOwner(cmSvc, c, apiKey, account, model, requestBody, nil)
+}
+
+func recordOpenAISafetyIfMarkedWithOwner(cmSvc *service.ContentModerationService, c *gin.Context, apiKey *service.APIKey, account *service.Account, model string, requestBody []byte, sourceOwner *pkghttputil.WSBodyMemoryOwner) {
+	if cmSvc == nil || c == nil || service.GetOpsCyberPolicy(c) != nil {
+		return
+	}
+	mark := service.GetOpsOpenAISafety(c)
+	if mark == nil {
+		return
+	}
+	if c.GetBool(openAISafetyRecordedKey) {
+		return
+	}
+	c.Set(openAISafetyRecordedKey, true)
+	model = clientRequestedModel(c, model)
+	requestID := ""
+	if c.Request != nil {
+		requestID = contentModerationRequestID(c.Request.Context())
+	}
+	if requestID == "" {
+		requestID = c.Writer.Header().Get("X-Request-Id")
+	}
+	inboundEndpoint := GetInboundEndpoint(c)
+	promptExcerpt := service.ExtractPostModerationAuditText(
+		service.InferContentModerationProtocol(inboundEndpoint, requestBody),
+		requestBody,
+	)
+	in := service.OpenAISafetyRecordInput{
+		RequestID:         requestID,
+		Endpoint:          inboundEndpoint,
+		Model:             model,
+		Prompt:            promptExcerpt,
+		Category:          mark.Category,
+		UpstreamStatus:    mark.UpstreamStatus,
+		UpstreamType:      mark.ErrorType,
+		UpstreamCode:      mark.Code,
+		UpstreamMessage:   mark.Message,
+		UpstreamBody:      mark.Body,
+		UpstreamRequestID: mark.UpstreamRequestID,
+	}
+	if apiKey != nil {
+		in.APIKeyID = apiKey.ID
+		in.APIKeyName = apiKey.Name
+		in.GroupID = apiKey.GroupID
+		if apiKey.User != nil {
+			in.UserID = apiKey.User.ID
+			in.UserEmail = apiKey.User.Email
+		}
+		if apiKey.Group != nil {
+			in.GroupName = apiKey.Group.Name
+		}
+	}
+	if account != nil {
+		in.Provider = account.Platform
+	}
+	var promptOwner *pkghttputil.WSBodyMemoryOwner
+	if in.Prompt != "" {
+		promptOwner = sourceOwner.Hold()
+		if promptOwner != nil {
+			in.PromptConsumed = func() {
+				in.Prompt = ""
+				in.PromptConsumed = nil
+				promptOwner.Drop()
+				promptOwner = nil
+			}
+		}
+	}
+	go func() {
+		defer func() {
+			in.Prompt = ""
+			in.PromptConsumed = nil
+			promptOwner.Drop()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), imageSafetyRecordTimeout)
+		defer cancel()
+		cmSvc.RecordOpenAISafetyEvent(ctx, in)
+	}()
+}
+
 // clearCyberPolicyTurnState resets the cyber mark and recorded guard after a
 // logical WS turn has finished.
 func clearCyberPolicyTurnState(c *gin.Context) {
@@ -5468,8 +5718,10 @@ func clearCyberPolicyAttemptState(c *gin.Context, resetRecorded bool) {
 		return
 	}
 	service.ClearOpsCyberPolicy(c)
+	service.ClearOpsOpenAISafety(c)
 	if resetRecorded {
 		c.Set(cyberPolicyRecordedKey, false)
+		c.Set(openAISafetyRecordedKey, false)
 	}
 }
 

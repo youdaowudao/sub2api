@@ -42,13 +42,17 @@ func testLocalStore(t *testing.T, cap int64) *LocalImageStore {
 }
 
 type countedLocalTaskStore struct {
-	record          *ImageTaskRecord
-	gets, sets      int
-	failSets        int
-	persistOnError  bool
-	cancelOnFailure context.CancelFunc
-	getErr          error
-	attempts        [][]byte
+	record            *ImageTaskRecord
+	gets, sets        int
+	claims            int
+	failSets          int
+	persistOnError    bool
+	terminalCASReplay bool
+	beforeTerminalCAS func()
+	confirmReadErr    error
+	cancelOnFailure   context.CancelFunc
+	getErr            error
+	attempts          [][]byte
 }
 
 func (s *countedLocalTaskStore) Save(_ context.Context, record *ImageTaskRecord, _ time.Duration) error {
@@ -76,6 +80,48 @@ func (s *countedLocalTaskStore) Save(_ context.Context, record *ImageTaskRecord,
 		return errors.New("synthetic record write failure")
 	}
 	return nil
+}
+
+func (s *countedLocalTaskStore) CompareAndSwap(ctx context.Context, before, after *ImageTaskRecord, ttl time.Duration) (bool, error) {
+	if ttl > 0 && s.beforeTerminalCAS != nil {
+		s.beforeTerminalCAS()
+		s.beforeTerminalCAS = nil
+	}
+	if s.record == nil {
+		return false, ErrImageTaskNotFound
+	}
+	current, err := json.Marshal(s.record)
+	if err != nil {
+		return false, err
+	}
+	expected, err := json.Marshal(before)
+	if err != nil {
+		return false, err
+	}
+	if ttl == 0 {
+		s.claims++
+		if !bytes.Equal(current, expected) {
+			return false, nil
+		}
+		copy := *after
+		s.record = &copy
+		return true, nil
+	}
+	if !bytes.Equal(current, expected) {
+		s.sets++
+		raw, err := json.Marshal(after)
+		if err != nil {
+			return false, err
+		}
+		s.attempts = append(s.attempts, raw)
+		return false, nil
+	}
+	err = s.Save(ctx, after, ttl)
+	if s.terminalCASReplay && err == nil {
+		s.getErr = s.confirmReadErr
+		return false, nil // Redis committed, but a replay sees the terminal value.
+	}
+	return err == nil, err
 }
 
 func (s *countedLocalTaskStore) Get(_ context.Context, id string) (*ImageTaskRecord, error) {
@@ -140,6 +186,7 @@ func TestLocalImageTaskLifecycleAndReads(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, svc.CompleteBound(ctx, task.ID, http.StatusOK, raw, binding))
 	require.Equal(t, 2, store.sets)
+	require.Zero(t, store.claims)
 	require.Equal(t, 1, store.gets)
 	require.Equal(t, 1, upstreamReads)
 	require.Equal(t, "completed", store.record.Status)
@@ -333,6 +380,7 @@ func TestLocalImageTaskCompletionRetryAndUnknown(t *testing.T) {
 			task, err := svc.CreateBound(context.Background(), owner, binding)
 			require.NoError(t, err)
 			store.record.CreatedAt = time.Now().Add(-36 * time.Minute).Unix()
+			store.record.ExecutionUntil = time.Now().Add(-6 * time.Minute).UnixMilli()
 			before, err := svc.Get(context.Background(), owner, task.ID)
 			require.NoError(t, err)
 			require.Equal(t, "unknown", before.Status)
@@ -341,7 +389,7 @@ func TestLocalImageTaskCompletionRetryAndUnknown(t *testing.T) {
 			store.failSets = tc.fail
 			store.persistOnError = tc.persist
 			err = svc.CompleteBound(context.Background(), task.ID, 200, localTestResult(t, localTestPNG(t)), binding)
-			if tc.fail == 1 {
+			if tc.fail == 1 || tc.persist {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, ErrImageTaskUnavailable)
@@ -353,7 +401,106 @@ func TestLocalImageTaskCompletionRetryAndUnknown(t *testing.T) {
 			view, err := svc.Get(context.Background(), owner, task.ID)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantStatus, view.Status)
+			if tc.wantStatus == "completed" {
+				require.NoError(t, svc.CompleteBound(context.Background(), task.ID, 200, localTestResult(t, localTestPNG(t)), binding))
+				require.NoError(t, svc.FailBound(context.Background(), task.ID, 504, imageTaskErrorJSON("timeout_error", "late failure"), binding))
+			}
+			require.Zero(t, store.claims)
 			require.Equal(t, 3, store.sets)
+		})
+	}
+}
+
+func TestImageTaskFailureEvidenceSurvivesLostTerminalCASReply(t *testing.T) {
+	for _, scenario := range []string{"normal", "retry_after_lost_reply", "redis_replay", "other_terminal_winner", "confirmation_read_unavailable"} {
+		t.Run(scenario, func(t *testing.T) {
+			store := &countedLocalTaskStore{}
+			svc := localTestTaskService(store, testLocalStore(t, 1<<20), nil)
+			binding, err := svc.ResolveForSubmit()
+			require.NoError(t, err)
+			owner := ImageTaskOwner{UserID: 7, APIKeyID: 9}
+			task, err := svc.CreateBound(context.Background(), owner, binding)
+			require.NoError(t, err)
+			failure := imageTaskErrorJSON("upstream_error", "synthetic original failure")
+			var reported []*ImageTaskRecord
+			var stages []string
+			ctx := WithImageTaskExecutionEvidence(context.Background(), &ImageTaskExecutionEvidence{
+				AccountID: 42, Dispatch: "sent",
+				Report: func(_ context.Context, rec *ImageTaskRecord, status int, payload json.RawMessage, stage string) {
+					copy := *rec
+					reported = append(reported, &copy)
+					stages = append(stages, stage)
+					if stage == "delivery" {
+						require.Equal(t, 502, status)
+						require.JSONEq(t, string(failure), string(payload))
+					}
+				},
+			})
+			switch scenario {
+			case "retry_after_lost_reply":
+				store.failSets, store.persistOnError = 1, true
+			case "redis_replay":
+				store.terminalCASReplay = true
+			case "other_terminal_winner":
+				store.beforeTerminalCAS = func() {
+					other := *store.record
+					other.Status = ImageTaskStatusCompleted
+					other.HTTPStatus = 200
+					at := time.Now().Unix()
+					other.CompletedAt = &at
+					other.ExpiresAt = at + 86400
+					other.ExecutionUntil = 0
+					other.Result = json.RawMessage(`{"data":[{"url":"https://image.example.test/other.png"}]}`)
+					store.record = &other
+				}
+			case "confirmation_read_unavailable":
+				store.terminalCASReplay = true
+				store.confirmReadErr = errors.New("synthetic Redis confirmation read failure")
+			}
+			ctx = WithImageTaskFailureStage(ctx, "delivery")
+			err = svc.FailBound(ctx, task.ID, 502, failure, binding)
+			if scenario == "confirmation_read_unavailable" {
+				require.ErrorIs(t, err, ErrImageTaskUnavailable)
+				require.Equal(t, []string{"task_state"}, stages)
+				store.getErr = nil
+			} else {
+				require.NoError(t, err)
+			}
+			if scenario == "normal" {
+				require.Equal(t, 1, store.gets, "successful terminal CAS needs no confirmation read")
+			} else {
+				require.Equal(t, 2, store.gets, "one pending read and one terminal confirmation read after a lost/mismatched CAS")
+			}
+			before, err := svc.Get(ctx, owner, task.ID)
+			require.NoError(t, err)
+			if scenario == "other_terminal_winner" {
+				require.Empty(t, reported)
+				require.Equal(t, ImageTaskStatusCompleted, before.Status)
+				require.Equal(t, "https://image.example.test/other.png", before.ImageURL)
+			} else {
+				require.Equal(t, ImageTaskStatusFailed, before.Status)
+				require.JSONEq(t, string(failure), string(before.Error))
+				require.Equal(t, "sent", store.record.Dispatch)
+				require.NotNil(t, store.record.AccountID)
+				require.EqualValues(t, 42, *store.record.AccountID)
+				if scenario != "confirmation_read_unavailable" {
+					require.Equal(t, []string{"delivery"}, stages)
+					require.Equal(t, store.record, reported[0])
+				}
+			}
+			if scenario == "retry_after_lost_reply" {
+				require.Equal(t, 3, store.sets)
+				require.Equal(t, store.attempts[1], store.attempts[2])
+			} else {
+				require.Equal(t, 2, store.sets)
+			}
+			writes, reports := store.sets, len(reported)
+			require.NoError(t, svc.FailBound(ctx, task.ID, 504, imageTaskErrorJSON("timeout_error", "late failure"), binding))
+			after, err := svc.Get(ctx, owner, task.ID)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+			require.Equal(t, writes, store.sets)
+			require.Len(t, reported, reports)
 		})
 	}
 }
@@ -370,15 +517,75 @@ func TestLocalImageUnavailableReadAndRecordFailure(t *testing.T) {
 	store.getErr = errors.New("synthetic store unavailable")
 	require.ErrorIs(t, svc.CompleteBound(context.Background(), task.ID, 200, localTestResult(t, localTestPNG(t)), binding), ErrImageTaskUnavailable)
 	require.Equal(t, 1, store.sets)
-	require.DirExists(t, filepath.Join(local.root, task.ID))
+	require.NoDirExists(t, filepath.Join(local.root, task.ID))
 	store.getErr = nil
 	store.record.CreatedAt = time.Now().Add(-36 * time.Minute).Unix()
+	store.record.ExecutionUntil = time.Now().Add(-6 * time.Minute).UnixMilli()
 	view, err := svc.Get(context.Background(), owner, task.ID)
 	require.NoError(t, err)
 	require.Equal(t, "unknown", view.Status)
 	require.Equal(t, ImageTaskStatusProcessing, store.record.Status)
 	local.cleanup(time.Now().Add(2 * time.Hour))
 	require.Zero(t, local.used)
+}
+
+func TestLocalImageTaskCompletesOnceAndPreservesTerminalResult(t *testing.T) {
+	local := testLocalStore(t, 1<<20)
+	store := &countedLocalTaskStore{}
+	data := localTestPNG(t)
+	var upstreamReads int
+	client := &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		upstreamReads++
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}}, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+	svc := localTestTaskService(store, local, client)
+	ctx := context.Background()
+	owner := ImageTaskOwner{UserID: 1, APIKeyID: 2}
+	binding, err := svc.ResolveForSubmit()
+	require.NoError(t, err)
+	task, err := svc.CreateBound(ctx, owner, binding)
+	require.NoError(t, err)
+	result := json.RawMessage(`{"data":[{"url":"https://upstream.example.test/original.png"}]}`)
+	require.NoError(t, svc.CompleteBound(ctx, task.ID, 200, result, binding))
+	require.Equal(t, 1, store.gets)
+	require.Equal(t, 2, store.sets)
+	require.Zero(t, store.claims)
+	require.Equal(t, 1, upstreamReads)
+	require.NoError(t, svc.FailBound(ctx, task.ID, 504, imageTaskErrorJSON("timeout_error", "late failure"), binding))
+	completed, err := svc.Get(ctx, owner, task.ID)
+	require.NoError(t, err)
+	require.Equal(t, ImageTaskStatusCompleted, completed.Status)
+	require.Equal(t, 2, store.sets)
+	require.Equal(t, int64(len(data)), local.used)
+}
+
+func TestLocalImageTaskShortResultTTLRetainsPhysicalDeadline(t *testing.T) {
+	local := testLocalStore(t, 1<<20)
+	store := &countedLocalTaskStore{}
+	svc := localTestTaskService(store, local, nil)
+	svc.resultTTL = 7 * time.Minute
+	ctx := context.Background()
+	owner := ImageTaskOwner{UserID: 1, APIKeyID: 2}
+	binding, err := svc.ResolveForSubmit()
+	require.NoError(t, err)
+	task, err := svc.CreateBound(ctx, owner, binding)
+	require.NoError(t, err)
+	require.NoError(t, svc.CompleteBound(ctx, task.ID, 200, localTestResult(t, localTestPNG(t)), binding))
+	view, err := svc.Get(ctx, owner, task.ID)
+	require.NoError(t, err)
+	require.Equal(t, *view.CompletedAt+420, view.ExpiresAt)
+	require.Equal(t, *view.CompletedAt+3600, view.ResultExpiresAt)
+	token := localTestToken(t, view.ImageURL)
+	download, err := svc.OpenLocalResult(ctx, task.ID, "0", token)
+	require.NoError(t, err)
+	require.NoError(t, download.Reader.Close())
+	store.record = nil // The metadata key has expired, as it does in Redis.
+	_, err = svc.OpenLocalResult(ctx, task.ID, "0", token)
+	require.ErrorIs(t, err, ErrImageTaskNotFound)
+	local.cleanup(time.Unix(view.ExpiresAt, 0))
+	require.DirExists(t, filepath.Join(local.root, task.ID))
+	local.cleanup(time.Unix(view.ResultExpiresAt, 0))
+	require.NoDirExists(t, filepath.Join(local.root, task.ID))
 }
 
 func TestLocalImageStoreRejectsUnexpectedDirectoryEntries(t *testing.T) {

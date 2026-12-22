@@ -53,7 +53,7 @@ func (r *CompositeRouteResolver) ListExactPublicModels(ctx context.Context, grou
 	if r == nil || r.repo == nil || groupID <= 0 {
 		return nil, nil
 	}
-	routes, err := r.repo.ListByGroup(ctx, groupID, false)
+	routes, err := listCompositeRoutesForDirectory(ctx, r.repo, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func (r *CompositeRouteResolver) FilterCodexModels(ctx context.Context, groupID 
 	if r == nil || r.repo == nil || groupID <= 0 {
 		return models, nil
 	}
-	routes, err := r.repo.ListByGroup(ctx, groupID, false)
+	routes, err := listCompositeRoutesForDirectory(ctx, r.repo, groupID)
 	if err != nil {
 		return nil, err
 	}

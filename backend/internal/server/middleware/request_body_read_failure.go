@@ -64,7 +64,7 @@ func OriginalResponsesUploadFailureMessage(c *gin.Context, status int) (string, 
 
 // RecordRequestBodyUploadFailure retains progress for this request's response and Ops record.
 func RecordRequestBodyUploadFailure(c *gin.Context, failure httputil.RequestBodyReadFailure) {
-	if _, ok := failure.UploadProgress(); ok {
+	if _, ok := failure.UploadProgress(); ok || failure.BodyReceived() {
 		c.Set(requestBodyUploadFailureKey, failure)
 	}
 }

@@ -28,6 +28,7 @@ type Snapshot struct {
 	WSTurn               int            `json:"ws_turn,omitempty"`
 	ClientTransport      string         `json:"client_transport"`
 	BodyBytes            *int64         `json:"body_bytes,omitempty"`
+	UploadMS             *int64         `json:"upload_ms,omitempty"`
 	InboundEncoding      string         `json:"inbound_encoding,omitempty"`
 	InboundEncodedBytes  int64          `json:"inbound_encoded_bytes,omitempty"`
 	InboundDecodedBytes  int64          `json:"inbound_decoded_bytes,omitempty"`
@@ -239,7 +240,6 @@ func Decode(raw string) *Snapshot {
 	}
 	var v Snapshot
 	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&v); err != nil {
 		return nil
 	}

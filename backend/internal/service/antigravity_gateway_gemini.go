@@ -66,7 +66,15 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 
 	// 解析请求以获取 image_size（用于图片计费）
 	imageInputSize := s.extractImageInputSize(body)
-	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
+	// This legacy path estimates image count from the model. Observe actual
+	// output for the newly priced 8K requests so a text-only result cannot be
+	// promoted to 8K. Other Antigravity requests retain their existing count.
+	observe8K := NormalizeImageBillingTierOrDefault(imageInputSize) == ImageBillingSize8K
+	if observe8K {
+		beginGeminiImageOutputObservation(c)
+	} else if c != nil {
+		c.Set(geminiImageOutputCounterKey, nil)
+	}
 
 	switch action {
 	case "generateContent", "streamGenerateContent":
@@ -447,12 +455,13 @@ handleSuccess:
 	}
 
 	// 判断是否为图片生成模型
-	imageCount := 0
-	if isImageGenerationModel(mappedModel) {
+	imageCount := observedGeminiImageOutputs(c)
+	if imageCount == 0 && isImageGenerationModel(mappedModel) {
 		// Gemini 图片生成 API 每次请求只生成一张图片（API 限制）
 		imageCount = 1
 	}
 
+	imageSize, imageSizeSource := geminiRequestImageBillingSize(imageInputSize, observedGeminiImageOutputs(c) > 0)
 	return &ForwardResult{
 		RequestID:                     requestID,
 		UpstreamHeaders:               resp.Header,
@@ -468,7 +477,9 @@ handleSuccess:
 		ClientDisconnect:              clientDisconnect,
 		ImageEndpoint:                 imageCount > 0,
 		ImageCount:                    imageCount,
+		geminiImageOutputObserved:     observedGeminiImageOutputs(c) > 0,
 		ImageSize:                     imageSize,
+		ImageSizeSource:               imageSizeSource,
 		ImageInputSize:                imageInputSize,
 	}, nil
 }

@@ -57,10 +57,73 @@ type openAISSEJSONDocumentScanner struct {
 	current             string
 	emptySuccess        *openAIEmptySuccessCandidate
 	currentEmptySuccess bool
+	buffered            []openAISSEScannedLine
+	inEvent             bool
 }
 
 func newOpenAISSEJSONDocumentScanner(scanner *bufio.Scanner) *openAISSEJSONDocumentScanner {
 	return &openAISSEJSONDocumentScanner{scanner: scanner}
+}
+
+// Some relays use an empty data field as a heartbeat. JSON clients try to
+// decode it, even when the event is named "keepalive". Look ahead only for
+// these prefixes because a blank line inside a multiline payload is legitimate.
+// Pass through oversized prefixes and explicitly typed responses/errors.
+type openAISSEScannedLine struct {
+	line                  string
+	confirmedEmptySuccess bool
+}
+
+func (s *openAISSEJSONDocumentScanner) nextLine() (openAISSEScannedLine, bool) {
+	if len(s.buffered) > 0 {
+		line := s.buffered[0]
+		s.buffered[0] = openAISSEScannedLine{}
+		s.buffered = s.buffered[1:]
+		return line, true
+	}
+	const maxPrefixBytes = 8 * 1024
+	const maxPrefixLines = 16
+	var prefix []openAISSEScannedLine
+	size := 0
+	sawEmpty := false
+	for s.scanner.Scan() {
+		line := s.scanner.Text()
+		scanned := openAISSEScannedLine{line: line}
+		if s.emptySuccess != nil {
+			scanned.confirmedEmptySuccess = s.emptySuccess.observeRawLine(line)
+		}
+		if !s.inEvent {
+			if line == "" && sawEmpty {
+				prefix = prefix[:0]
+				size, sawEmpty = 0, false
+				continue
+			}
+			if len(prefix) < maxPrefixLines && size+len(line) <= maxPrefixBytes {
+				data, isData := extractOpenAISSEDataLine(line)
+				empty := (isData && data == "") || line == "data"
+				event, _ := extractOpenAISSEEventLine(line)
+				if empty || event == "keepalive" || event == "ping" || event == "message" ||
+					(len(prefix) > 0 && strings.HasPrefix(line, ":")) ||
+					strings.HasPrefix(line, "id:") || strings.HasPrefix(line, "retry:") {
+					sawEmpty = sawEmpty || empty
+					size += len(line)
+					prefix = append(prefix, scanned)
+					continue
+				}
+			}
+		}
+		s.inEvent = line != "" && (s.inEvent || !strings.HasPrefix(line, ":"))
+		if len(prefix) == 0 {
+			return scanned, true
+		}
+		s.buffered = append(prefix[1:], scanned)
+		return prefix[0], true
+	}
+	if len(prefix) > 0 && !sawEmpty {
+		s.buffered = prefix[1:]
+		return prefix[0], true
+	}
+	return openAISSEScannedLine{}, false
 }
 
 func (s *openAISSEJSONDocumentScanner) Scan() bool {
@@ -70,14 +133,16 @@ func (s *openAISSEJSONDocumentScanner) Scan() bool {
 		s.pending = s.pending[1:]
 		return true
 	}
-	if s.scanner == nil || !s.scanner.Scan() {
+	if s.scanner == nil {
+		return false
+	}
+	scanned, ok := s.nextLine()
+	if !ok {
 		return false
 	}
 
-	line := s.scanner.Text()
-	if s.emptySuccess != nil {
-		s.currentEmptySuccess = s.emptySuccess.observeRawLine(line)
-	}
+	s.currentEmptySuccess = scanned.confirmedEmptySuccess
+	line := scanned.line
 	data, ok := extractOpenAISSEDataLine(line)
 	if !ok {
 		s.current = line
@@ -110,6 +175,7 @@ func (s *openAISSEJSONDocumentScanner) Scan() bool {
 	}
 	s.current = expanded[0]
 	s.pending = expanded[1:]
+	s.inEvent = false
 	return true
 }
 

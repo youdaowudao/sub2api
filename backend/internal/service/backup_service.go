@@ -1394,6 +1394,10 @@ func (s *BackupService) loadS3ConfigForVideo(ctx context.Context) (*BackupS3Conf
 	if err != nil {
 		return nil, errors.New("backup storage settings could not be read")
 	}
+	return s.decodeS3ConfigForVideo(raw)
+}
+
+func (s *BackupService) decodeS3ConfigForVideo(raw string) (*BackupS3Config, error) {
 	var cfg *BackupS3Config
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil || cfg == nil {
 		return nil, ErrBackupS3ConfigCorrupt

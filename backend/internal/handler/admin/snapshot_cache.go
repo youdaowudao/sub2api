@@ -53,11 +53,29 @@ func (c *snapshotCache) Get(key string) (snapshotCacheEntry, bool) {
 	}
 	if now.After(entry.ExpiresAt) {
 		c.mu.Lock()
-		delete(c.items, key)
-		c.mu.Unlock()
-		return snapshotCacheEntry{}, false
+		defer c.mu.Unlock()
+		// Another caller may have refreshed this key after the read lock was released.
+		entry, ok = c.items[key]
+		if !ok || time.Now().After(entry.ExpiresAt) {
+			delete(c.items, key)
+			return snapshotCacheEntry{}, false
+		}
 	}
 	return entry, true
+}
+
+func (c *snapshotCache) pruneExpired() {
+	if c == nil {
+		return
+	}
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, entry := range c.items {
+		if now.After(entry.ExpiresAt) {
+			delete(c.items, key)
+		}
+	}
 }
 
 func (c *snapshotCache) Set(key string, payload any) snapshotCacheEntry {

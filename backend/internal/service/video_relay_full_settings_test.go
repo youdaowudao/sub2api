@@ -607,7 +607,7 @@ func TestVideoRelayAuthSnapshotVersionAndRuleRoundTrip(t *testing.T) {
 	key := &APIKey{ID: 1, UserID: 2, GroupID: &groupID, User: &User{ID: 2}, Group: &Group{ID: groupID, Platform: PlatformOpenAI, ModelPricing: []ChannelModelPricing{{Models: []string{"public"}, BillingMode: BillingModeVideo, VideoRules: []VideoRelayPriceRule{relayRule("720p", VideoRelayPricePerItem, 5, 5, 1)}}}}}
 	svc := &APIKeyService{}
 	cache := &APIKeyAuthCacheEntry{Snapshot: svc.snapshotFromAPIKey(context.Background(), key)}
-	require.Equal(t, 30, cache.Snapshot.Version)
+	require.Equal(t, 31, cache.Snapshot.Version)
 	data, err := json.Marshal(cache)
 	require.NoError(t, err)
 	var decoded APIKeyAuthCacheEntry
@@ -616,11 +616,13 @@ func TestVideoRelayAuthSnapshotVersionAndRuleRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, used)
 	require.Equal(t, key.Group.ModelPricing, materialized.Group.ModelPricing)
-	decoded.Snapshot.Version = 29
-	materialized, used, err = svc.applyAuthCacheEntry("fixture", &decoded)
-	require.NoError(t, err)
-	require.False(t, used)
-	require.Nil(t, materialized)
+	for _, version := range []int{29, 30} {
+		decoded.Snapshot.Version = version
+		materialized, used, err = svc.applyAuthCacheEntry("fixture", &decoded)
+		require.NoError(t, err)
+		require.False(t, used)
+		require.Nil(t, materialized)
+	}
 }
 
 func TestVideoPriceWarningThresholdAndLazyRead(t *testing.T) {

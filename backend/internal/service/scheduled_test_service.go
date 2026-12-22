@@ -19,6 +19,7 @@ var scheduledTestCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom 
 // additionally protects direct service calls made with a management key context.
 type scheduledSingleOnlyKey struct{}
 type publicScheduledResultsKey struct{}
+type fullScheduledPlansReadKey struct{}
 
 func WithSingleScheduledPlans(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scheduledSingleOnlyKey{}, true)
@@ -30,12 +31,22 @@ func SingleScheduledPlansOnly(ctx context.Context) bool {
 	v, _ := ctx.Value(scheduledSingleOnlyKey{}).(bool)
 	return v || adminaccess.FromContext(ctx) != nil
 }
+
+// WithFullScheduledPlansRead is used by authenticated site-wide management key
+// GET handlers. It does not change the shared single-plan write restrictions.
+func WithFullScheduledPlansRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fullScheduledPlansReadKey{}, true)
+}
+func SingleScheduledPlansForRead(ctx context.Context) bool {
+	full, _ := ctx.Value(fullScheduledPlansReadKey{}).(bool)
+	return SingleScheduledPlansOnly(ctx) && (!full || adminaccess.RestrictedFromContext(ctx) != nil)
+}
 func WithPublicScheduledResults(ctx context.Context) context.Context {
 	return context.WithValue(ctx, publicScheduledResultsKey{}, true)
 }
 func PublicScheduledResultsOnly(ctx context.Context) bool {
 	v, _ := ctx.Value(publicScheduledResultsKey{}).(bool)
-	return v || SingleScheduledPlansOnly(ctx)
+	return v || SingleScheduledPlansForRead(ctx)
 }
 
 // ScheduledTestService provides CRUD operations for scheduled test plans and results.
@@ -134,7 +145,7 @@ func (s *ScheduledTestService) ListPlansByAccount(ctx context.Context, accountID
 		return nil, err
 	}
 	return slices.DeleteFunc(plans, func(p *ScheduledTestPlan) bool {
-		return p == nil || p.Kind == ScheduledTestWhitelistManual || (SingleScheduledPlansOnly(ctx) && p.IsWhitelistBatch())
+		return p == nil || p.Kind == ScheduledTestWhitelistManual || (SingleScheduledPlansForRead(ctx) && p.IsWhitelistBatch())
 	}), nil
 }
 
@@ -309,8 +320,8 @@ func (s *ScheduledTestService) StartManualWhitelistRun(ctx context.Context, acco
 // GetManualWhitelistRun returns the active or most recent complete round and
 // computes applicability from the current persisted account, not a browser draft.
 func (s *ScheduledTestService) GetManualWhitelistRun(ctx context.Context, accountID int64) (*ManualWhitelistRunView, error) {
-	if err := requireWhitelistManagement(ctx); err != nil {
-		return nil, err
+	if SingleScheduledPlansForRead(ctx) {
+		return nil, requireWhitelistManagement(ctx)
 	}
 	repo, err := s.whitelistRepo()
 	if err != nil {

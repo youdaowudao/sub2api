@@ -130,12 +130,18 @@ func (s *ImageStorageSettingService) prepareImageDirectory(dir string, create, p
 	s.mu.Lock()
 	existing := s.directories[localImageDirectoryID(dir)]
 	s.mu.Unlock()
-	if existing != nil && existing.store != nil {
-		if probe {
-			return existing.store, existing.store.probeWritable()
-		}
-		return existing.store, nil
+	var store *LocalImageStore
+	if existing != nil {
+		store = existing.store
 	}
+	return s.validateImageDirectory(dir, create, probe, others, store)
+}
+
+func (s *ImageStorageSettingService) scanImageDirectory(dir string, create, probe bool, others map[string]bool) (*LocalImageStore, error) {
+	return s.validateImageDirectory(dir, create, probe, others, nil)
+}
+
+func (s *ImageStorageSettingService) validateImageDirectory(dir string, create, probe bool, others map[string]bool, store *LocalImageStore) (*LocalImageStore, error) {
 	for other := range others {
 		if other != dir && imageDirectoriesOverlap(other, dir) {
 			return nil, errors.New("choose a directory outside the current and previous image directories")
@@ -145,9 +151,12 @@ func (s *ImageStorageSettingService) prepareImageDirectory(dir string, create, p
 	if maxBytes <= 0 {
 		maxBytes = defaultLocalImageCapacity
 	}
-	store, err := openLocalImageStore(dir, maxBytes, create)
-	if err != nil {
-		return nil, err
+	if store == nil {
+		var err error
+		store, err = openLocalImageStore(dir, maxBytes, create)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for other := range others {
 		if other == dir {
@@ -233,7 +242,7 @@ func (s *ImageStorageSettingService) retainImageDirectories(record *imageStorage
 		}
 		seen[path] = true
 		dir := s.directories[localImageDirectoryID(path)]
-		if path != previous && dir != nil && dir.drained() {
+		if !s.handoffPending && path != previous && dir != nil && dir.drained() {
 			continue
 		}
 		record.PreviousDirs = append(record.PreviousDirs, path)
@@ -279,7 +288,7 @@ func (s *ImageStorageSettingService) openImageDirectory(id string) *LocalImageSt
 func (s *ImageStorageSettingService) startImageDirectoryWorker() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.directoryWorker != nil {
+	if s.directoryWorker != nil || s.directoryWorkerStopped {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -316,7 +325,7 @@ func (s *ImageStorageSettingService) runImageDirectoryWorker(ctx context.Context
 }
 
 func (s *ImageStorageSettingService) needsImageDirectoryWorkerLocked() bool {
-	if !s.imageLoaded || !s.localQuotaReady {
+	if s.handoffPending || !s.imageLoaded || !s.localQuotaReady {
 		return true
 	}
 	selection := s.localSelection(s.imageRecord)
@@ -335,7 +344,25 @@ func (s *ImageStorageSettingService) imageDirectoryRound(ctx context.Context) {
 	s.mu.Lock()
 	record, loaded, ready := s.imageRecord, s.imageLoaded, s.localQuotaReady
 	wasLoaded, wasReady := loaded, ready
+	pending, exited, configurationReady, invalidRecord := s.handoffPending, s.predecessorsExited, s.handoffConfigReady, s.handoffInvalidRecord
 	s.mu.Unlock()
+	if pending && exited {
+		if invalidRecord {
+			loadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_ = s.reloadHandoffStorageLocked(loadCtx)
+			cancel()
+			s.mu.Lock()
+			record, configurationReady = s.imageRecord, s.handoffConfigReady
+			s.mu.Unlock()
+		}
+		if configurationReady {
+			s.inventoryAfterPredecessors(record)
+		}
+		return
+	}
+	if pending && loaded && ready {
+		return
+	}
 	if !loaded && s.pendingWrite == nil {
 		loadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		var err error
@@ -367,7 +394,9 @@ func (s *ImageStorageSettingService) imageDirectoryRound(ctx context.Context) {
 		}
 	}
 	s.mu.Unlock()
-	for _, store := range stores {
-		store.cleanup(time.Now())
+	if !pending {
+		for _, store := range stores {
+			store.cleanup(time.Now())
+		}
 	}
 }

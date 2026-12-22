@@ -475,6 +475,8 @@ export default {
         timeout524Disconnected: "The downstream client disconnected, so this result could no longer be returned.",
         timeout524Advice: "Check the upstream service and retry after recovery, after confirming whether the original request was processed.",
         timeout524RecoveredAdvice: "A successful final status was recorded. Inspect the upstream failure; do not retry solely because of this intermediate error.",
+        closedUpstreamTime: "Recorded upstream time: {seconds} seconds",
+        closedUpstreamTimeUnknown: "No upstream time was recorded",
         title: "Error explanation",
         whatHappened: "What happened",
         outcome: "Recorded outcome",
@@ -527,6 +529,8 @@ export default {
           continuation: "Upstream does not support this continuation",
           uploadTimeout: "Gateway timed out reading the request upload",
           uploadInterrupted: "Client disconnected while uploading the request body",
+          closedBeforeForward: "The request body was received and the client disconnected before forwarding",
+          closedAwaitingResponse: "Request processing started and the client disconnected while waiting for the result",
           wsEmpty: "WebSocket failure reports an empty input array; its origin is not established",
         },
         advice: {
@@ -560,6 +564,8 @@ export default {
           continuation: "Inspect the original session, complete history and route continuation capability.",
           uploadTimeout: "Check network and upload size before resubmitting.",
           uploadInterrupted: "Check network and upload size before resubmitting.",
+          closedBeforeForward: "The client usually canceled or stopped waiting. If this recurs, check upload time and request size.",
+          closedAwaitingResponse: "Check the recorded upstream time. A short time often indicates user cancellation. If the same account repeatedly takes a long time, check its upstream.",
           wsEmpty: "Inspect the request and transformation; the evidence does not establish which side produced the empty input.",
         },
         diagnostic: {

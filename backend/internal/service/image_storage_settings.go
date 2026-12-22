@@ -71,19 +71,24 @@ type ImageStorageSettingService struct {
 	saveMu       sync.Mutex
 	pendingWrite *pendingImageStorageWrite
 
-	mu               sync.Mutex
-	resolved         bool
-	uploader         *ImageResultUploader
-	enabled          bool
-	imageRecord      *imageStorageRecord
-	imageLoaded      bool
-	managedStartup   bool
-	localQuota       localImageQuota
-	localQuotaReady  bool
-	directories      map[string]*imageDirectory
-	directoryWorker  *imageDirectoryWorker
-	downloadIndex    atomic.Pointer[imageDownloadIndex]
-	localUnavailable bool
+	mu                     sync.Mutex
+	resolved               bool
+	uploader               *ImageResultUploader
+	enabled                bool
+	imageRecord            *imageStorageRecord
+	imageLoaded            bool
+	managedStartup         bool
+	localQuota             localImageQuota
+	localQuotaReady        bool
+	directories            map[string]*imageDirectory
+	directoryWorker        *imageDirectoryWorker
+	directoryWorkerStopped bool
+	handoffPending         bool
+	predecessorsExited     bool
+	handoffConfigReady     bool
+	handoffInvalidRecord   bool
+	downloadIndex          atomic.Pointer[imageDownloadIndex]
+	localUnavailable       bool
 
 	// Video has an independent resolver: hot financial and download paths only
 	// read an immutable snapshot. Loading outside the publication lock must not
@@ -218,6 +223,13 @@ func (s *ImageStorageSettingService) ResolveSubmission() (ImageTaskBinding, erro
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.handoffPending && (s.handoffInvalidRecord || s.localSelection(s.imageRecord).Mode == imageStorageLocal &&
+		s.settingsValues(s.imageRecord).Enabled) {
+		if !s.predecessorsExited {
+			return ImageTaskBinding{}, ErrImageTaskHandover
+		}
+		return ImageTaskBinding{}, ErrImageTaskUnavailable
+	}
 	uploader, enabled := s.resolveLocked()
 	if s.localUnavailable {
 		return ImageTaskBinding{}, ErrImageTaskUnavailable
@@ -250,6 +262,18 @@ func (s *ImageStorageSettingService) StopLocalStorage() {
 		worker.cancel()
 		<-worker.done
 	}
+}
+
+// StopLocalStorageBackground retires periodic inventory while captured bindings
+// and existing downloads remain available until process exit.
+func (s *ImageStorageSettingService) StopLocalStorageBackground() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.directoryWorkerStopped = true
+	s.mu.Unlock()
+	s.StopLocalStorage()
 }
 
 // Invalidate 丢弃缓存，使下一次请求按最新设置重新解析。
@@ -417,12 +441,14 @@ func inheritStorageConnection(cfg *config.ImageStorageConfig, backupCfg *BackupS
 	}
 }
 
-func (s *ImageStorageSettingService) imageStorageConfig(ctx context.Context, in *ImageStorageSettings, storedSecret, strictVideo bool) (*config.ImageStorageConfig, error) {
+func (s *ImageStorageSettingService) imageStorageConfig(ctx context.Context, in *ImageStorageSettings, storedSecret, strictVideo bool, backupConfigs ...*BackupS3Config) (*config.ImageStorageConfig, error) {
 	cfg := imageStorageConfigFromSettings(in)
 	if in.ReuseBackupS3 {
 		var backupCfg *BackupS3Config
 		var err error
-		if strictVideo {
+		if len(backupConfigs) != 0 {
+			backupCfg = backupConfigs[0]
+		} else if strictVideo {
 			if s.backup == nil {
 				return nil, errors.New("backup service is unavailable")
 			}
@@ -571,7 +597,9 @@ func (s *ImageStorageSettingService) invalidateVideoStorageForBackup() {
 func (s *ImageStorageSettingService) invalidateVideoStorageCache(backupOnly bool) {
 	s.videoMu.Lock()
 	if backupOnly && s.videoSnapshot.Load() != nil && !s.videoUsesBackup {
-		// Independent storage credentials are unaffected by a backup update.
+		// The existing independent snapshot remains valid, but a handoff
+		// resolving a new backup-backed snapshot must observe this change.
+		s.videoGeneration++
 		s.videoMu.Unlock()
 		return
 	}
@@ -613,7 +641,25 @@ func (s *ImageStorageSettingService) LoadVideoStorage(ctx context.Context) (*Vid
 		return nil, err
 	}
 	cfg := *resolved
-	normalizeVideoStorageTarget(&cfg)
+	snapshot, err := s.buildVideoStorageSnapshot(ctx, &cfg, cachedCfg, cachedClient)
+	if err != nil {
+		return nil, err
+	}
+
+	s.videoMu.Lock()
+	defer s.videoMu.Unlock()
+	if generation != s.videoGeneration {
+		return nil, errors.New("video storage configuration changed while loading")
+	}
+	if loaded := s.videoSnapshot.Load(); loaded != nil {
+		return loaded, nil
+	}
+	s.publishVideoStorageSnapshotLocked(snapshot, &cfg, settings.ReuseBackupS3)
+	return snapshot, nil
+}
+
+func (s *ImageStorageSettingService) buildVideoStorageSnapshot(ctx context.Context, cfg *config.ImageStorageConfig, cachedCfg *config.ImageStorageConfig, cachedClient VideoStorage) (*VideoStorageSnapshot, error) {
+	normalizeVideoStorageTarget(cfg)
 	prefix := normalizeVideoStoragePrefix(cfg.Prefix)
 	snapshot := &VideoStorageSnapshot{Prefix: prefix}
 	if cfg.IsConfigured() {
@@ -632,14 +678,17 @@ func (s *ImageStorageSettingService) LoadVideoStorage(ctx context.Context) (*Vid
 		}
 		target := sha256.Sum256(targetBytes)
 		snapshot.Target = hex.EncodeToString(target[:])
-		if cachedCfg != nil && *cachedCfg == cfg && cachedClient != nil {
+		if cachedCfg != nil && *cachedCfg == *cfg && cachedClient != nil {
 			snapshot.Store = cachedClient
 		} else {
 			if s.factory == nil {
 				return nil, errors.New("video storage factory is unavailable")
 			}
-			storage, err := s.factory(ctx, &cfg)
+			storage, err := s.factory(ctx, cfg)
 			if err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return nil, err
+				}
 				return nil, errors.New("video storage client could not be created")
 			}
 			video, ok := storage.(VideoStorage)
@@ -654,25 +703,20 @@ func (s *ImageStorageSettingService) LoadVideoStorage(ctx context.Context) (*Vid
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	return snapshot, nil
+}
 
-	s.videoMu.Lock()
-	defer s.videoMu.Unlock()
-	if generation != s.videoGeneration {
-		return nil, errors.New("video storage configuration changed while loading")
-	}
-	if loaded := s.videoSnapshot.Load(); loaded != nil {
-		return loaded, nil
-	}
+// Caller holds videoMu.
+func (s *ImageStorageSettingService) publishVideoStorageSnapshotLocked(snapshot *VideoStorageSnapshot, cfg *config.ImageStorageConfig, usesBackup bool) {
 	if snapshot.Store != nil {
-		s.videoClientCfg = &cfg
+		s.videoClientCfg = cfg
 		s.videoClient = snapshot.Store
 	} else {
 		s.videoClientCfg = nil
 		s.videoClient = nil
 	}
-	s.videoUsesBackup = settings.ReuseBackupS3
+	s.videoUsesBackup = usesBackup
 	s.videoSnapshot.Store(snapshot)
-	return snapshot, nil
 }
 
 func normalizeVideoStorageTarget(cfg *config.ImageStorageConfig) {

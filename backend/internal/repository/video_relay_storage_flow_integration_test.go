@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,21 @@ func (videoStorageEmptySettings) Get(context.Context, string) (*service.Setting,
 
 func (videoStorageEmptySettings) GetValue(context.Context, string) (string, error) {
 	return "", service.ErrSettingNotFound
+}
+
+type videoStorageSlowSettings struct {
+	videoStorageEmptySettings
+	slow  bool
+	reads int
+}
+
+func (s *videoStorageSlowSettings) GetValue(ctx context.Context, key string) (string, error) {
+	if !s.slow {
+		return s.videoStorageEmptySettings.GetValue(ctx, key)
+	}
+	s.reads++
+	<-ctx.Done()
+	return "", ctx.Err()
 }
 
 type storageCountedAccounts struct {
@@ -554,8 +570,17 @@ func TestVideoRelayStorageRealMediaWorkerAndOwnerDownloads(t *testing.T) {
 
 func TestVideoRelayStorageOtherCompletionEntrypoints(t *testing.T) {
 	ctx := context.Background()
-	for _, entry := range []string{"background-status", "post-immediate"} {
+	for _, entry := range []string{"background-status", "post-immediate", "background-storage-slow", "background-storage-no-budget"} {
 		t.Run(entry, func(t *testing.T) {
+			optional := entry == "background-storage-slow" || entry == "background-storage-no-budget"
+			if optional {
+				switch runtime.GOOS {
+				case "linux", "darwin", "freebsd", "netbsd", "openbsd":
+				default:
+					t.Skip("supervised workers require Unix")
+				}
+				t.Setenv("SUB2API_WORKER", "1")
+			}
 			task := newVideoRelayTask(t, 10, 0.5)
 			var objectCalls atomic.Int32
 			storageHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -563,7 +588,8 @@ func TestVideoRelayStorageOtherCompletionEntrypoints(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}))
 			defer storageHTTP.Close()
-			settings := service.NewImageStorageSettingService(videoStorageEmptySettings{}, nil, nil, ProvideImageStorageFactory(), config.ImageStorageConfig{
+			settingsRepo := &videoStorageSlowSettings{}
+			settings := service.NewImageStorageSettingService(settingsRepo, nil, nil, ProvideImageStorageFactory(), config.ImageStorageConfig{
 				VideoStorageEnabled: true, Endpoint: storageHTTP.URL, Region: "auto", Bucket: "fixture-bucket",
 				AccessKeyID: "fixture", SecretAccessKey: "isolated-fixture", ForcePathStyle: true, Prefix: "private/",
 			})
@@ -572,7 +598,7 @@ func TestVideoRelayStorageOtherCompletionEntrypoints(t *testing.T) {
 			require.True(t, snapshot.Enabled)
 			const upstreamID = "completed-entry-fixture"
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodPost && entry == "background-status" {
+				if r.Method == http.MethodPost && entry != "post-immediate" {
 					_ = json.NewEncoder(w).Encode(map[string]string{"id": upstreamID, "status": "queued"})
 					return
 				}
@@ -604,7 +630,7 @@ func TestVideoRelayStorageOtherCompletionEntrypoints(t *testing.T) {
 			require.NotNil(t, claim)
 			require.Equal(t, task.TaskID, claim.TaskID)
 			tracker.ProcessQueueClaim(ctx, claim)
-			if entry == "background-status" {
+			if entry != "post-immediate" {
 				pending, err := repo.Get(ctx, task.TaskID, task.UserID, task.APIKeyID)
 				require.NoError(t, err)
 				require.Equal(t, service.VideoRelayHeld, pending.BillingState)
@@ -614,15 +640,28 @@ func TestVideoRelayStorageOtherCompletionEntrypoints(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, statusClaim)
 				require.Equal(t, task.TaskID, statusClaim.TaskID)
-				tracker.ProcessClaim(ctx, statusClaim)
+				if optional {
+					settingsRepo.slow = true
+					budget := 13 * time.Second
+					if entry == "background-storage-no-budget" {
+						budget = 10 * time.Second
+					}
+					work, cancel := context.WithTimeout(ctx, budget)
+					tracker.ProcessClaim(work, statusClaim)
+					cancel()
+				} else {
+					tracker.ProcessClaim(ctx, statusClaim)
+				}
 			}
 			done, err := repo.Get(ctx, task.TaskID, task.UserID, task.APIKeyID)
 			require.NoError(t, err)
 			require.Equal(t, service.VideoRelayCharged, done.BillingState)
+			require.Equal(t, service.VideoRelayStatusCompleted, done.Status)
 			require.Equal(t, service.VideoStoragePending, done.StorageState)
 			require.Equal(t, *done.SettledAt, *done.StorageDueAt)
 			require.Equal(t, snapshot.Target, done.StorageTarget)
 			require.Regexp(t, `^private/videos/[0-9a-f]{32}\.mp4$`, done.StorageKey)
+			require.Zero(t, settingsRepo.reads, "settlement must use the cached storage snapshot")
 			require.Zero(t, objectCalls.Load(), "settlement must not contact object storage")
 			assertVideoRelayFunds(t, integrationDB, task, 9.5, 0, 1)
 		})

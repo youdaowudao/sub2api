@@ -38,6 +38,7 @@ const fields = computed<[string, string | number][]>(() => {
     ['received', o.received_at ? new Date(o.received_at).toLocaleString() : t(key + 'unknown')],
     ['request', o.gateway_request_id ?? t(key + 'unknown')],
     ['body', size(o.body_bytes)],
+    ...(o.client_transport === 'http' ? [['uploadTime', uploadTime(o)] as [string, string]] : []),
     ['items', o.input_items ?? t(key + 'unknown')],
     ['images', o.input_images ?? t(key + 'unknown')],
     ['inline', o.inline_images ?? t(key + 'unknown')],
@@ -65,6 +66,14 @@ const fields = computed<[string, string | number][]>(() => {
   if (o.bytes_read != null) rows.push(['bytesRead', size(o.bytes_read)])
   return rows
 })
+function uploadTime(o: RequestObservation): string {
+  const ms = o.upload_ms
+  if (ms == null) return t(key + 'unknown')
+  const duration = t(key + 'uploadSeconds', { seconds: (ms / 1000).toFixed(ms < 1000 ? 3 : 1) })
+  const bytes = o.bytes_read ?? o.inbound_encoded_bytes ?? o.body_bytes
+  if (ms <= 0 || bytes == null) return duration
+  return duration + t(key + 'uploadSpeed', { speed: size(Math.round(bytes * 1000 / ms)) })
+}
 const memoryLevels = computed(() => {
   const m = props.observation?.memory_budget
   return m ? [

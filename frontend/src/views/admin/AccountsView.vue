@@ -461,6 +461,7 @@
               :batched-usage-loading="usageBatchLoadingByAccountId[String(row.id)] === true"
               :request-batched-usage="isDesktopViewport ? queueBatchedUsage : null"
               @account-updated="handleAccountUpdated"
+              @account-error="handleAccountError"
               @usage-loaded="handleAccountUsageLoaded(row.id, $event)"
             />
           </template>
@@ -3038,6 +3039,13 @@ const handleAccountUpdated = (updatedAccount?: Account, billing?: BillingEditAct
   // Priority, quota and ordinary edit callbacks do not own scheduling. Keep
   // the current switch/deadline instead of accepting their stale snapshot.
   patchAccountInList({ ...updatedAccount, schedulable: current.schedulable, schedule_resume_at: current.schedule_resume_at }, scheduleRevision, billing)
+  enterAutoRefreshSilentWindow()
+}
+const handleAccountError = ({ id, message }: { id: number; message: string }) => {
+  const account = accounts.value.find(item => item.id === id)
+  if (!account || !accountTargetAllowed(id)) return
+  markScheduleSaved([id], { schedulable: false })
+  patchAccountInList({ ...account, status: 'error', schedulable: false, error_message: message })
   enterAutoRefreshSilentWindow()
 }
 const syncUpstreamGroup = async (account: AccountListItem) => {

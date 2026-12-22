@@ -475,6 +475,8 @@ export default {
         timeout524Disconnected: "下游已断开，无法继续返回本次结果。",
         timeout524Advice: "检查上游服务状态，待其恢复后再尝试；重试前确认本次请求是否已被上游处理。",
         timeout524RecoveredAdvice: "本次记录最终为成功状态；可检查上游异常，无需仅因该中途错误重试。",
+        closedUpstreamTime: "已记录的上游用时：{seconds} 秒",
+        closedUpstreamTimeUnknown: "没有记录上游用时",
         title: "错误说明",
         whatHappened: "失败情况",
         outcome: "本次记录结果",
@@ -527,6 +529,8 @@ export default {
           continuation: "上游不支持当前会话续接方式",
           uploadTimeout: "网关读取上传请求体超时",
           uploadInterrupted: "客户端在上传请求体途中断开连接",
+          closedBeforeForward: "请求已收完，转发前客户端断开连接",
+          closedAwaitingResponse: "请求已开始处理，客户端在等待结果时断开连接",
           wsEmpty: "WebSocket 失败事件报告 input 数组为空；现有记录无法确定空输入来源",
         },
         advice: {
@@ -560,6 +564,8 @@ export default {
           continuation: "核查原会话、完整历史和所用线路的续接能力。",
           uploadTimeout: "检查上传网络和请求大小后再提交。",
           uploadInterrupted: "检查上传网络和请求大小后再提交。",
+          closedBeforeForward: "通常是客户端主动取消，或等不及先断开。反复出现时，查看上传用时和请求大小。",
+          closedAwaitingResponse: "查看上游用时。很短多半是用户取消；同一账号反复等很久，检查该账号的上游。",
           wsEmpty: "检查会话请求与中间转换，现有证据不足以归责客户端或本站。",
         },
         diagnostic: {

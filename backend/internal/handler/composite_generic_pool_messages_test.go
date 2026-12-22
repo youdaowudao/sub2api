@@ -134,7 +134,13 @@ func (f *platformScopedSchedulerCache) GetSnapshot(_ context.Context, bucket ser
 	return out, true, nil
 }
 
-func newCompositePoolMessagesHarness(t *testing.T, accounts []*service.Account) *compositePoolMessagesHarness {
+type compositePoolStandardFixture struct {
+	billingRepo *compatStreamUsageBillingRepo
+	cache       service.GatewayCache
+	settings    *service.SettingService
+}
+
+func newCompositePoolMessagesHarness(t *testing.T, accounts []*service.Account, standard ...compositePoolStandardFixture) *compositePoolMessagesHarness {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -143,6 +149,28 @@ func newCompositePoolMessagesHarness(t *testing.T, accounts []*service.Account) 
 
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Security = config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}
+	var billingRepo service.UsageBillingRepository
+	var billingCache service.BillingCache
+	var deferred *service.DeferredService
+	var gatewayCache service.GatewayCache
+	var settings *service.SettingService
+	if len(standard) > 0 {
+		cfg.RunMode = config.RunModeStandard
+		cfg.Default.RateMultiplier = 1
+		group.RateMultiplier = 1
+		billingRepo = standard[0].billingRepo
+		gatewayCache = standard[0].cache
+		settings = standard[0].settings
+		billingCache = &preOutputRecoveryBillingCache{newHandlerInflightCache(100)}
+		deferred = &service.DeferredService{}
+	}
+
+	billingCacheService := service.NewBillingCacheService(billingCache, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billingCacheService.Stop)
+	var gatewayBillingCache *service.BillingCacheService
+	if billingRepo != nil {
+		gatewayBillingCache = billingCacheService
+	}
 
 	usageRepo := &compositePoolUsageLogRepo{}
 	openAIUpstream := &compositePoolFakeUpstream{}
@@ -155,33 +183,30 @@ func newCompositePoolMessagesHarness(t *testing.T, accounts []*service.Account) 
 	gatewayService := service.NewGatewayService(
 		nil, // accountRepo：调度走 scheduler snapshot
 		&fakeGroupRepo{group: group},
-		usageRepo,          // usageLogRepo：捕获 usage 行
-		nil, nil, nil, nil, // usageBillingRepo / userRepo / userSubRepo / userGroupRateRepo
-		nil, // cache：禁用 sticky
+		usageRepo,                  // usageLogRepo：捕获 usage 行
+		billingRepo, nil, nil, nil, // usageBillingRepo / userRepo / userSubRepo / userGroupRateRepo
+		gatewayCache, // 默认禁用 sticky
 		cfg,
 		schedulerSnapshot,
 		nil, // concurrencyService：负载感知降级
 		billingService,
-		nil, nil, nil, // rateLimitService / billingCacheService / identityService
+		nil, gatewayBillingCache, nil, // rateLimitService / billingCacheService / identityService
 		gwUpstream, // httpUpstream：generic Forward / CountTokens 假上游
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		deferred, nil, nil, nil, nil, settings, nil, nil, nil, nil, nil, nil,
 	)
 
 	openAIGatewayService := service.NewOpenAIGatewayService(
 		nil,
 		usageRepo, // usageLogRepo：委派链结果按 OpenAI 计费链入账
-		nil, nil, nil, nil, nil,
+		billingRepo, nil, nil, nil, gatewayCache,
 		cfg,
 		nil, nil,
 		billingService,
 		nil, nil,
 		openAIUpstream,                          // httpUpstream：委派链假上游
 		service.NewDeferredService(nil, nil, 0), // deferredService：SIMPLE 模式入账后登记 last_used
-		nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, settings, nil,
 	)
-
-	billingCacheService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
-	t.Cleanup(billingCacheService.Stop)
 
 	handler := &GatewayHandler{
 		gatewayService:       gatewayService,
@@ -191,6 +216,7 @@ func newCompositePoolMessagesHarness(t *testing.T, accounts []*service.Account) 
 		maxAccountSwitches:   3,
 		cfg:                  cfg,
 		openAIHandler:        &OpenAIGatewayHandler{gatewayService: openAIGatewayService},
+		settingService:       settings,
 	}
 	return &compositePoolMessagesHarness{
 		handler:        handler,

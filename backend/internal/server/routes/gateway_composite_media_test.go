@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -182,17 +183,29 @@ func (r mediaImagesAccountRepo) ListModelAvailabilityCandidates(context.Context,
 type mediaImagesTaskStore struct{ tasks sync.Map }
 
 func (s *mediaImagesTaskStore) Save(_ context.Context, task *service.ImageTaskRecord, _ time.Duration) error {
-	s.tasks.Store(task.ID, *task)
+	copy := *task
+	s.tasks.Store(task.ID, &copy)
 	return nil
+}
+
+func (s *mediaImagesTaskStore) CompareAndSwap(_ context.Context, before, after *service.ImageTaskRecord, _ time.Duration) (bool, error) {
+	value, _ := s.tasks.Load(before.ID)
+	current, ok := value.(*service.ImageTaskRecord)
+	if !ok || !reflect.DeepEqual(current, before) {
+		return false, nil
+	}
+	next := *after
+	return s.tasks.CompareAndSwap(before.ID, current, &next), nil
 }
 
 func (s *mediaImagesTaskStore) Get(_ context.Context, id string) (*service.ImageTaskRecord, error) {
 	value, _ := s.tasks.Load(id)
-	task, ok := value.(service.ImageTaskRecord)
+	task, ok := value.(*service.ImageTaskRecord)
 	if !ok {
 		return nil, service.ErrImageTaskNotFound
 	}
-	return &task, nil
+	copy := *task
+	return &copy, nil
 }
 
 type mediaImagesForwarded struct {

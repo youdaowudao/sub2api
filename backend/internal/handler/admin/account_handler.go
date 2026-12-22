@@ -430,7 +430,7 @@ func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, ac
 	if account == nil {
 		return item
 	}
-	if !service.SingleScheduledPlansOnly(ctx) && adminaccess.AccountRestrictedFromContext(ctx) == nil {
+	if !service.SingleScheduledPlansForRead(ctx) && adminaccess.AccountRestrictedFromContext(ctx) == nil {
 		n := len(service.WhitelistTextTestModels(account))
 		item.SavedWhitelistTestableCount = &n
 	}
@@ -840,7 +840,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		metric.WindowStats = service.AccountAdminWindowPage(c.Request.Context(), reader, metric.WindowStats, accountIDs, statsStart, statsEnd, statsWindow.GroupID, true)
 	}
 
-	restrictedSchedule := service.SingleScheduledPlansOnly(accountWhitelistResponseContext(c))
+	restrictedSchedule := service.SingleScheduledPlansOnly(accountWhitelistResponseContext(c)) && !fullAdminKeyRead(c)
 	var scheduleIndicators map[int64]bool
 	if len(accountIDs) > 0 {
 		if reader, ok := h.adminService.(interface {
@@ -856,7 +856,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 
 	var runningList *accountRunningListProjection
 	var runningSummaries map[int64]*service.RunningAccountSummary
-	if c.Query("include_running") == "1" && (adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil || c.GetString("auth_method") == "jwt" && adminaccess.RestrictedFromContext(c.Request.Context()) == nil) {
+	if c.Query("include_running") == "1" && (fullAdminKeyRead(c) || adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil || c.GetString("auth_method") == "jwt" && adminaccess.RestrictedFromContext(c.Request.Context()) == nil) {
 		snapshot := h.concurrencyService.RunningTracker().Snapshot()
 		runningList = &accountRunningListProjection{GroupID: groupID, CollectedAt: snapshot.CollectedAt, Available: snapshot.Available}
 		if snapshot.Available {
@@ -1024,7 +1024,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 	var avoidance *service.AccountAvoidanceSnapshot
 	if c.Query("include_avoidance") == "1" {
 		ctx := accountWhitelistResponseContext(c)
-		if c.GetString("auth_method") == service.AuditAuthMethodJWT && adminaccess.RestrictedFromContext(ctx) == nil && adminaccess.StandardAccountPrincipal(ctx) == nil && !service.SingleScheduledPlansOnly(ctx) {
+		if fullAdminKeyRead(c) || (c.GetString("auth_method") == service.AuditAuthMethodJWT && adminaccess.RestrictedFromContext(ctx) == nil && adminaccess.StandardAccountPrincipal(ctx) == nil && !service.SingleScheduledPlansOnly(ctx)) {
 			avoidance = service.BuildAccountAvoidanceSnapshot(accounts, h.rateLimitService, time.Now())
 		} else {
 			avoidance = &service.AccountAvoidanceSnapshot{Scope: "instance", Reason: "not_authorized"}
@@ -1270,7 +1270,11 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 		}
 	}
 
-	result := h.buildAccountResponseWithRuntime(accountWhitelistResponseContext(c), account)
+	ctx = accountWhitelistResponseContext(c)
+	if fullAdminKeyRead(c) {
+		ctx = service.WithFullScheduledPlansRead(ctx)
+	}
+	result := h.buildAccountResponseWithRuntime(ctx, account)
 	if c.Query("include_api_key_suffix") == "1" && c.GetString("auth_method") == service.AuditAuthMethodJWT &&
 		adminaccess.RestrictedFromContext(c.Request.Context()) == nil && account != nil && result.Account != nil &&
 		(account.Type == service.AccountTypeAPIKey || account.Type == service.AccountTypeUpstream) {
@@ -3572,9 +3576,37 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 		return
 	}
 
-	// TypeSafe accounts serve only the native System One model.
+	// TypeSafe accounts serve the native System One protocol. An explicit
+	// model_mapping exposes its public keys; an empty mapping exposes the
+	// configured extra.allowed_models list (public == outbound there), and
+	// without a valid list keeps the backward-compatible jev-latest default.
 	if account.IsTypeSafe() {
-		response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})
+		mapping := account.GetModelMapping()
+		if len(mapping) == 0 {
+			allowed := account.GetConfiguredAllowedModels()
+			if len(allowed) > 0 {
+				ids := append([]string(nil), allowed...)
+				sort.Strings(ids)
+				models := make([]claude.Model, 0, len(ids))
+				for _, id := range ids {
+					models = append(models, claude.Model{ID: id, Type: "model", DisplayName: id})
+				}
+				response.Success(c, models)
+				return
+			}
+			response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})
+			return
+		}
+		requestedModels := make([]string, 0, len(mapping))
+		for requestedModel := range mapping {
+			requestedModels = append(requestedModels, requestedModel)
+		}
+		sort.Strings(requestedModels)
+		models := make([]claude.Model, 0, len(requestedModels))
+		for _, requestedModel := range requestedModels {
+			models = append(models, claude.Model{ID: requestedModel, Type: "model", DisplayName: requestedModel})
+		}
+		response.Success(c, models)
 		return
 	}
 

@@ -37,8 +37,8 @@ func runningRequestFilter(c *gin.Context) (service.RunningFilter, bool) {
 // scoped calls resolve current account metadata in one existing batch read.
 func (h *OpsHandler) ListRunningRequests(c *gin.Context) {
 	scoped := adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil
-	if !scoped && (c.GetString("auth_method") != "jwt" || adminaccess.RestrictedFromContext(c.Request.Context()) != nil) {
-		response.Error(c, http.StatusForbidden, "Only signed-in administrators can view running request details")
+	if !scoped && !fullAdminKeyRead(c) && (c.GetString("auth_method") != "jwt" || adminaccess.RestrictedFromContext(c.Request.Context()) != nil) {
+		response.Error(c, http.StatusForbidden, "Full administrator access is required to view running request details")
 		return
 	}
 	if scoped && (c.Request.URL.Query().Has("user_id") || c.Request.URL.Query().Has("api_key_id")) {

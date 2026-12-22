@@ -393,6 +393,20 @@ func (s *UsageService) GetGroupStatsWithFilters(ctx context.Context, startTime, 
 	return stats, nil
 }
 
+func (s *UsageService) GetAccountGroupWindowStats(ctx context.Context, start, end time.Time) ([]usagestats.AccountGroupStat, error) {
+	repo, ok := s.usageRepo.(interface {
+		GetAccountGroupWindowStats(context.Context, time.Time, time.Time) ([]usagestats.AccountGroupStat, error)
+	})
+	if !ok {
+		return nil, infraerrors.ServiceUnavailable("ACCOUNT_GROUP_WINDOW_STATS_UNAVAILABLE", "Account group window statistics are unavailable")
+	}
+	rows, err := repo.GetAccountGroupWindowStats(ctx, start, end)
+	if err != nil {
+		return nil, fmt.Errorf("get account group window stats: %w", err)
+	}
+	return rows, nil
+}
+
 // GetAPIKeyModelStats returns per-model usage stats for a specific API Key.
 func (s *UsageService) GetAPIKeyModelStats(ctx context.Context, apiKeyID int64, startTime, endTime time.Time) ([]usagestats.ModelStat, error) {
 	stats, err := s.usageRepo.GetModelStatsWithFilters(ctx, startTime, endTime, 0, apiKeyID, 0, 0, nil, nil, nil)

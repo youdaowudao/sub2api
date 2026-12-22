@@ -32,7 +32,7 @@ var ScopedGroupPriceColumns = []string{
 	"image_rate_independent", "image_rate_multiplier", "batch_image_discount_multiplier",
 	"batch_image_hold_multiplier", "video_rate_independent", "video_rate_multiplier",
 	"peak_rate_enabled", "peak_start", "peak_end", "peak_rate_multiplier",
-	"image_price_1k", "image_price_2k", "image_price_4k",
+	"image_price_1k", "image_price_2k", "image_price_4k", "image_price_8k",
 	"video_price_480p", "video_price_720p", "video_price_1080p", "web_search_price_per_call",
 	"search_price_per_1k", "audio_realtime_price_per_min", "audio_tts_price_per_million_chars",
 	"audio_stt_price_per_hour", "free_openai_fast", "model_pricing", "video_model_prices",
@@ -550,7 +550,7 @@ func ApplyScopedGroupPricePatch(row, fields ScopedGroupPriceRow, policy *adminac
 				return nil, ErrScopedGroupPricingInvalid
 			}
 			out.Set(key, *value)
-		case "image_price_1k", "image_price_2k", "image_price_4k", "video_price_480p", "video_price_720p", "video_price_1080p", "web_search_price_per_call", "search_price_per_1k", "audio_realtime_price_per_min", "audio_tts_price_per_million_chars", "audio_stt_price_per_hour":
+		case "image_price_1k", "image_price_2k", "image_price_4k", "image_price_8k", "video_price_480p", "video_price_720p", "video_price_1080p", "web_search_price_per_call", "search_price_per_1k", "audio_realtime_price_per_min", "audio_tts_price_per_million_chars", "audio_stt_price_per_hour":
 			var value *float64
 			if json.Unmarshal(raw, &value) != nil || value == nil {
 				return nil, ErrScopedGroupPricingInvalid

@@ -6,10 +6,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -194,4 +196,89 @@ func TestAlphaSearchFailoverRecoveredOpsRecord(t *testing.T) {
 			require.Equal(t, int64(1), *job.entry.AccountID)
 		})
 	}
+}
+
+// The real search handler enters its normal upstream transport and sees the
+// inbound HTTP connection close while waiting. No upstream response is produced.
+type canceledAlphaSearchTransport struct {
+	service.HTTPUpstream
+	started chan struct{}
+	calls   []int64
+}
+
+func (u *canceledAlphaSearchTransport) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+	u.calls = append(u.calls, accountID)
+	if len(u.calls) == 1 {
+		close(u.started)
+	}
+	select {
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	case <-time.After(5 * time.Second):
+		return nil, context.DeadlineExceeded
+	}
+}
+
+func TestAlphaSearchHTTPClientClosedAwaitingResponse(t *testing.T) {
+	setupOpsErrorLogTestQueue(t, 2)
+	repo := &openAIWSFailoverHandlerAccountRepoStub{}
+	for i := int64(1); i <= 2; i++ {
+		account := newPinnedCodexAccount(i, service.StatusActive, true, false)
+		account.Concurrency = 0
+		repo.accounts = append(repo.accounts, account)
+	}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	upstream := &canceledAlphaSearchTransport{started: make(chan struct{})}
+	usage := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 4)}
+	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+	gateway := service.NewOpenAIGatewayService(repo, usage, nil, nil, nil, nil, nil, cfg,
+		nil, nil, service.NewBillingService(cfg, nil), service.NewRateLimitService(repo, nil, cfg, nil, nil), billing, upstream,
+		&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
+	h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing, &service.APIKeyService{}, nil, nil, nil, nil, cfg)
+	h.maxAccountSwitches = 2
+	ops := service.NewOpsService(nil, &opsAdvancedSettingsRepoStub{advanced: `{"ignore_context_canceled":false}`}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	finished := make(chan int, 1)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Next()
+		finished <- c.Writer.Status()
+	}, OpsErrorLoggerMiddleware(ops))
+	router.POST("/v1/alpha/search", middleware.RequestBodyLimit(4096), middleware.RejectConflictingRequestFields(), func(c *gin.Context) {
+		group := &service.Group{ID: 42, Platform: service.PlatformOpenAI}
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 1, GroupID: &group.ID, Group: group, User: &service.User{ID: 2}})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 2})
+		h.AlphaSearch(c)
+	})
+	server := httptest.NewServer(router)
+	defer server.Close()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 2*time.Second)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	body := `{"model":"gpt-5.6-sol","commands":{"search_query":[{"q":"news"}]}}`
+	_, err = fmt.Fprintf(conn, "POST /v1/alpha/search HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	require.NoError(t, err)
+	select {
+	case <-upstream.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("search did not enter upstream transport")
+	}
+	require.NoError(t, conn.Close())
+	select {
+	case status := <-finished:
+		require.Equal(t, 499, status)
+	case <-time.After(6 * time.Second):
+		t.Fatal("search did not finish after disconnect")
+	}
+	require.Len(t, upstream.calls, 1)
+	require.Empty(t, usage.created)
+	require.Empty(t, repo.rateLimitedIDs)
+	require.Len(t, opsErrorLogQueue, 1)
+	entry := (<-opsErrorLogQueue).entry
+	require.Equal(t, awaitingResponseMessage, entry.ErrorMessage)
+	require.Equal(t, "client", entry.ErrorOwner)
+	require.Equal(t, "P3", entry.Severity)
+	require.NotNil(t, entry.UpstreamLatencyMs)
+	require.Empty(t, entry.UpstreamErrors)
+	require.Empty(t, entry.ErrorBody)
 }
