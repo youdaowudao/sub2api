@@ -10,21 +10,25 @@ import (
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestWSNativeMappedModelSameTokenBorrowsSource(t *testing.T) {
 	for _, tc := range []struct {
-		name, field, target string
-		unchanged           bool
+		name, before, after, target string
+		unchanged                   bool
 	}{
-		{"identical token", `"model":"gpt-5.1",`, "gpt-5.1", true},
-		{"escaped token", `"model":"gpt-\u0035.1",`, "gpt-5.1", false},
-		{"missing field", "", "gpt-5.1", false},
-		{"model changed", `"model":"gpt-4o",`, "gpt-5.1", false},
-		{"html encoding changes", `"model":"model<test>",`, "model<test>", false},
+		{"identical token", `"model":"gpt-5.1",`, "", "gpt-5.1", true},
+		{"identical token after input", "", `,"model":"gpt-5.1"`, "gpt-5.1", true},
+		{"escaped key", "", `,"\u006dodel":"gpt-5.1"`, "gpt-5.1", true},
+		{"escaped token", "", `,"model":"gpt-\u0035.1"`, "gpt-5.1", false},
+		{"missing field", "", "", "gpt-5.1", false},
+		{"model changed", "", `,"model":"gpt-4o"`, "gpt-5.1", false},
+		{"whitespace in model", "", `,"model":" gpt-5.1 "`, "gpt-5.1", false},
+		{"html encoding changes", `"model":"model<test>",`, "", "model<test>", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := []byte(`{"type":"response.create",` + tc.field + `"input":"` + strings.Repeat("A", 1<<20) + `"}`)
+			body := []byte(`{"type":"response.create",` + tc.before + `"input":"` + strings.Repeat("A", 1<<20) + `"` + tc.after + `}`)
 			budget := pkghttputil.NewBodyMemoryBudgetWithLimits(16<<20, 12<<20, 8<<20, 8<<20)
 			root, releaseRoot := pkghttputil.WithRequestBodyMemoryBudget(context.Background(), budget)
 			defer releaseRoot()
@@ -37,7 +41,7 @@ func TestWSNativeMappedModelSameTokenBorrowsSource(t *testing.T) {
 			baseline := budget.Snapshot().WSUsed
 			mem := newWSMaterializer(ctx)
 			defer mem.close()
-			out, err := mem.setMappedModel(raw, tc.target)
+			out, err := mem.setMappedModel(raw, tc.target, gjson.GetBytes(raw, "model"))
 			require.NoError(t, err)
 			require.NoError(t, mem.err)
 			if tc.unchanged {

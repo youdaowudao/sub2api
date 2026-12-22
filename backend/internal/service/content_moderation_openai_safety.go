@@ -239,6 +239,9 @@ type OpenAISafetyRecordInput struct {
 	UpstreamMessage   string
 	UpstreamBody      string
 	UpstreamRequestID string
+	// PromptConsumed is called after the detached redacted excerpt is ready.
+	// The caller handles early returns before that point.
+	PromptConsumed func()
 }
 
 // RecordOpenAISafetyEvent writes a non-cyber OpenAI model upstream safety
@@ -296,6 +299,11 @@ func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, 
 		InputExcerpt:    trimRunes(redactContentModerationSecrets(strings.TrimSpace(in.Prompt)), maxFlaggedModerationExcerptRunes),
 		Error:           trimRunes(redactContentModerationSecrets(formatOpenAISafetyUpstreamDetail(in)), maxFlaggedModerationExcerptRunes),
 		CreatedAt:       time.Now(),
+	}
+	if consumed := in.PromptConsumed; consumed != nil {
+		in.Prompt = ""
+		in.PromptConsumed = nil
+		consumed()
 	}
 	if err := s.repo.CreateLog(ctx, log); err != nil {
 		slog.Warn("content_moderation.openai_safety_create_log_failed", "user_id", in.UserID, "endpoint", in.Endpoint, "error", err)

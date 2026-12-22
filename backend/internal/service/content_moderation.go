@@ -3270,6 +3270,9 @@ type CyberPolicyRecordInput struct {
 	UpstreamStatus  int
 	UpstreamInTok   int
 	UpstreamOutTok  int
+	// PromptConsumed is called after the redacted excerpt no longer borrows
+	// Prompt. Callers retaining a source owner must handle early returns too.
+	PromptConsumed func()
 }
 
 // RecordCyberPolicyEvent 把一次 cyber_policy / claude_safeguard 事件写入风控中心日志、
@@ -3339,6 +3342,11 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 		InputExcerpt:    trimRunes(redactContentModerationSecrets(strings.TrimSpace(in.Prompt)), maxFlaggedModerationExcerptRunes),
 		Error:           trimRunes(redactContentModerationSecrets(errBody), maxFlaggedModerationExcerptRunes),
 		CreatedAt:       time.Now(),
+	}
+	if consumed := in.PromptConsumed; consumed != nil {
+		in.Prompt = ""
+		in.PromptConsumed = nil
+		consumed()
 	}
 	// 开关开时 cyber_policy 不参与封号计数：当次不判定（此处跳过），
 	// 历史行由 CountFlaggedByUserSince 的 excludeCyberPolicy 排除。

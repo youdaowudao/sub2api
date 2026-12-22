@@ -748,7 +748,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	} else {
 		firstClientMessage = next
 	}
-	requestModel := strings.TrimSpace(gjson.GetBytes(firstClientMessage, "model").String())
+	firstModelField := gjson.GetBytes(firstClientMessage, "model")
+	requestModel := strings.TrimSpace(firstModelField.String())
 	requestPreviousResponseID := strings.TrimSpace(gjson.GetBytes(firstClientMessage, "previous_response_id").String())
 	promptCacheKey := strings.TrimSpace(gjson.GetBytes(firstClientMessage, "prompt_cache_key").String())
 	logOpenAIWSV2Passthrough(
@@ -776,8 +777,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if hooks != nil {
 		initialRequestModel = strings.TrimSpace(hooks.InitialRequestModel)
 	}
-	if initialRequestModel == "" {
-		initialRequestModel = openAIWSPassthroughRequestModelForFrame(firstClientMessage)
+	if initialRequestModel == "" && strings.TrimSpace(gjson.GetBytes(firstClientMessage, "type").String()) == "response.create" {
+		initialRequestModel = requestModel
 	}
 	if hooks != nil && hooks.MapRequestModel != nil {
 		mappedModel, mapErr := hooks.MapRequestModel(1, initialRequestModel)
@@ -788,7 +789,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if firstMemory == nil {
 				firstClientMessage = s.ReplaceModelInBody(firstClientMessage, mappedModel)
 			} else {
-				next, err := firstMemory.setMappedModel(firstClientMessage, mappedModel)
+				next, err := firstMemory.setMappedModel(firstClientMessage, mappedModel, firstModelField)
 				if err != nil {
 					return err
 				}
@@ -1168,7 +1169,16 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			requestModelForThisFrame := ""
 			if isResponseCreate {
-				requestModelForThisFrame = usageMeta.requestModelForFrame(payload)
+				// Read the current payload's model once, after its compatibility
+				// transformations. Keep the original token separately from the
+				// effective model used for mapping and session fallback.
+				modelField := gjson.GetBytes(payload, "model")
+				if strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.create" {
+					requestModelForThisFrame = strings.TrimSpace(modelField.String())
+				}
+				if requestModelForThisFrame == "" {
+					requestModelForThisFrame = usageMeta.sessionRequestModel
+				}
 				if requestModelForThisFrame == "" {
 					requestModelForThisFrame = capturedSessionModel
 				}
@@ -1198,7 +1208,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						if memory == nil {
 							payload = s.ReplaceModelInBody(payload, upstreamModel)
 						} else {
-							next, err := memory.setMappedModel(payload, upstreamModel)
+							next, err := memory.setMappedModel(payload, upstreamModel, modelField)
 							if err != nil {
 								return payload, nil, err
 							}

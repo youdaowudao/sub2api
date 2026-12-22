@@ -27,10 +27,10 @@ jobs:
         env:
           GOFLAGS: -v
         run: make test-unit
-      # Full-size native WS regression deliberately runs only on the dedicated
-      # measurement branch. The ordinary small regressions run on every CI.
+      # Full-size native WS regression deliberately runs only on dedicated
+      # measurement branches. The ordinary small regressions run on every CI.
       - name: Bounded native WS body memory measurement
-        if: ${{ github.ref_name == 'ws-native-memory' && success() }}
+        if: ${{ startsWith(github.ref_name, 'ws-native-memory') && success() }}
         working-directory: backend
         run: |
           set -eu
