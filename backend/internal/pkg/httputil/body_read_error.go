@@ -65,6 +65,7 @@ type RequestBodyReadFailure struct {
 	bytesRead       int64
 	elapsed         time.Duration
 	reachedEOF      bool
+	preread         bool
 }
 
 // DescribeRequestBodyReadFailure classifies a request body read error. Timeouts
@@ -82,6 +83,7 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 		failure.contentEncoding = RequestContentEncodingCategory(req.Header.Get("Content-Encoding"))
 		failure.protocol = req.Proto
 		failure.chunked = len(req.TransferEncoding) > 0
+		_, failure.preread = req.Body.(*PrereadBody)
 	}
 	var readErr *RequestBodyReadError
 	if errors.As(err, &readErr) {
@@ -110,8 +112,10 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 	}
 	if req != nil {
 		requestobservation.From(req.Context()).Update(func(v *requestobservation.Snapshot) {
-			v.FailurePhase = "read_body"
-			v.FailureKind = failure.Kind
+			if !failure.BodyReceived() {
+				v.FailurePhase = "read_body"
+				v.FailureKind = failure.Kind
+			}
 			if failure.contentLength >= 0 {
 				n := failure.contentLength
 				v.DeclaredBytes = &n
@@ -131,14 +135,20 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 	return failure
 }
 
+// BodyReceived reports a client disconnect after the upload was complete.
+func (f RequestBodyReadFailure) BodyReceived() bool {
+	return f.Kind == RequestBodyReadErrorClientDisconnect &&
+		(f.preread || (f.bytesRead >= 0 &&
+			(f.reachedEOF || (f.contentLength >= 0 && f.bytesRead >= f.contentLength))))
+}
+
 // UploadProgress describes a read timeout or disconnect with recorded progress.
 func (f RequestBodyReadFailure) UploadProgress() (string, bool) {
 	if f.bytesRead < 0 || (f.Kind != RequestBodyReadErrorTimeout && f.Kind != RequestBodyReadErrorClientDisconnect) {
 		return "", false
 	}
 	// A disconnect after the body arrived can still carry read counters.
-	if f.Kind == RequestBodyReadErrorClientDisconnect &&
-		(f.reachedEOF || (f.contentLength >= 0 && f.bytesRead >= f.contentLength)) {
+	if f.BodyReceived() {
 		return "", false
 	}
 	progress := fmt.Sprintf("%d 秒内只收到 %s", f.elapsed/time.Second, formatUploadSize(f.bytesRead))

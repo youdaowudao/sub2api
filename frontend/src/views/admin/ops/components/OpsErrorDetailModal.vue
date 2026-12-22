@@ -337,7 +337,7 @@ import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
 import { recoveryLabel } from '../errorRecoveryPresentation'
 import { extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
-import { excludedAdminError, explainAdminError, explainAdminUpstreamTimeout, isUploadInterrupted } from '../utils/adminErrorExplanation'
+import { clientClosedStage, excludedAdminError, explainAdminError, explainAdminUpstreamTimeout, isUploadInterrupted } from '../utils/adminErrorExplanation'
 
 interface Props {
   show: boolean
@@ -373,7 +373,7 @@ const explanation = computed(() => {
   if (!current) return null
   const record = current.async_task ? undefined : props.record
   return explainAdminUpstreamTimeout(current, record, t) ??
-    (isUploadInterrupted(current) || !excludedAdminError(current, record) ? explainAdminError(current, record, t) : null)
+    (isUploadInterrupted(current) || clientClosedStage(current) || !excludedAdminError(current, record) ? explainAdminError(current, record, t) : null)
 })
 
 const rootCauseMessage = computed(() => {

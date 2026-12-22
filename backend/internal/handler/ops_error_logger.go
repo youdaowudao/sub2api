@@ -211,10 +211,10 @@ func flushOpsErrorLogBatch(batch []opsErrorLogJob) {
 }
 
 func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLogInput) {
-	enqueueOpsErrorLogWithUploadProgress(ops, entry, "")
+	enqueueOpsErrorLogWithUploadProgress(ops, entry, "", false)
 }
 
-func enqueueOpsErrorLogWithUploadProgress(ops *service.OpsService, entry *service.OpsInsertErrorLogInput, uploadProgress string) {
+func enqueueOpsErrorLogWithUploadProgress(ops *service.OpsService, entry *service.OpsInsertErrorLogInput, uploadProgress string, clientClosedStage bool) {
 	if ops == nil || entry == nil {
 		return
 	}
@@ -224,6 +224,8 @@ func enqueueOpsErrorLogWithUploadProgress(ops *service.OpsService, entry *servic
 	if uploadProgress != "" {
 		entry.ErrorMessage = message
 		entry.ErrorBody = uploadProgress + "，随后连接断开。"
+	} else if clientClosedStage {
+		entry.ErrorMessage = message
 	}
 	entry.UserAgent = normalizeOpsPersistentUserAgent(entry.UserAgent)
 	// The diagnostic is separately bounded by the existing queue and worker
@@ -1260,11 +1262,26 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		}
 
 		var uploadProgress string
-		if status == statusClientClosedRequest && !parsed.StreamFailure && len(body) == 0 {
-			if failure, ok := middleware2.RequestBodyUploadFailure(c); ok && failure.Kind == pkghttputil.RequestBodyReadErrorClientDisconnect {
+		var clientClosedStage bool
+		observation := requestobservation.FromRequest(c.Request).Freeze()
+		if status == statusClientClosedRequest && !parsed.StreamFailure && len(body) == 0 && !hasOpsUpstreamErrorContext(c) {
+			failure, failedUpload := middleware2.RequestBodyUploadFailure(c)
+			_, upstreamStarted := c.Get(service.OpsUpstreamLatencyMsKey)
+			_, accountRegistered := c.Get(opsAccountIDKey)
+			_, bodyPreread := c.Request.Body.(*pkghttputil.PrereadBody)
+			switch {
+			case failedUpload && failure.Kind == pkghttputil.RequestBodyReadErrorClientDisconnect && !failure.BodyReceived():
 				parsed.ErrorType = "invalid_request_error"
 				parsed.Message = failure.Message
 				uploadProgress, _ = failure.UploadProgress()
+			case upstreamStarted || (observation != nil && observation.Attempts > 0):
+				parsed.ErrorType = "invalid_request_error"
+				parsed.Message = "Client closed the connection while waiting for the response 请求已开始处理，还没拿到结果，客户端就断开了连接。"
+				clientClosedStage = true
+			case !accountRegistered && (bodyPreread || (failedUpload && failure.BodyReceived())):
+				parsed.ErrorType = "invalid_request_error"
+				parsed.Message = "Client closed the connection before the request was forwarded 请求已收完，还没转发，客户端就断开了连接。"
+				clientClosedStage = true
 			}
 		}
 
@@ -1416,12 +1433,12 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
-		entry.RequestObservation = requestobservation.FromRequest(c.Request).Freeze()
+		entry.RequestObservation = observation
 		if entry.RequestObservation != nil && entry.RequestObservation.GatewayRequestID == "" {
 			entry.RequestObservation.GatewayRequestID = entry.RequestID
 		}
 		applyOpsAdminDiagnostic(c, entry)
-		enqueueOpsErrorLogWithUploadProgress(ops, entry, uploadProgress)
+		enqueueOpsErrorLogWithUploadProgress(ops, entry, uploadProgress, clientClosedStage)
 	}
 }
 

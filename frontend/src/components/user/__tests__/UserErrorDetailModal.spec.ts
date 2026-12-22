@@ -1,6 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UserErrorDetailModal from '../UserErrorDetailModal.vue'
+import UserErrorRequestsTable from '../UserErrorRequestsTable.vue'
 
 const { getDetail } = vi.hoisted(() => ({ getDetail: vi.fn() }))
 vi.mock('@/api/usage', () => ({ getMyErrorDetail: getDetail }))
@@ -26,6 +27,28 @@ async function open() {
 }
 
 describe('user error detail requests', () => {
+  it('shows the recorded client disconnect messages in the user error list', () => {
+    const messages = [
+      'Client closed the connection before the request was forwarded 请求已收完，还没转发，客户端就断开了连接。',
+      'Client closed the connection while waiting for the response 请求已开始处理，还没拿到结果，客户端就断开了连接。'
+    ]
+    const wrapper = mount(UserErrorRequestsTable, {
+      props: {
+        rows: messages.map((message, id) => ({
+          id, created_at: '2026-12-22', model: 'test-model', inbound_endpoint: '/responses',
+          status_code: 499, category: 'invalid_request', platform: 'openai', message, key_name: 'test-key',
+          key_deleted: false
+        })),
+        total: 2, loading: false, page: 1, pageSize: 10, visibleColumnKeys: ['status', 'category', 'message']
+      },
+      global: { stubs: { IpGeoBatchToolbar: true, IpGeoCell: true, Pagination: true, UserErrorDetailModal: true } }
+    })
+    for (const message of messages) expect(wrapper.text()).toContain(message)
+    expect(wrapper.text()).toContain('usage.errors.categories.invalid_request')
+    expect(wrapper.text()).not.toContain('admin.ops.errorExplanation')
+    expect(wrapper.text()).not.toContain('上游')
+  })
+
   it('never renders an administrator diagnostic in the user detail', async () => {
     getDetail.mockResolvedValue({
       ...detail('ordinary-model'), message: 'original user message', error_body: '{"error":"original"}',

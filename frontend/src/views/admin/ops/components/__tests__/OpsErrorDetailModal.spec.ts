@@ -33,12 +33,15 @@ vi.mock('vue-i18n', async (importOriginal) => {
     ...actual,
     useI18n: () => ({ t: (key: string, params?: Record<string, string | number>) => {
       const name = key.split('.').pop() || ''
-      if (key.startsWith('admin.ops.errorExplanation.timeout524')) {
+      if (key.startsWith('admin.ops.errorExplanation.timeout524') || key.startsWith('admin.ops.errorExplanation.closedUpstreamTime')) {
         const value = (zhOps.ops.errorExplanation as Record<string, unknown>)[name]
         if (typeof value === 'string') return value.replace('{seconds}', String(params?.seconds ?? ''))
       }
       if (key === 'admin.ops.errorExplanation.messages.uploadInterrupted') {
         return zhOps.ops.errorExplanation.messages.uploadInterrupted
+      }
+      if (key.startsWith('admin.ops.errorExplanation.messages.closed')) {
+        return (zhOps.ops.errorExplanation.messages as Record<string, string>)[name]
       }
       if (key === 'admin.ops.errorDetail.payloads.upload' || key === 'admin.ops.errorDetail.payloads.client') {
         return zhOps.ops.errorDetail.payloads[key.endsWith('.upload') ? 'upload' : 'client']
@@ -78,6 +81,31 @@ describe('OpsErrorDetailModal', () => {
 
   const uploadInterruption = 'Client closed the connection before the request body was received 上传中断：请求体还没传完，客户端已断开连接。'
   const uploadProgress = '请求约 4.3 MB，31 秒内只收到 0.7 MB，随后连接断开。'
+  it.each([
+    { path: '/responses', message: 'Client closed the connection before the request was forwarded 请求已收完，还没转发，客户端就断开了连接。', summary: '请求已收完，转发前客户端断开连接', ms: undefined, timing: '' },
+    { path: '/v1/alpha/search', message: 'Client closed the connection while waiting for the response 请求已开始处理，还没拿到结果，客户端就断开了连接。', summary: '请求已开始处理，客户端在等待结果时断开连接', ms: 131400, timing: '已记录的上游用时：131.4 秒' },
+    { path: '/v1/alpha/search', message: 'Client closed the connection while waiting for the response 请求已开始处理，还没拿到结果，客户端就断开了连接。', summary: '请求已开始处理，客户端在等待结果时断开连接', ms: undefined, timing: '没有记录上游用时' },
+    { path: '/v1/alpha/search', message: '', summary: '', ms: undefined, timing: '' }
+  ])('shows the recorded stage for $path even when the route normally excludes explanations', async ({ path, message, summary, ms, timing }) => {
+    mocks.getRequestErrorDetail.mockResolvedValue({
+      id: 92, created_at: '2026-12-18T00:00:00Z', phase: 'request', type: 'invalid_request_error',
+      error_owner: 'client', error_source: 'client_request', status_code: 499, message,
+      request_path: path, upstream_latency_ms: ms
+    })
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 92, errorType: 'request' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    await flushPromises()
+    const explanation = wrapper.find('[data-testid="admin-error-explanation"]')
+    expect(explanation.exists()).toBe(!!summary)
+    if (summary) {
+      expect(explanation.text()).toContain(summary)
+      if (timing) expect(explanation.text()).toContain(timing)
+      else expect(explanation.text()).not.toContain('上游用时')
+    }
+    wrapper.unmount()
+  })
   it.each([
     { status: 499, message: uploadInterruption, body: uploadProgress, upload: true },
     { status: 499, message: 'Client closed request', body: 'Existing response', upload: false },

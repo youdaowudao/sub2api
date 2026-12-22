@@ -1,9 +1,11 @@
 import type { OpsAdminDiagnostic, OpsErrorDetail, OpsErrorLog, OpsErrorRecord, OpsUpstreamErrorEvent } from '@/api/admin/ops'
 
-type Translate = (key: string) => string
+type Translate = (key: string, params?: Record<string, string | number>) => string
 const ns = 'admin.ops.errorExplanation.'
 const uploadInterruptedPrefix = 'client closed the connection before the request body was received'
 const uploadInterruptedMessage = uploadInterruptedPrefix + ' 上传中断：请求体还没传完，客户端已断开连接。'
+const closedBeforeForward = 'Client closed the connection before the request was forwarded 请求已收完，还没转发，客户端就断开了连接。'
+const closedAwaitingResponse = 'Client closed the connection while waiting for the response 请求已开始处理，还没拿到结果，客户端就断开了连接。'
 const routingMessage = 'Service temporarily unavailable（服务暂时不可用，请稍后重试）'
 const genericMessages = new Set([
   'upstream request failed', 'upstream request failed after retries', 'upstream gateway error',
@@ -29,6 +31,12 @@ export function excludedAdminError(row: Partial<OpsErrorDetail>, record?: OpsErr
 
 export function isUploadInterrupted(detail: OpsErrorDetail): boolean {
   return detail.status_code === 499 && (detail.message || '').toLowerCase() === uploadInterruptedMessage
+}
+
+export function clientClosedStage(detail: OpsErrorDetail): 'closedBeforeForward' | 'closedAwaitingResponse' | undefined {
+  if (detail.status_code !== 499 || detail.error_owner !== 'client') return
+  if (detail.message === closedBeforeForward) return 'closedBeforeForward'
+  if (detail.message === closedAwaitingResponse) return 'closedAwaitingResponse'
 }
 
 function meaningful(raw: unknown): string {
@@ -212,8 +220,15 @@ export function explainAdminError(detail: OpsErrorDetail, record: OpsErrorRecord
   const source = detail.error_owner === 'provider' ? 'upstream' : detail.error_owner === 'client' || detail.error_owner === 'platform' ? 'local' : 'unknown'
   const finalText = bestPayload(detail.message, detail.error_body)
   const diag = diagnosticLines(detail.admin_diagnostic, t)
+  const closedStage = clientClosedStage(detail)
+  if (closedStage === 'closedAwaitingResponse') {
+    const ms = detail.upstream_latency_ms
+    diag.push(typeof ms === 'number' && Number.isFinite(ms) && ms >= 0
+      ? t(ns + 'closedUpstreamTime', { seconds: (ms / 1000).toFixed(1) })
+      : t(ns + 'closedUpstreamTimeUnknown'))
+  }
   const wsEmpty = detail.request_type === 3 && /input array cannot be empty/i.test(finalText)
-  let main = wsEmpty ? described('wsEmpty', finalText, t) : isRoutingGeneric(detail, finalText) ? described('routing', finalText, t) : describe(finalText, source, t)
+  let main = closedStage ? described(closedStage, '', t) : wsEmpty ? described('wsEmpty', finalText, t) : isRoutingGeneric(detail, finalText) ? described('routing', finalText, t) : describe(finalText, source, t)
   if (recovered) main = { text: t(ns + 'upstreamAttempt'), advice: '' }
   let upstreamRaw = last ? bestPayload(last.message, last.detail, last.upstream_response_body) : bestPayload(detail.upstream_error_message, detail.upstream_error_detail)
   let upstreamLabel = last ? t(ns + 'lastAttempt') : t(ns + 'upstreamRecorded')
@@ -253,7 +268,7 @@ export function explainAdminError(detail: OpsErrorDetail, record: OpsErrorRecord
     // A previous upstream attempt is not the final selection failure.
     advice = t(ns + 'advice.routing')
     if (!diag.length && finalText === routingMessage) advice += ' ' + t(ns + 'systemLogs')
-  } else if (diag.length && detail.admin_diagnostic?.kind !== 'routing_selection') {
+  } else if (!closedStage && diag.length && detail.admin_diagnostic?.kind !== 'routing_selection') {
     advice = t(ns + 'advice.streamInterrupted')
   } else if (main.advice === t(ns + 'replayUnknown') || upstream?.advice === t(ns + 'replayUnknown')) {
     advice = t(ns + 'replayUnknown')
