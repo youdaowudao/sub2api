@@ -1,0 +1,216 @@
+name: WS bridge measure
+
+# Load bench for the WS->HTTP bridge. Only synthetic data on loopback.
+on:
+  push:
+    branches: ['ws-bridge-measure-**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      candidates: ${{ steps.candidates.outputs.list }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go version
+        run: |
+          go version | grep -q 'go1.27.5'
+      - name: Compile the bench once
+        working-directory: backend
+        run: go test -c -tags=unit -o "$GITHUB_WORKSPACE/ws-load.test" ./internal/handler
+      - name: Read candidates
+        id: candidates
+        run: |
+          list="$(grep -vE '^\s*(#|$)' .github/ws-bridge-measure-candidates.txt | jq -R . | jq -cs .)"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ws-load-binary
+          path: ws-load.test
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: ${{ fromJSON(needs.build.outputs.candidates) }}
+    env:
+      USERS: 2
+      SIZE: 1
+      QUOTA: prod
+      CANDIDATE: ${{ matrix.candidate }}
+      REPEATS: 1
+      MODE: scenarios
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: ws-load-binary
+          path: .
+      - name: Machine
+        run: nproc; free -h; df -h /; swapon --show
+      - name: Smoke
+        run: |
+          chmod +x ws-load.test
+          BIN="$PWD/ws-load.test" OUT="$PWD/out" bash .github/ws-bridge-measure-run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ws-load-smoke-${{ matrix.candidate }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+  matrix:
+    needs: [build, smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: ${{ fromJSON(needs.build.outputs.candidates) }}
+        size: [22, 64, 100]
+        quota: [prod, future]
+    env:
+      USERS: 20
+      SIZE: ${{ matrix.size }}
+      QUOTA: ${{ matrix.quota }}
+      CANDIDATE: ${{ matrix.candidate }}
+      REPEATS: 3
+      MODE: scenarios
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: ws-load-binary
+          path: .
+      - name: Free memory and show the machine
+        run: |
+          sudo systemctl stop docker.socket docker containerd snapd.socket snapd mysql postgresql apache2 nginx 'php*-fpm' 2>/dev/null || true
+          nproc; free -h; df -h /; swapon --show
+      - name: Run three times
+        run: |
+          chmod +x ws-load.test
+          BIN="$PWD/ws-load.test" OUT="$PWD/out" bash .github/ws-bridge-measure-run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ws-load-${{ matrix.candidate }}-${{ matrix.size }}-${{ matrix.quota }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+  swap:
+    needs: [build, smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: ${{ fromJSON(needs.build.outputs.candidates) }}
+    env:
+      USERS: 20
+      SIZE: 100
+      QUOTA: future
+      CANDIDATE: ${{ matrix.candidate }}
+      REPEATS: 3
+      MODE: scenarios
+      SWAP: 11G
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: ws-load-binary
+          path: .
+      - name: Free memory, grow swap to about 11 GiB and show the machine
+        run: |
+          sudo systemctl stop docker.socket docker containerd snapd.socket snapd mysql postgresql apache2 nginx 'php*-fpm' 2>/dev/null || true
+          have="$(free -g | awk '/^Swap:/{print $2}')"
+          need=$((11 - have))
+          if [ "$need" -gt 0 ]; then
+            sudo fallocate -l "${need}G" /wsload.swap
+            sudo chmod 600 /wsload.swap
+            sudo mkswap /wsload.swap
+            sudo swapon /wsload.swap
+          fi
+          nproc; free -h; df -h /; swapon --show
+      - name: Run three times
+        run: |
+          chmod +x ws-load.test
+          BIN="$PWD/ws-load.test" OUT="$PWD/out" bash .github/ws-bridge-measure-run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ws-load-swap-${{ matrix.candidate }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+  soak:
+    needs: [build, smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: ${{ fromJSON(needs.build.outputs.candidates) }}
+        run: [1, 2, 3]
+    env:
+      USERS: 20
+      SIZE: 64
+      QUOTA: future
+      CANDIDATE: ${{ matrix.candidate }}
+      REPEATS: 1
+      MODE: soak
+      SOAK_SECONDS: 660
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: ws-load-binary
+          path: .
+      - name: Free memory and show the machine
+        run: |
+          sudo systemctl stop docker.socket docker containerd snapd.socket snapd mysql postgresql apache2 nginx 'php*-fpm' 2>/dev/null || true
+          nproc; free -h; df -h /; swapon --show
+      - name: Soak
+        run: |
+          chmod +x ws-load.test
+          BIN="$PWD/ws-load.test" OUT="$PWD/out" bash .github/ws-bridge-measure-run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ws-load-soak-${{ matrix.candidate }}-${{ matrix.run }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go version
+        run: |
+          go version | grep -q 'go1.27.5'
+      - name: Unit tests of the touched path
+        working-directory: backend
+        run: go test -tags=unit ./internal/service ./internal/handler ./internal/pkg/httputil
