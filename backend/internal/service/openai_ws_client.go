@@ -159,11 +159,13 @@ func (d *coderOpenAIWSClientDialer) Dial(
 	// 可能超过该阈值，需显式提高上限，避免本地 read_fail(message too big)。
 	conn.SetReadLimit(openAIWSMessageReadLimitBytes)
 	respHeaders := http.Header(nil)
+	status := 0
 	if resp != nil {
+		status = resp.StatusCode
 		respHeaders = cloneHeader(resp.Header)
 	}
 	wrapped.conn = conn
-	return wrapped, 0, respHeaders, nil
+	return wrapped, status, respHeaders, nil
 }
 
 func (d *coderOpenAIWSClientDialer) proxyHTTPClient(proxy string) (*http.Client, error) {

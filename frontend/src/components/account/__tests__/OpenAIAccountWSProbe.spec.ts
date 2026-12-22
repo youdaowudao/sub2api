@@ -65,6 +65,82 @@ describe('OpenAIAccountWSProbe', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('shows the direct handshake declaration, negotiation, quotas and generation observations', async () => {
+    const fetch = vi.fn().mockResolvedValue(eventStream(
+      { type: 'test_start', model: 'sent-model' },
+      { type: 'ws_probe_handshake', data: {
+        connected: true, http_status: 101, elapsed_ms: 34, max_message_bytes: 134217728,
+        compression: 'permessage-deflate', subprotocol: 'responses-v2', request_id: 'req***123',
+        rate_limits: { codex: { primary_used_percent: 0 }, requests: { limit: 50, remaining: 12 }, credit_balance: 3.25 }
+      } },
+      { type: 'content', text: 'WS 握手成功\n' },
+      { type: 'ws_probe_generation', data: {
+        elapsed_ms: 96, reported_model: 'reported-model', usage: { input_tokens: 4, output_tokens: 2 },
+        codex_rate_limits: { metered_limit: 'codex', codex: { secondary_used_percent: 5.5 }, has_credits: false }
+      } },
+      { type: 'test_complete', success: true }
+    ))
+    vi.stubGlobal('fetch', fetch)
+    const wrapper = mountProbe()
+    try {
+      await wrapper.get('[data-testid="openai-ws-probe-start"]').trigger('click')
+      await flushPromises()
+      const result = wrapper.get('[data-testid="openai-ws-probe-result"]').text()
+      for (const value of ['wsProbeSuccess', 'wsProbeHandshakeSuccess', '101', '128 MiB', 'wsProbeMaxMessageHint', '34 ms', '96 ms', 'permessage-deflate', 'responses-v2', 'req***123', 'wsProbeHandshakeRates', 'wsProbePrimaryUsed0%', '3.25', 'reported-model', 'wsProbeCodexRates', '5.5%', 'common.no']) {
+        expect(result).toContain(value)
+      }
+      expect(fetch).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps a successful handshake visible on generation close and distinguishes unknown declarations', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(eventStream(
+        { type: 'ws_probe_handshake', data: { connected: true, http_status: 101, elapsed_ms: 12, max_message_bytes: 67108864 } },
+        { type: 'content', text: 'WS 握手成功\n' },
+        { type: 'ws_probe_generation', data: { elapsed_ms: 40, close_code: 1009, close_reason: 'message too large' } },
+        { type: 'error', error: 'WS generation failed' }
+      ))
+      .mockResolvedValueOnce(eventStream(
+        { type: 'ws_probe_handshake', data: { connected: true, http_status: 101, elapsed_ms: 10 } },
+        { type: 'content', text: 'WS 握手成功\n' },
+        { type: 'ws_probe_generation', data: { elapsed_ms: 30 } }
+      ))
+      .mockResolvedValueOnce(eventStream(
+        { type: 'ws_probe_handshake', data: { connected: false, http_status: 429, elapsed_ms: 8, rate_limits: { retry_after_seconds: 42 } } },
+        { type: 'error', error: 'HTTP 429' }
+      ))
+    vi.stubGlobal('fetch', fetch)
+    const wrapper = mountProbe()
+    try {
+      const button = wrapper.get('[data-testid="openai-ws-probe-start"]')
+      const readResult = async () => {
+        await button.trigger('click')
+        await flushPromises()
+        return wrapper.get('[data-testid="openai-ws-probe-result"]').text()
+      }
+      const failedGeneration = await readResult()
+      expect(failedGeneration).toContain('wsProbeFailure')
+      expect(failedGeneration).toContain('wsProbeHandshakeSuccess')
+      expect(failedGeneration).toContain('64 MiB')
+      expect(failedGeneration).toContain('1009')
+      expect(failedGeneration).toContain('message too large')
+      const unknown = await readResult()
+      expect(unknown).toContain('wsProbeUnknown')
+      expect(unknown).toContain('wsProbeHandshakeSuccess')
+      expect(unknown).toContain('wsProbeMaxMessage')
+      expect(unknown).toContain('wsProbeUnknownValue')
+      expect(unknown).not.toContain('64 MiB')
+      const failedHandshake = await readResult()
+      expect(failedHandshake).toContain('wsProbeHandshakeFailure')
+      expect(failedHandshake).toContain('429')
+      expect(failedHandshake).toContain('42 s')
+      expect(failedHandshake).not.toContain('wsProbeGeneration')
+      expect(failedHandshake).not.toContain('wsProbeMaxMessage')
+      expect(fetch).toHaveBeenCalledTimes(3)
+    } finally { wrapper.unmount() }
+  })
+
   it('does not test unsaved configuration and ignores a response after switching accounts', async () => {
     let finish!: (response: Response) => void
     const fetch = vi.fn().mockImplementation(() => new Promise<Response>(resolve => { finish = resolve }))

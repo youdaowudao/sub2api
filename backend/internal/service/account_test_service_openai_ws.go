@@ -82,9 +82,26 @@ func (s *AccountTestService) testOpenAIResponsesWSConnection(c *gin.Context, acc
 	}
 	redact := func(message string) string {
 		message = redactAccountTestErrorWithSecrets(c, message, credentialAccount, secrets)
-		return string(redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, credentialAccount, []byte(message)))
+		message = string(redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, credentialAccount, []byte(message)))
+		return redactContentModerationSecrets(message)
+	}
+	var generation *responsesWSProbeGeneration
+	var generationStart time.Time
+	finishGeneration := func() {
+		if generation != nil {
+			generation.ElapsedMS = time.Since(generationStart).Milliseconds()
+			// Later events (including the terminal error) can identify sensitive
+			// values that were previously present in a text observation.
+			generation.ReportedModel = redact(generation.ReportedModel)
+			generation.CloseReason = redact(generation.CloseReason)
+			if generation.CodexRateLimits != nil {
+				generation.CodexRateLimits.MeteredLimit = redact(generation.CodexRateLimits.MeteredLimit)
+			}
+			s.sendEvent(c, TestEvent{Type: "ws_probe_generation", Data: generation})
+		}
 	}
 	unknown := func(message string) error {
+		finishGeneration()
 		safe := redact("测试未确认：" + message)
 		s.sendEvent(c, TestEvent{Type: "content", Text: safe + "\n"})
 		return errors.New(safe)
@@ -95,6 +112,7 @@ func (s *AccountTestService) testOpenAIResponsesWSConnection(c *gin.Context, acc
 			// successful terminal event. A timeout is not evidence of failure.
 			return unknown(message)
 		}
+		finishGeneration()
 		return s.sendErrorAndEnd(c, redact(message))
 	}
 	if err != nil {
@@ -156,8 +174,16 @@ func (s *AccountTestService) testOpenAIResponsesWSConnection(c *gin.Context, acc
 		}
 	}
 	dialCtx, cancelDial := context.WithTimeout(ctx, gateway.openAIWSDialTimeout())
-	conn, status, _, dialErr := dialer.Dial(dialCtx, wsURL, headers, proxyURL)
+	dialStarted := time.Now()
+	conn, status, handshakeHeaders, dialErr := dialer.Dial(dialCtx, wsURL, headers, proxyURL)
+	dialElapsed := time.Since(dialStarted).Milliseconds()
 	cancelDial()
+	// Sensitive handshake state can also be echoed by a provider in its error
+	// or close reason. Include it only in the existing error redaction scope.
+	secrets = appendResponsesWSProbeHeaderSecrets(secrets, handshakeHeaders)
+	handshakeInfo := newResponsesWSProbeHandshake(dialErr == nil && conn != nil, status, handshakeHeaders, redact)
+	handshakeInfo.ElapsedMS = dialElapsed
+	s.sendEvent(c, TestEvent{Type: "ws_probe_handshake", Data: handshakeInfo})
 	if dialErr != nil {
 		detail := dialErr.Error()
 		var handshake *openAIWSHandshakeError
@@ -165,7 +191,9 @@ func (s *AccountTestService) testOpenAIResponsesWSConnection(c *gin.Context, acc
 			if credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(status, handshake.Body) {
 				return unknown("账号身份已失效，请检查账号认证后重试")
 			}
-			detail += ": " + string(handshake.Body)
+			if reason := responsesWSProbeHandshakeReason(handshake.Body); reason != "" {
+				detail += ": " + reason
+			}
 		}
 		prefix := "WS 连接未建立"
 		if status > 0 {
@@ -191,10 +219,13 @@ func (s *AccountTestService) testOpenAIResponsesWSConnection(c *gin.Context, acc
 	payload["instructions"] = "Reply briefly."
 	payload["store"] = false
 	payload = gateway.buildOpenAIWSCreatePayload(payload, account)
+	generation = &responsesWSProbeGeneration{}
+	generationStart = time.Now()
 	writeCtx, cancelWrite := context.WithTimeout(ctx, gateway.openAIWSWriteTimeout())
 	writeErr := conn.WriteJSON(writeCtx, payload)
 	cancelWrite()
 	if writeErr != nil {
+		generation.observeClose(writeErr, redact)
 		return failure("WS 已连接，生成未通过："+writeErr.Error(), writeErr)
 	}
 
@@ -203,6 +234,7 @@ func (s *AccountTestService) testOpenAIResponsesWSConnection(c *gin.Context, acc
 		message, readErr := conn.ReadMessage(readCtx)
 		cancelRead()
 		if readErr != nil {
+			generation.observeClose(readErr, redact)
 			if status := coderws.CloseStatus(readErr); status != -1 && status != coderws.StatusNormalClosure && status != coderws.StatusGoingAway {
 				return failure("WS 已连接，生成未通过："+readErr.Error(), readErr)
 			}
@@ -215,23 +247,54 @@ func (s *AccountTestService) testOpenAIResponsesWSConnection(c *gin.Context, acc
 		}
 		eventType := gjson.GetBytes(message, "type").String()
 		switch eventType {
+		case "codex.response.metadata":
+			metadataHeaders := responsesWSProbeEventHeaders(gjson.GetBytes(message, "headers"))
+			secrets = appendResponsesWSProbeHeaderSecrets(secrets, metadataHeaders)
+			if rates := parseResponsesWSProbeRateLimits(metadataHeaders); rates != nil {
+				generation.MetadataRateLimits = rates
+			}
+		case "codex.rate_limits":
+			if rates := parseResponsesWSProbeCodexEvent(message, redact); rates != nil {
+				generation.CodexRateLimits = rates
+			}
+		case "response.created", "response.in_progress", "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+			if reported := gjson.GetBytes(message, "response.model"); reported.Type == gjson.String {
+				generation.ReportedModel = redact(reported.Str)
+			}
+		}
+		switch eventType {
 		case "response.completed", "response.done":
+			if usage, ok := extractOpenAIUsageFromValidJSONBytes(message); ok {
+				generation.Usage = &usage
+			}
 			response := gjson.GetBytes(message, "response")
 			id := response.Get("id")
 			status := response.Get("status")
 			if id.Type == gjson.String && strings.TrimSpace(id.String()) != "" &&
 				(status.String() == "completed" || (eventType == "response.completed" && !status.Exists())) {
+				finishGeneration()
 				return s.completeAccountTest(c)
 			}
 			return unknown("上游完成事件缺少有效响应 ID 或完成状态")
 		case "error", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+			var errorRates *responsesWSProbeRateLimits
+			for _, path := range []string{"response.error.headers", "error.headers", "headers"} {
+				errorHeaders := responsesWSProbeEventHeaders(gjson.GetBytes(message, path))
+				secrets = appendResponsesWSProbeHeaderSecrets(secrets, errorHeaders)
+				if errorRates == nil {
+					errorRates = parseResponsesWSProbeRateLimits(errorHeaders)
+				}
+			}
+			if errorRates != nil {
+				generation.MetadataRateLimits = errorRates
+			}
+			if usage, ok := extractOpenAIUsageFromValidJSONBytes(message); ok {
+				generation.Usage = &usage
+			}
 			if credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(http.StatusUnauthorized, message) {
 				return unknown("账号身份已失效，请检查账号认证后重试")
 			}
-			detail := gjson.GetBytes(message, "response.error.message").String()
-			if detail == "" {
-				_, _, detail = parseOpenAIWSErrorEventFields(message)
-			}
+			detail := responsesWSProbeEventErrorReason(message)
 			if detail == "" {
 				detail = "上游未正常完成生成"
 			}
