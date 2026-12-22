@@ -3,12 +3,17 @@
     <div class="flex flex-wrap items-end gap-2">
       <div class="min-w-0 flex-1">
         <label class="input-label">{{ t('admin.accounts.openai.wsProbeModel') }}</label>
-        <input
+        <Select
           v-model="model"
-          class="input"
           data-testid="openai-ws-probe-model"
+          :options="modelOptions"
           :placeholder="t('admin.accounts.openai.wsProbeDefaultModel')"
+          :search-placeholder="t('admin.accounts.enterCustomModelName')"
+          :creatable-prefix="t('admin.accounts.customModelName')"
+          :aria-label="t('admin.accounts.openai.wsProbeModel')"
           :disabled="running"
+          searchable
+          creatable
         />
       </div>
       <button
@@ -68,16 +73,30 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import Select from '@/components/common/Select.vue'
 import { probeAccountText, type TextProbeResult, type WSProbeRateLimits } from '@/utils/accountTextProbe'
 
 const props = defineProps<{
   accountId?: number
+  /** Text models from the saved account whitelist, in whitelist order. */
+  models?: string[]
   active: boolean
   connectionDirty: boolean
 }>()
 
 const { t } = useI18n()
-const model = ref('')
+// Newest GPT version first; other names follow in whitelist order.
+function modelVersion(name: string) {
+  const match = /(?:^|\/)gpt-(\d+)(?:\.(\d+))?/i.exec(name)
+  return match ? Number(match[1]) * 1000 + Number(match[2] ?? 0) : -1
+}
+const sortedModels = computed(() => [...(props.models ?? [])].sort((a, b) => modelVersion(b) - modelVersion(a)))
+const modelOptions = computed(() => sortedModels.value.map(value => ({ value, label: value })))
+const pickedModel = ref<string | null>(null)
+const model = computed({
+  get: () => pickedModel.value ?? sortedModels.value[0] ?? '',
+  set: (value: string) => { pickedModel.value = value }
+})
 const running = ref(false)
 const result = ref<TextProbeResult | null>(null)
 let controller: AbortController | undefined
@@ -202,7 +221,7 @@ async function start() {
 
 watch([() => props.accountId, () => props.active], () => {
   reset()
-  model.value = ''
+  pickedModel.value = null
 }, { flush: 'sync' })
 watch([() => props.connectionDirty, model], reset, { flush: 'sync' })
 onBeforeUnmount(reset)

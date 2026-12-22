@@ -2408,7 +2408,7 @@
             <Select v-model="openaiResponsesWebSocketV2Mode" data-testid="edit-openai-ws-mode-select" :options="openAIWSModeOptions" />
           </div>
         </div>
-        <OpenAIAccountWSProbe v-if="wsProbeAvailable" :account-id="account.id" :active="show" :connection-dirty="wsProbeConnectionDirty" />
+        <OpenAIAccountWSProbe v-if="wsProbeAvailable" :account-id="account.id" :models="wsProbeModels" :active="show" :connection-dirty="wsProbeConnectionDirty" />
       </div>
 
       <!-- OpenAI APIKey Responses API support mode -->
@@ -5121,6 +5121,8 @@ const wsProbeAvailable = computed(() => {
     readNonVideoCapabilities(account.credentials).includes('chat_completions') &&
     !(isOrdinaryOpenAIAlphaSearchAccount(account) && normalizeOpenAIAlphaSearchMode(account.extra?.openai_alpha_search_mode) === 'only')
 })
+const wsProbeModels = computed(() => orderedMappingKeys((props.account?.credentials?.model_mapping ?? {}) as Record<string, unknown>, props.account?.credentials?.model_mapping_order)
+  .filter(model => isTextTestModel(props.account, model)))
 const wsProbeConnectionDirty = computed(() => quickTestConnectionDirty.value || mappingDraftSignature() !== fallbackInitialMappingSignature.value ||
   (isOrdinaryOpenAIAlphaSearchAccount(props.account) && openAIAlphaSearchMode.value !== normalizeOpenAIAlphaSearchMode(props.account?.extra?.openai_alpha_search_mode)))
 const { results: whitelistBatchResults, running: whitelistBatchRunning, stopping: whitelistBatchStopping, backgroundRunId: immediateBackgroundRunId, run: runWhitelistBatch, stop: stopWhitelistBatch } = useAccountTextBatch(() => props.account?.id)

@@ -16,7 +16,11 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-const responsesWSAccountTestTimeout = 90 * time.Second
+const (
+	responsesWSAccountTestTimeout = 90 * time.Second
+	// Kept apart from openai.DefaultTestModel, which billing also falls back to.
+	responsesWSAccountTestDefaultModel = "gpt-6.2-sol"
+)
 
 // testOpenAIResponsesWSConnection deliberately dials the selected upstream
 // directly. A successful test must never result from production HTTP fallback,
@@ -39,7 +43,11 @@ func (s *AccountTestService) testOpenAIResponsesWSConnection(c *gin.Context, acc
 		return s.sendAccountTestCredentialError(c, err, "无法读取账号认证配置")
 	}
 
-	model := strings.TrimSpace(resolveOpenAIAccountTestModel(c, account, strings.TrimSpace(modelID)))
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		modelID = responsesWSAccountTestDefaultModel
+	}
+	model := strings.TrimSpace(resolveOpenAIAccountTestModel(c, account, modelID))
 	if credentialAccount.IsOpenAIOAuthLike() {
 		model = normalizeOpenAIModelForUpstream(credentialAccount, model)
 	}

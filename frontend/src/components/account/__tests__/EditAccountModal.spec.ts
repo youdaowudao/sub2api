@@ -400,6 +400,19 @@ describe('EditAccountModal', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('offers only the saved whitelist text models for the direct WS test, newest first', async () => {
+    const account = buildAccount()
+    const wrapper = mountModal({ ...account, credentials: { ...account.credentials, model_mapping: {
+      'gpt-5.4': 'gpt-5.4', 'gpt-image-2': 'gpt-image-2', 'gpt-6.2-sol': 'gpt-6.2-sol', 'gpt-*': 'gpt-5.4', alias: 'gpt-5.4', draw: 'gpt-image-2'
+    } } })
+    try {
+      await flushPromises()
+      const select = wrapper.get<HTMLSelectElement>('[data-testid="openai-ws-probe-model"]')
+      expect(select.element.value).toBe('gpt-6.2-sol')
+      expect(select.findAll('option').map(option => option.element.value)).toEqual(['gpt-6.2-sol', 'gpt-5.4', 'alias'])
+    } finally { wrapper.unmount() }
+  })
+
   beforeEach(() => {
     authIsSimpleMode.value = true
   })

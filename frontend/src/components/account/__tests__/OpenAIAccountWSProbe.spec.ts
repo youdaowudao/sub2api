@@ -7,10 +7,20 @@ vi.mock('vue-i18n', async () => ({
   useI18n: () => ({ t: (key: string) => key })
 }))
 
-function mountProbe() {
+function mountProbe(models?: string[]) {
   return mount(OpenAIAccountWSProbe, {
-    props: { accountId: 42, active: true, connectionDirty: false }
+    props: { accountId: 42, models, active: true, connectionDirty: false }
   })
+}
+
+async function typeModel(wrapper: ReturnType<typeof mountProbe>, name: string) {
+  await wrapper.get('[data-testid="openai-ws-probe-model"] button').trigger('click')
+  const search = document.querySelector<HTMLInputElement>('.select-search-input')!
+  search.value = name
+  search.dispatchEvent(new Event('input'))
+  await flushPromises()
+  document.querySelector<HTMLElement>('.select-option')!.click()
+  await flushPromises()
 }
 
 function eventStream(...events: Record<string, unknown>[]) {
@@ -32,7 +42,7 @@ describe('OpenAIAccountWSProbe', () => {
     const wrapper = mountProbe()
     try {
       expect(fetch).not.toHaveBeenCalled()
-      await wrapper.get('[data-testid="openai-ws-probe-model"]').setValue('input-model')
+      await typeModel(wrapper, 'input-model')
       await wrapper.get('[data-testid="openai-ws-probe-start"]').trigger('click')
       await flushPromises()
       expect(fetch).toHaveBeenCalledTimes(1)
@@ -42,6 +52,26 @@ describe('OpenAIAccountWSProbe', () => {
       expect(result.text()).toContain('admin.accounts.openai.wsProbeSuccess')
       expect(result.text()).toContain('actual-model')
       expect(result.text()).toContain('WS handshake succeeded')
+    } finally { wrapper.unmount() }
+  })
+
+  it('defaults to the newest whitelisted version and follows whitelist or account changes', async () => {
+    const fetch = vi.fn().mockImplementation(async () => eventStream({ type: 'test_complete', success: true }))
+    vi.stubGlobal('fetch', fetch)
+    const wrapper = mountProbe(['gpt-oss-120b', 'gpt-5.4', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6'])
+    const testedModel = async () => {
+      await wrapper.get('[data-testid="openai-ws-probe-start"]').trigger('click')
+      await flushPromises()
+      return JSON.parse(fetch.mock.lastCall![1].body).model_id
+    }
+    try {
+      expect(await testedModel()).toBe('gpt-6.2-sol')
+      await wrapper.setProps({ models: ['gpt-6.2-sol', 'gpt-6.10-sol', 'gpt-6.9-sol'] })
+      expect(await testedModel()).toBe('gpt-6.10-sol')
+      await typeModel(wrapper, 'manual-model')
+      expect(await testedModel()).toBe('manual-model')
+      await wrapper.setProps({ accountId: 43, models: ['gpt-5.5'] })
+      expect(await testedModel()).toBe('gpt-5.5')
     } finally { wrapper.unmount() }
   })
 
