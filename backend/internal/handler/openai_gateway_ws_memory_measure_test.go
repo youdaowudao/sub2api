@@ -364,11 +364,14 @@ func wsMeasureCgroupValue(t *testing.T, root, name string) string {
 }
 
 type wsMeasureSampler struct {
-	mu     sync.Mutex
-	heap   uint64
-	rss    int64
-	wsPeak int64
-	budget *pkghttputil.BodyMemoryBudget
+	mu        sync.Mutex
+	heap      uint64
+	heapInuse uint64
+	gc        uint32
+	rss       int64
+	wsPeak    int64
+	usedPeak  int64
+	budget    *pkghttputil.BodyMemoryBudget
 }
 
 func (s *wsMeasureSampler) sample() {
@@ -377,15 +380,30 @@ func (s *wsMeasureSampler) sample() {
 	runtime.ReadMemStats(&stats)
 	rss := wsMeasureRSS()
 	s.heap = max(s.heap, stats.HeapAlloc)
+	s.heapInuse = max(s.heapInuse, stats.HeapInuse)
+	s.gc = stats.NumGC
 	s.rss = max(s.rss, rss)
-	s.wsPeak = max(s.wsPeak, s.budget.Snapshot().WSUsed)
+	snapshot := s.budget.Snapshot()
+	s.wsPeak = max(s.wsPeak, snapshot.WSUsed)
+	s.usedPeak = max(s.usedPeak, snapshot.Used)
 	s.mu.Unlock()
 }
-func (s *wsMeasureSampler) reset() { s.mu.Lock(); s.heap = 0; s.rss = 0; s.wsPeak = 0; s.mu.Unlock() }
+func (s *wsMeasureSampler) reset() {
+	s.mu.Lock()
+	s.heap, s.heapInuse, s.rss, s.wsPeak, s.usedPeak = 0, 0, 0, 0, 0
+	s.gc = 0
+	s.mu.Unlock()
+}
 func (s *wsMeasureSampler) peak() (uint64, int64, int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.heap, s.rss, s.wsPeak
+}
+
+func (s *wsMeasureSampler) extraPeaks() (heapInuse uint64, used int64, gc uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.heapInuse, s.usedPeak, s.gc
 }
 
 func wsMeasureCheckpoint(t *testing.T, name string, budget *pkghttputil.BodyMemoryBudget, connectionLimit int64, gc bool) {

@@ -901,8 +901,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		defer func() { lastBridgeWindowOwner.Drop() }()
 		upstreamTurn := 0
 		for turn := 1; ; turn++ {
-			if turn > 1 && hooks != nil && hooks.BeforeRequest != nil {
-				if err := hooks.BeforeRequest(turn, currentBridgePayload.rawForHash, currentBridgePayload.originalModel); err != nil {
+			if turn > 1 {
+				if err := hooks.beforeRequest(turn, currentBridgePayload.rawForHash, currentBridgePayload.originalModel, currentBridgePayload.memory.raw); err != nil {
 					return err
 				}
 			}
@@ -2095,8 +2095,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		nativeOps.close()
 		nativeOps = newWSMaterializer(ctx)
-		if turn > 1 && !skipBeforeTurn && hooks != nil && hooks.BeforeRequest != nil {
-			if err := hooks.BeforeRequest(turn, currentClientPayload, currentOriginalModel); err != nil {
+		if turn > 1 && !skipBeforeTurn {
+			if err := hooks.beforeRequest(turn, currentClientPayload, currentOriginalModel, currentMemory.raw); err != nil {
 				return err
 			}
 		}

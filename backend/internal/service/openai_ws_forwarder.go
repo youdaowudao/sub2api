@@ -299,6 +299,12 @@ type OpenAIWSIngressHooks struct {
 	TurnStarted             func(turn int, startedAt time.Time)
 	BeforeTurn              func(turn int) error
 	BeforeRequest           func(turn int, payload []byte, originalModel string) error
+	// BeforeRequestWithOwner receives the same immutable client payload as
+	// BeforeRequest. The supplied owner is borrowed for the duration of the
+	// callback; a consumer that retains the bytes must Hold it. A nil owner
+	// means the allocation is unknown and the consumer must copy if needed.
+	// Prefer this hook when set, preserving existing BeforeRequest callers.
+	BeforeRequestWithOwner func(turn int, payload []byte, originalModel string, owner *pkghttputil.WSBodyMemoryOwner) error
 	// BeforeForward reserves the already-authorized logical turn from the actual outgoing input.
 	BeforeForward func(turn int, payload []byte, originalModel string) error
 	// MapRequestModel resolves the current turn's client model to the model
@@ -307,6 +313,19 @@ type OpenAIWSIngressHooks struct {
 	AfterTurn       func(turn int, result *OpenAIForwardResult, turnErr error)
 	// Called only at a terminal local quota failure, before the client close.
 	BeforeQuotaClose func(error)
+}
+
+func (h *OpenAIWSIngressHooks) beforeRequest(turn int, payload []byte, originalModel string, owner *pkghttputil.WSBodyMemoryOwner) error {
+	if h == nil {
+		return nil
+	}
+	if h.BeforeRequestWithOwner != nil {
+		return h.BeforeRequestWithOwner(turn, payload, originalModel, owner)
+	}
+	if h.BeforeRequest != nil {
+		return h.BeforeRequest(turn, payload, originalModel)
+	}
+	return nil
 }
 
 func (s *OpenAIGatewayService) getOpenAIWSConnPool() *openAIWSConnPool {

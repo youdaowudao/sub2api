@@ -37,9 +37,10 @@ func NormalizeCompactionTriggerInputOrder(body []byte, memories ...*wsMaterializ
 	if !compactionTriggerNeedsDecode(body, wsMem) {
 		return body, false, nil
 	}
-	// WS keeps the existing budgeted decoder and its reservation ownership.
+	// WS uses borrowed raw array intervals; the original budgeted decoder
+	// remains the fallback for ambiguous or malformed input.
 	if wsMem != nil {
-		return normalizeCompactionTriggerInputOrderDecoded(body, wsMem)
+		return normalizeCompactionTriggerInputOrderWS(body, wsMem)
 	}
 	// 直接读取历史项的类型，让普通长会话和图片请求复用原始字节。
 	// 重复键与异常输入沿用完整解码的既有语义。
@@ -81,6 +82,62 @@ func NormalizeCompactionTriggerInputOrder(body []byte, memories ...*wsMaterializ
 	}
 	items = append(items, `{"type":"compaction_trigger"}`)
 	return replaceOpenAIRawInput(body, input, items), true, nil
+}
+
+func normalizeCompactionTriggerInputOrderWS(body []byte, mem *wsMaterializer) ([]byte, bool, error) {
+	if !wsRawBodyCanRewrite(body, mem) {
+		return normalizeCompactionTriggerInputOrderDecoded(body, mem)
+	}
+	input := mem.get(body, "input")
+	if !input.IsArray() {
+		return body, false, mem.err
+	}
+	rawInput := mem.rawView(input.Raw)
+	isTrigger := func(item json.RawMessage) bool {
+		if len(item) == 0 || item[0] != '{' {
+			return false
+		}
+		return mem.matchesStringField(item, "type", "compaction_trigger", false)
+	}
+	triggers, kept := 0, 0
+	lastIsTrigger := false
+	visitWSRawArray(rawInput, func(item json.RawMessage) bool {
+		lastIsTrigger = isTrigger(item)
+		if lastIsTrigger {
+			triggers++
+		} else {
+			kept++
+		}
+		return mem.err == nil
+	})
+	if mem.err != nil {
+		return body, false, mem.err
+	}
+	if triggers == 0 || (triggers == 1 && lastIsTrigger) {
+		return body, false, nil
+	}
+	if jsonHasUnpairedSurrogate(body) {
+		return normalizeCompactionTriggerInputOrderDecoded(body, mem)
+	}
+	if _, err := mem.reserveText(int64(kept+1) * 16); err != nil {
+		return body, false, err
+	}
+	items := make([]string, 0, kept+1)
+	visitWSRawArray(rawInput, func(item json.RawMessage) bool {
+		if !isTrigger(item) {
+			items = append(items, openAIWSPayloadStringView(item))
+		}
+		return mem.err == nil
+	})
+	if mem.err != nil {
+		return body, false, mem.err
+	}
+	items = append(items, `{"type":"compaction_trigger"}`)
+	out := replaceOpenAIRawInput(body, input, items, mem)
+	if mem.err != nil {
+		return body, false, mem.err
+	}
+	return out, true, nil
 }
 
 func normalizeCompactionTriggerInputOrderDecoded(body []byte, wsMem *wsMaterializer) ([]byte, bool, error) {

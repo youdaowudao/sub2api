@@ -69,3 +69,46 @@ func jsonEscapeHidesPlainASCII(r rune) bool {
 	}
 	return true
 }
+
+// jsonHasUnpairedSurrogate is used before preserving raw text through a real
+// JSON rewrite. encoding/json replaces an unpaired UTF-16 surrogate with the
+// replacement rune when it decodes and re-encodes the object. Keep that
+// existing fallback for such input; valid paired escapes can remain raw.
+func jsonHasUnpairedSurrogate(body []byte) bool {
+	for i := 0; ; {
+		j := bytes.IndexByte(body[i:], '\\')
+		if j < 0 {
+			return false
+		}
+		next := i + j + 1
+		if next >= len(body) {
+			return true
+		}
+		if body[next] != 'u' {
+			i = next + 1
+			continue
+		}
+		if next+5 > len(body) {
+			return true
+		}
+		r, ok := parseJSONHex4(body[next+1 : next+5])
+		if !ok {
+			return true
+		}
+		i = next + 5
+		if r >= 0xdc00 && r <= 0xdfff {
+			return true
+		}
+		if r < 0xd800 || r > 0xdbff {
+			continue
+		}
+		if i+6 > len(body) || body[i] != '\\' || body[i+1] != 'u' {
+			return true
+		}
+		low, ok := parseJSONHex4(body[i+2 : i+6])
+		if !ok || low < 0xdc00 || low > 0xdfff {
+			return true
+		}
+		i += 6
+	}
+}

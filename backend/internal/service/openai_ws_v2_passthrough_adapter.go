@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -787,7 +788,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if firstMemory == nil {
 				firstClientMessage = s.ReplaceModelInBody(firstClientMessage, mappedModel)
 			} else {
-				next, err := firstMemory.set(firstClientMessage, "model", mappedModel)
+				next, err := firstMemory.setMappedModel(firstClientMessage, mappedModel)
 				if err != nil {
 					return err
 				}
@@ -1062,6 +1063,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		// capturedSessionModel 的读写都发生在该 goroutine 内，因此无需
 		// 加锁/原子化。
 		filter: func(msgType coderws.MessageType, payload []byte) (out []byte, blocked *OpenAIFastBlockedError, filterErr error) {
+			sourcePayload := payload
 			memory := newWSMaterializer(ctx)
 			defer func() {
 				if memory != nil && memory.err != nil {
@@ -1170,8 +1172,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if requestModelForThisFrame == "" {
 					requestModelForThisFrame = capturedSessionModel
 				}
-				if hooks != nil && hooks.BeforeRequest != nil {
-					if err := hooks.BeforeRequest(turnNo, payload, requestModelForThisFrame); err != nil {
+				if hooks != nil {
+					var owner *pkghttputil.WSBodyMemoryOwner
+					if hooks.BeforeRequestWithOwner != nil {
+						owner = memory.outputOwner(payload)
+						if owner == nil && unsafe.SliceData(payload) == unsafe.SliceData(sourcePayload) && len(payload) <= len(sourcePayload) {
+							owner = clientFrameConn.readOwner
+						}
+					}
+					if err := hooks.beforeRequest(turnNo, payload, requestModelForThisFrame, owner); err != nil {
 						return payload, nil, err
 					}
 				}
@@ -1189,7 +1198,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						if memory == nil {
 							payload = s.ReplaceModelInBody(payload, upstreamModel)
 						} else {
-							next, err := memory.set(payload, "model", upstreamModel)
+							next, err := memory.setMappedModel(payload, upstreamModel)
 							if err != nil {
 								return payload, nil, err
 							}

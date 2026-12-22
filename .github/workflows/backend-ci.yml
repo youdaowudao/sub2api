@@ -27,6 +27,23 @@ jobs:
         env:
           GOFLAGS: -v
         run: make test-unit
+      # Full-size native WS regression deliberately runs only on the dedicated
+      # measurement branch. The ordinary small regressions run on every CI.
+      - name: Bounded native WS body memory measurement
+        if: ${{ github.ref_name == 'ws-native-memory' && success() }}
+        working-directory: backend
+        run: |
+          set -eu
+          measure_bin="$RUNNER_TEMP/ws-native-memory.test"
+          trap 'test ! -e "$measure_bin" || unlink "$measure_bin"' EXIT
+          go test -c -tags=unit -o "$measure_bin" ./internal/handler
+          sudo systemd-run --wait --pipe --collect \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+            -p MemoryMax=4096M -p MemorySwapMax=0 -p CPUQuota=100% \
+            -p PrivateNetwork=yes -p RuntimeMaxSec=610s \
+            --setenv=SUB2API_WS_NATIVE_MEMORY_LARGE=1 \
+            --setenv=GOMAXPROCS=1 --setenv=GOMEMLIMIT=3072MiB \
+            "$measure_bin" -test.v -test.run='^TestWSNativeMemoryHandler$' -test.timeout=600s
       - name: Concurrent account snapshot and scheduling state
         working-directory: backend
         run: go test -race -tags=unit -count=1 -v -timeout=90s -run '^(TestAccountAvoidanceSnapshotConcurrent|TestConcurrentAccountMappingReaders)$' ./internal/service

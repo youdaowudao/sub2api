@@ -254,18 +254,34 @@ func (m *wsMaterializer) track(body []byte, owner *pkghttputil.WSBodyMemoryOwner
 	}
 	return body, nil
 }
-func (m *wsMaterializer) take(body []byte) *pkghttputil.WSBodyMemoryOwner {
+func (m *wsMaterializer) findOutput(body []byte) **wsMaterializedBody {
 	if m == nil {
 		return nil
 	}
 	// Match the explicit output allocation returned by this helper, not
 	// arbitrary process pointers or inferred lengths of earlier frames.
 	for link := &m.outputs; *link != nil; link = &(*link).next {
-		n := *link
-		if unsafe.SliceData(body) == unsafe.SliceData(n.body) {
-			*link = n.next
-			return n.owner
+		if unsafe.SliceData(body) == unsafe.SliceData((*link).body) {
+			return link
 		}
+	}
+	return nil
+}
+
+// outputOwner borrows the exact materialized allocation without taking it
+// from the transformation scope. The consumer decides whether to Hold it.
+func (m *wsMaterializer) outputOwner(body []byte) *pkghttputil.WSBodyMemoryOwner {
+	if link := m.findOutput(body); link != nil && len(body) <= len((*link).body) {
+		return (*link).owner
+	}
+	return nil
+}
+
+func (m *wsMaterializer) take(body []byte) *pkghttputil.WSBodyMemoryOwner {
+	if link := m.findOutput(body); link != nil {
+		n := *link
+		*link = n.next
+		return n.owner
 	}
 	return nil
 }
@@ -341,6 +357,26 @@ func (m *wsMaterializer) set(body []byte, path string, value any) ([]byte, error
 	out, owner, err := setWSBodyField(m.ctx, body, path, value)
 	return m.track(out, owner, err)
 }
+
+// setMappedModel preserves the exact JSON token that the ordinary budgeted
+// setter would write. The mapping callback has already run; only the needless
+// full-body copy is skipped. Escaped, missing and changed tokens still take the
+// usual raw-field editor, with the same budgeted JSON string encoding.
+func (m *wsMaterializer) setMappedModel(body []byte, model string) ([]byte, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	raw, owner, err := marshalWSJSON(m.ctx, model, true)
+	if err != nil {
+		return m.track(nil, nil, err)
+	}
+	defer owner.Drop()
+	if bytes.Equal(rawWSPath(body, "model"), raw) {
+		return body, nil
+	}
+	return m.setRaw(body, "model", raw)
+}
+
 func (m *wsMaterializer) setRaw(body []byte, path string, value []byte) ([]byte, error) {
 	if m == nil {
 		return sjson.SetRawBytes(body, path, value)
@@ -500,6 +536,34 @@ func (m *wsMaterializer) resultGet(result gjson.Result, path string) gjson.Resul
 		value.Index += result.Index
 	}
 	return value
+}
+
+// matchesStringField only uses a decoded value during the comparison. Unlike
+// get, it releases escaped-string scratch before visiting the next input item.
+func (m *wsMaterializer) matchesStringField(body []byte, path, target string, trimSpace bool) bool {
+	if m.err != nil {
+		return false
+	}
+	raw := rawWSPath(body, path)
+	if len(raw) < 2 || raw[0] != '"' {
+		return false
+	}
+	if !trimSpace && len(raw) > 6*len(target)+2 {
+		return false
+	}
+	if bytes.ContainsRune(raw, '\\') {
+		owner, err := pkghttputil.ReserveWSBodyMemoryOwner(m.ctx, 4*int64(len(raw))+8192)
+		if err != nil {
+			m.err = err
+			return false
+		}
+		defer owner.Drop()
+	}
+	value := gjson.Parse(openAIWSPayloadStringView(raw)).Str
+	if trimSpace {
+		value = strings.TrimSpace(value)
+	}
+	return value == target
 }
 
 // Iterate a valid immutable JSON view using precisely the next item/key's

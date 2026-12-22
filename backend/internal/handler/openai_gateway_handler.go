@@ -3035,9 +3035,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	var cyberTurnBodiesMu sync.Mutex
 	cyberTurnBodies := make(map[int]cyberTurnBody)
 	defer func() {
+		cyberTurnBodiesMu.Lock()
+		defer cyberTurnBodiesMu.Unlock()
 		for _, held := range cyberTurnBodies {
 			held.owner.Drop()
 		}
+		clear(cyberTurnBodies)
 	}()
 	resetCyberTurnBodies := func(body []byte, owner *pkghttputil.WSBodyMemoryOwner) {
 		cyberTurnBodiesMu.Lock()
@@ -3048,10 +3051,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		cyberTurnBodies[1] = cyberTurnBody{body: body, owner: owner.Hold()}
 		cyberTurnBodiesMu.Unlock()
 	}
-	setCyberTurnBody := func(turn int, payload []byte) error {
-		body, owner, err := pkghttputil.CloneWSBody(clientLifecycleCtx, payload)
-		if err != nil {
-			return service.NewOpenAIWSBodyMemoryCloseError(err)
+	setCyberTurnBody := func(turn int, payload []byte, sourceOwner *pkghttputil.WSBodyMemoryOwner) error {
+		body, owner := payload, sourceOwner.Hold()
+		if sourceOwner == nil {
+			var err error
+			body, owner, err = pkghttputil.CloneWSBody(clientLifecycleCtx, payload)
+			if err != nil {
+				return service.NewOpenAIWSBodyMemoryCloseError(err)
+			}
 		}
 		cyberTurnBodiesMu.Lock()
 		old := cyberTurnBodies[turn]
@@ -3567,11 +3574,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			MaxReasoningEffortOverLimit: maxReasoningEffortOverLimit,
 			ReasoningEffortMappings:     reasoningEffortMappings,
 			TurnStarted:                 recordTurnStart,
-			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
+			BeforeRequestWithOwner: func(turn int, payload []byte, originalModel string, sourceOwner *pkghttputil.WSBodyMemoryOwner) error {
 				c.Set(securityAuditWSTurnContextKey, turn)
 				service.BeginOpsStreamTurn(c, turn)
 				service.SetOpsLocalErrorType(c, "", "")
-				if err := setCyberTurnBody(turn, payload); err != nil {
+				if err := setCyberTurnBody(turn, payload, sourceOwner); err != nil {
 					return err
 				}
 				// 连接级 cyber session gate 也在 BeforeRequest 先执行，使 native 与
@@ -3852,11 +3859,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				turnUsageFields := turnMapping.ToUsageFields(turnRequestedModel, turnUpstreamModel)
 				cyberMarked := service.GetOpsCyberPolicy(c) != nil
-				h.recordCyberPolicyIfMarked(c, turnKey, account, turnSubscription, turnRequestedModel, turnErr != nil, cyberBlockBody, turnUsageFields, requestPayloadHash, wsTurn)
+				h.recordCyberPolicyIfMarkedWithOwner(c, turnKey, account, turnSubscription, turnRequestedModel, turnErr != nil, cyberBlockBody, cyberBody.owner, turnUsageFields, requestPayloadHash, wsTurn)
 				safetyMarked := service.GetOpsOpenAISafety(c) != nil
 				if !isTurnFailover {
 					if !cyberMarked && safetyMarked {
-						h.recordOpenAISafetyIfMarked(c, turnKey, account, turnRequestedModel, cyberBlockBody)
+						recordOpenAISafetyIfMarkedWithOwner(h.contentModerationService, c, turnKey, account, turnRequestedModel, cyberBlockBody, cyberBody.owner)
 					}
 					if turnErr != nil && (cyberMarked || safetyMarked) {
 						// The attempt marker is cleared before the outer proxy error is handled.
@@ -5367,6 +5374,10 @@ func (h *OpenAIGatewayHandler) enqueueCyberSessionBlockedOpsEntry(c *gin.Context
 // 当前请求已发给用户，本方法只做事后记录，不影响响应。forwardErrored 为 true 时才写用量行，
 // 避免与正常 RecordUsage(forward 成功路径)重复。每请求至多记录一次。
 func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, cyberBlockBody []byte, channelFields service.ChannelUsageFields, requestPayloadHash string, wsTurns ...*openAIWSLogicalTurnRecord) {
+	h.recordCyberPolicyIfMarkedWithOwner(c, apiKey, account, subscription, model, forwardErrored, cyberBlockBody, nil, channelFields, requestPayloadHash, wsTurns...)
+}
+
+func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithOwner(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, cyberBlockBody []byte, sourceOwner *pkghttputil.WSBodyMemoryOwner, channelFields service.ChannelUsageFields, requestPayloadHash string, wsTurns ...*openAIWSLogicalTurnRecord) {
 	mark := service.GetOpsCyberPolicy(c)
 	if mark == nil {
 		return
@@ -5480,6 +5491,13 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 		service.InferContentModerationProtocol(inboundEndpoint, cyberBlockBody),
 		cyberBlockBody,
 	)
+	// The audit text can be a borrowed string view into the received frame.
+	// Keep its allocation charged until the asynchronous moderation consumer
+	// has redacted and persisted the excerpt, even if the socket has closed.
+	var promptOwner *pkghttputil.WSBodyMemoryOwner
+	if cmSvc != nil && promptExcerpt != "" {
+		promptOwner = sourceOwner.Hold()
+	}
 	recordProvider := mark.EffectiveProvider(accountPlatform)
 	recordAction := mark.EffectiveAction()
 	recordCategory := mark.EffectiveCategory()
@@ -5513,6 +5531,8 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 				UpstreamOutTok:  mark.UpstreamOutTok,
 			})
 		}
+		promptExcerpt = ""
+		promptOwner.Drop()
 		if forwardErrored && gwSvc != nil {
 			gwSvc.RecordCyberPolicyUsageLog(ctx, service.CyberPolicyUsageInput{
 				APIKey:             apiKey,
@@ -5552,6 +5572,10 @@ func (h *OpenAIGatewayHandler) recordOpenAISafetyIfMarked(c *gin.Context, apiKey
 }
 
 func recordOpenAISafetyIfMarked(cmSvc *service.ContentModerationService, c *gin.Context, apiKey *service.APIKey, account *service.Account, model string, requestBody []byte) {
+	recordOpenAISafetyIfMarkedWithOwner(cmSvc, c, apiKey, account, model, requestBody, nil)
+}
+
+func recordOpenAISafetyIfMarkedWithOwner(cmSvc *service.ContentModerationService, c *gin.Context, apiKey *service.APIKey, account *service.Account, model string, requestBody []byte, sourceOwner *pkghttputil.WSBodyMemoryOwner) {
 	if cmSvc == nil || c == nil || service.GetOpsCyberPolicy(c) != nil {
 		return
 	}
@@ -5604,7 +5628,12 @@ func recordOpenAISafetyIfMarked(cmSvc *service.ContentModerationService, c *gin.
 	if account != nil {
 		in.Provider = account.Platform
 	}
+	var promptOwner *pkghttputil.WSBodyMemoryOwner
+	if in.Prompt != "" {
+		promptOwner = sourceOwner.Hold()
+	}
 	go func() {
+		defer promptOwner.Drop()
 		ctx, cancel := context.WithTimeout(context.Background(), imageSafetyRecordTimeout)
 		defer cancel()
 		cmSvc.RecordOpenAISafetyEvent(ctx, in)

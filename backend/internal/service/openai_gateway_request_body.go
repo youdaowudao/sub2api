@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"net/http"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -859,7 +860,11 @@ func normalizeOpenAIResponsesReasoningContentReplayWithInput(body []byte, input 
 
 	needsNormalization := false
 	wsMem.forEachArray(input, func(_, item gjson.Result) bool {
-		if strings.TrimSpace(wsMem.resultGet(item, "type").String()) != "reasoning" {
+		if wsMem == nil {
+			if strings.TrimSpace(item.Get("type").String()) != "reasoning" {
+				return true
+			}
+		} else if !wsMem.matchesStringField(wsMem.rawView(item.Raw), "type", "reasoning", true) {
 			return true
 		}
 		content := wsMem.resultGet(item, "content")
@@ -873,6 +878,9 @@ func normalizeOpenAIResponsesReasoningContentReplayWithInput(body []byte, input 
 		return body, false, nil
 	}
 
+	if wsMem != nil && wsRawBodyCanRewrite(body, wsMem) && !jsonHasUnpairedSurrogate(body) {
+		return normalizeWSReasoningContentReplay(body, input, wsMem)
+	}
 	var reqBody map[string]any
 	if err := wsMem.decode(body, &reqBody); err != nil {
 		return body, false, fmt.Errorf("normalize OpenAI reasoning content replay: %w", err)
@@ -902,6 +910,54 @@ func normalizeOpenAIResponsesReasoningContentReplayWithInput(body []byte, input 
 		return body, false, fmt.Errorf("serialize normalized OpenAI reasoning content replay: %w", err)
 	}
 	return normalized, true, nil
+}
+
+// A reasoning item can be edited independently of the remaining history.
+// Keep every unchanged item as its original bytes, then replace the input
+// array in one owned result. Do not decode the image/tool history.
+func normalizeWSReasoningContentReplay(body []byte, input gjson.Result, mem *wsMaterializer) ([]byte, bool, error) {
+	rawInput := mem.rawView(input.Raw)
+	count := 0
+	visitWSRawArray(rawInput, func(json.RawMessage) bool { count++; return true })
+	if _, err := mem.reserveText(int64(count) * 16); err != nil {
+		return body, false, err
+	}
+	items := make([]string, 0, count)
+	changed := false
+	var itemErr error
+	visitWSRawArray(rawInput, func(item json.RawMessage) bool {
+		if len(item) > 0 && item[0] == '{' && mem.matchesStringField(item, "type", "reasoning", true) {
+			content := mem.get(item, "content")
+			if content.IsArray() {
+				rawContent := mem.rawView(content.Raw)
+				if len(bytes.TrimSpace(rawContent[1:len(rawContent)-1])) > 0 {
+					var edited []byte
+					edited, itemErr = mem.delete(item, "content")
+					if itemErr != nil {
+						return false
+					}
+					item = edited
+					changed = true
+				}
+			}
+		}
+		items = append(items, openAIWSPayloadStringView(item))
+		return mem.err == nil
+	})
+	if itemErr != nil {
+		return body, false, fmt.Errorf("normalize OpenAI reasoning content replay: %w", itemErr)
+	}
+	if mem.err != nil {
+		return body, false, mem.err
+	}
+	if !changed {
+		return body, false, nil
+	}
+	out := replaceOpenAIRawInput(body, input, items, mem)
+	if mem.err != nil {
+		return body, false, mem.err
+	}
+	return out, true, nil
 }
 
 func normalizeOpenAIAPIKeyStoreFalseReasoningReplay(body []byte, knownStoreFalse bool, memories ...*wsMaterializer) ([]byte, bool, error) {
@@ -2050,6 +2106,16 @@ func normalizeOpenAIResponseFormatSchemasBody(body []byte, memories ...*wsMateri
 	if textFormat != "json_schema" && responseFormat != "json_schema" {
 		return body, false, nil
 	}
+	if wsMem != nil && wsRawBodyCanRewrite(body, wsMem) && !jsonHasUnpairedSurrogate(body) {
+		var formats []string
+		if textFormat == "json_schema" {
+			formats = append(formats, "text.format")
+		}
+		if responseFormat == "json_schema" {
+			formats = append(formats, "response_format")
+		}
+		return normalizeWSResponseFormatSchemas(body, wsMem, formats)
+	}
 	var reqBody map[string]any
 	if err := wsMem.decode(body, &reqBody); err != nil {
 		return body, false, fmt.Errorf("normalize responses schema body: %w", err)
@@ -2062,6 +2128,69 @@ func normalizeOpenAIResponseFormatSchemasBody(body []byte, memories ...*wsMateri
 		return body, false, fmt.Errorf("serialize normalized responses schema body: %w", err)
 	}
 	return normalized, true, nil
+}
+
+// Only the schema objects need the existing normalizer. Preserve every
+// other field as its immutable source interval, including large input history.
+func normalizeWSResponseFormatSchemas(body []byte, mem *wsMaterializer, formats []string) ([]byte, bool, error) {
+	type replacement struct {
+		start, end int
+		value      []byte
+	}
+	var replacements []replacement
+	for _, format := range formats {
+		for _, path := range []string{format + ".schema", format + ".json_schema.schema"} {
+			raw := mem.get(body, path)
+			if mem.err != nil {
+				return body, false, mem.err
+			}
+			if !raw.IsObject() {
+				continue
+			}
+			var schema map[string]any
+			if err := mem.decode(mem.rawView(raw.Raw), &schema); err != nil {
+				return body, false, fmt.Errorf("normalize responses schema body: %w", err)
+			}
+			if !normalizeOpenAIResponseJSONSchema(schema) {
+				continue
+			}
+			encoded, err := mem.marshal(schema)
+			if err != nil {
+				return body, false, fmt.Errorf("serialize normalized responses schema body: %w", err)
+			}
+			replacements = append(replacements, replacement{start: raw.Index, end: raw.Index + len(raw.Raw), value: encoded})
+		}
+	}
+	if len(replacements) == 0 {
+		return body, false, nil
+	}
+	// The validated, disjoint paths already give the original intervals.
+	// Copy them once into a precisely charged final document, avoiding Doc's
+	// additional container index and any intermediate full-body result.
+	sort.Slice(replacements, func(i, j int) bool { return replacements[i].start < replacements[j].start })
+	size := int64(len(body))
+	for _, edit := range replacements {
+		var err error
+		size, err = wsMemoryAdd(size-int64(edit.end-edit.start), int64(len(edit.value)))
+		if err != nil {
+			return body, false, err
+		}
+	}
+	owner, err := httputil.ReserveWSBodyMemoryOwner(mem.ctx, size)
+	if err != nil {
+		_, _ = mem.track(nil, nil, err)
+		return body, false, err
+	}
+	out := make([]byte, 0, int(size))
+	start := 0
+	for _, edit := range replacements {
+		out = append(out, body[start:edit.start]...)
+		out = append(out, edit.value...)
+		start = edit.end
+	}
+	out = append(out, body[start:]...)
+	out, err = mem.track(out, owner, nil)
+	return out, true, err
 }
 
 func normalizeOpenAIResponsesWebSocketCompatibilityBody(body []byte, account *Account, responsesLite bool) ([]byte, bool, error) {
