@@ -2004,6 +2004,7 @@ export interface RequestObservation {
   ws_turn?: number
   client_transport: 'http' | 'ws'
   body_bytes?: number
+  upload_ms?: number
   input_items?: number
   input_images?: number
   inline_images?: number

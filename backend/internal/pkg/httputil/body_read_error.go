@@ -116,9 +116,11 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 				n := failure.contentLength
 				v.DeclaredBytes = &n
 			}
-			if failure.bytesRead >= 0 {
+			if v.UploadMS == nil && failure.bytesRead >= 0 {
 				n := failure.bytesRead
 				v.BytesRead = &n
+				ms := failure.elapsed.Milliseconds()
+				v.UploadMS = &ms
 			}
 			if failure.MaxBytesLimit > 0 {
 				n := failure.MaxBytesLimit
