@@ -60,8 +60,8 @@ func (h *UsageHandler) windowStats(c *gin.Context, dimension string, now time.Ti
 	if !requireAdminStatsWindowAccess(c) {
 		return
 	}
-	if dimension != "account" && dimension != "group" {
-		response.BadRequest(c, "statistics windows require account or group dimension")
+	if dimension != "account" && dimension != "group" && dimension != "account_group" {
+		response.BadRequest(c, "statistics windows require account, group or account_group dimension")
 		return
 	}
 
@@ -94,6 +94,34 @@ func (h *UsageHandler) windowStats(c *gin.Context, dimension string, now time.Ti
 		return
 	}
 	ctx := c.Request.Context()
+	if dimension == "account_group" {
+		var rows []usagestats.AccountGroupStat
+		if exact {
+			rows, err = h.usageService.GetAccountGroupWindowStats(ctx, start, end)
+		} else {
+			key := start.UTC().Format(time.RFC3339Nano) + "/" + end.UTC().Format(time.RFC3339Nano)
+			var entry snapshotCacheEntry
+			entry, _, err = h.accountGroupWindowStatsCache.GetOrLoad(key, func() (any, error) {
+				h.accountGroupWindowStatsCache.pruneExpired()
+				return h.usageService.GetAccountGroupWindowStats(ctx, start, end)
+			})
+			if err == nil {
+				rows, err = snapshotPayloadAs[[]usagestats.AccountGroupStat](entry.Payload)
+			}
+		}
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if rows == nil {
+			rows = []usagestats.AccountGroupStat{}
+		}
+		response.Success(c, struct {
+			Rows   []usagestats.AccountGroupStat `json:"rows"`
+			Window *adminStatsWindow             `json:"stats_window"`
+		}{rows, window})
+		return
+	}
 	if dimension == "group" {
 		var groups []usagestats.GroupStat
 		filters := usagestats.UsageLogFilters{}

@@ -12,3 +12,11 @@ type AccountStats struct {
 	StandardCost float64 `json:"standard_cost"`
 	UserCost     float64 `json:"user_cost"`
 }
+
+// AccountGroupStat contains usage for one account and group in a time window.
+type AccountGroupStat struct {
+	AccountID int64  `json:"account_id"`
+	GroupID   int64  `json:"group_id"`
+	GroupName string `json:"group_name"`
+	AccountStats
+}
