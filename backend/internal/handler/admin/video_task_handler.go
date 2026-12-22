@@ -66,12 +66,10 @@ func (h *VideoTaskHandler) List(c *gin.Context) {
 		HideChargeCheck:           h.cfg != nil && h.cfg.RunMode == config.RunModeSimple,
 		BillingCheck:              c.Query("billing_check"),
 	}
-	if adminaccess.GlobalVideo(c.Request.Context()) {
-		filter.SendState = c.Query("send_state")
-		if filter.SendState != "" && filter.SendState != "pending" {
-			response.BadRequest(c, "Invalid send_state")
-			return
-		}
+	filter.SendState = c.Query("send_state")
+	if filter.SendState != "" && filter.SendState != "pending" {
+		response.BadRequest(c, "Invalid send_state")
+		return
 	}
 	if filter.HideChargeCheck && filter.BillingCheck != "" {
 		response.Forbidden(c, "Billing verification is not available in simple mode.")

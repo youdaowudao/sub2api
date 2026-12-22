@@ -65,7 +65,7 @@ func (r *scheduledTestPlanRepository) ListByAccountID(ctx context.Context, accou
 		SELECT id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at, plan_kind, batch_state
 		FROM scheduled_test_plans WHERE account_id = $1 AND plan_kind <> 'whitelist_manual' AND ($2 = false OR plan_kind='single')
 		ORDER BY created_at DESC
-	`, accountID, service.SingleScheduledPlansOnly(ctx))
+	`, accountID, service.SingleScheduledPlansForRead(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,7 @@ func (r *scheduledTestResultRepository) ListByPlanID(ctx context.Context, planID
         AND (NOT $3 OR EXISTS (SELECT 1 FROM scheduled_test_plans p WHERE p.id=r.plan_id AND p.plan_kind<>'whitelist_manual' AND (NOT $4 OR p.plan_kind='single')))
         ORDER BY r.created_at DESC,r.id DESC
         LIMIT $2
-    `, planID, limit, service.PublicScheduledResultsOnly(ctx), service.SingleScheduledPlansOnly(ctx))
+    `, planID, limit, service.PublicScheduledResultsOnly(ctx), service.SingleScheduledPlansForRead(ctx))
 	if err != nil {
 		return nil, err
 	}

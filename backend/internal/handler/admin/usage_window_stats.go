@@ -46,11 +46,11 @@ func parseAdminStatsWindow(c *gin.Context, groupID int64, now time.Time) (start,
 }
 
 func requireAdminStatsWindowAccess(c *gin.Context) bool {
-	if c.GetString("auth_method") != "jwt" ||
+	if (!fullAdminKeyRead(c) && c.GetString("auth_method") != "jwt") ||
 		adminaccess.RestrictedFromContext(c.Request.Context()) != nil ||
 		adminaccess.AccountRestrictedFromContext(c.Request.Context()) != nil ||
 		adminaccess.StandardAccountPrincipal(c.Request.Context()) != nil {
-		response.Forbidden(c, "Statistics windows require a full administrator session")
+		response.Forbidden(c, "Statistics windows require full administrator access")
 		return false
 	}
 	return true
