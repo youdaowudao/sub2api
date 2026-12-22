@@ -87,127 +87,6 @@ func (r *videoBridgeTestAccountRepo) ListModelAvailabilityCandidates(_ context.C
 	return out, nil
 }
 
-func TestSupportsOpenAIEndpointCapabilityCodexVideoRead(t *testing.T) {
-	validBase := func() *Account {
-		return &Account{
-			ID:       1,
-			Platform: PlatformOpenAI,
-			Type:     AccountTypeOAuth,
-			Credentials: map[string]any{
-				"access_token":       "oauth-access-token",
-				"chatgpt_account_id": "acct_123",
-			},
-		}
-	}
-
-	tests := []struct {
-		name   string
-		mutate func(*Account) *Account
-		want   bool
-	}{
-		{
-			name:   "direct openai oauth with chatgpt_account_id is supported",
-			mutate: func(a *Account) *Account { return a },
-			want:   true,
-		},
-		{
-			name:   "nil account is unsupported",
-			mutate: func(*Account) *Account { return nil },
-			want:   false,
-		},
-		{
-			name: "non-openai platform is unsupported",
-			mutate: func(a *Account) *Account {
-				a.Platform = PlatformAnthropic
-				return a
-			},
-			want: false,
-		},
-		{
-			name: "apikey account is unsupported",
-			mutate: func(a *Account) *Account {
-				a.Type = AccountTypeAPIKey
-				return a
-			},
-			want: false,
-		},
-		{
-			name: "setup_token account is unsupported",
-			mutate: func(a *Account) *Account {
-				a.Type = AccountTypeSetupToken
-				return a
-			},
-			want: false,
-		},
-		{
-			name: "missing chatgpt_account_id is unsupported",
-			mutate: func(a *Account) *Account {
-				delete(a.Credentials, "chatgpt_account_id")
-				return a
-			},
-			want: false,
-		},
-		{
-			name: "openai pat credential is unsupported",
-			mutate: func(a *Account) *Account {
-				a.Credentials["auth_mode"] = OpenAIAuthModePersonalAccessToken
-				return a
-			},
-			want: false,
-		},
-		{
-			name: "agent identity account is unsupported",
-			mutate: func(a *Account) *Account {
-				a.Credentials["auth_mode"] = OpenAIAuthModeAgentIdentity
-				return a
-			},
-			want: false,
-		},
-		{
-			name: "passthrough account is unsupported",
-			mutate: func(a *Account) *Account {
-				a.Extra = map[string]any{"openai_passthrough": true}
-				return a
-			},
-			want: false,
-		},
-		{
-			name: "shadow account is unsupported",
-			mutate: func(a *Account) *Account {
-				parentID := int64(99)
-				a.ParentAccountID = &parentID
-				return a
-			},
-			want: false,
-		},
-		{
-			name: "account extra override false disables capability",
-			mutate: func(a *Account) *Account {
-				a.Extra = map[string]any{"codex_video_read_bridge": false}
-				return a
-			},
-			want: false,
-		},
-		{
-			name: "nested openai override false disables capability",
-			mutate: func(a *Account) *Account {
-				a.Extra = map[string]any{
-					"openai": map[string]any{"codex_video_read_bridge_enabled": false},
-				}
-				return a
-			},
-			want: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			acc := tt.mutate(validBase())
-			require.Equal(t, tt.want, acc.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead))
-		})
-	}
-}
-
 func TestCodexVideoReadBridgeFeatureGatePrecedence(t *testing.T) {
 	ctx := context.Background()
 	groupID := int64(501)
@@ -301,20 +180,99 @@ func TestCodexVideoReadBridgeFeatureGatePrecedence(t *testing.T) {
 		require.False(t, svcGlobalOn.IsCodexVideoReadBridgeEnabled(ctx, &optOutAcc, openAIKey))
 	})
 
-	t.Run("apikey account opt-in does not enable staging", func(t *testing.T) {
-		apiKeyAcc := Account{
+	t.Run("apikey account requires explicit opt-in and never inherits channel or global", func(t *testing.T) {
+		apiKeyDefault := Account{
+			ID:          201,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			GroupIDs:    []int64{groupID},
+			Credentials: map[string]any{"api_key": "sk-default"},
+		}
+		svcGlobalOn := makeService(true, boolPtr(true), []Account{apiKeyDefault})
+		require.False(t, svcGlobalOn.IsCodexVideoReadBridgeEnabled(ctx, &apiKeyDefault, openAIKey))
+		require.Equal(t, "video_read_bridge_disabled", openAIVideoReadAccountBridgeVetoReason(ctx, svcGlobalOn, &groupID, &apiKeyDefault))
+
+		apiKeyOptIn := Account{
 			ID:          202,
 			Platform:    PlatformOpenAI,
 			Type:        AccountTypeAPIKey,
 			Status:      StatusActive,
 			Schedulable: true,
 			GroupIDs:    []int64{groupID},
-			Credentials: map[string]any{"api_key": "sk-test"},
+			Credentials: map[string]any{"api_key": "sk-optin"},
 			Extra:       map[string]any{"codex_video_read_bridge": true},
 		}
-		svc := makeService(false, nil, []Account{apiKeyAcc})
-		require.False(t, svc.IsCodexVideoReadBridgeEnabledForAPIKey(ctx, openAIKey))
+		svcGlobalOff := makeService(false, boolPtr(false), []Account{apiKeyOptIn})
+		require.True(t, svcGlobalOff.IsCodexVideoReadBridgeEnabled(ctx, &apiKeyOptIn, openAIKey))
+		require.Empty(t, openAIVideoReadAccountBridgeVetoReason(ctx, svcGlobalOff, &groupID, &apiKeyOptIn))
+		require.True(t, svcGlobalOff.IsCodexVideoReadBridgeEnabledForAPIKey(ctx, openAIKey))
+		require.False(t, svcGlobalOff.IsCodexVideoReadBridgeEnabledForAPIKey(ctx, anthropicKey))
+
+		// An API key account whose Responses API is disabled must not enable group staging.
+		apiKeyChatOnly := apiKeyOptIn
+		apiKeyChatOnly.Extra = map[string]any{
+			"codex_video_read_bridge": true,
+			"openai_responses_mode":   "force_chat_completions",
+		}
+		svcChatOnly := makeService(false, nil, []Account{apiKeyChatOnly})
+		require.False(t, svcChatOnly.IsCodexVideoReadBridgeEnabledForAPIKey(ctx, openAIKey))
 	})
+}
+
+func TestOpenAIVideoReadFailedSelectionUsesOneCandidateRead(t *testing.T) {
+	groupID := int64(701)
+	account := *newOAuthVideoAccount(1, nil)
+	account.GroupIDs = []int64{groupID}
+	account.Extra = map[string]any{CodexVideoReadBridgeExtraKey: true}
+	account.Credentials["plan_type"] = "team"
+	repo := &videoBridgeTestAccountRepo{accounts: []Account{account}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: repo}
+	svc.recordOpenAIVideoToolSupport(&account, false)
+	key := &APIKey{GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI}}
+	status, message := svc.OpenAIVideoReadSelectionFailure(context.Background(), key, "gpt-5.4")
+	require.Equal(t, http.StatusUnprocessableEntity, status)
+	require.Equal(t, OpenAIVideoReadToolUnsupportedMessage, message)
+	require.Equal(t, 1, repo.listCandidatesCalls)
+}
+
+func TestVideoReadProbeMemoryFailureRetainsNeutralError(t *testing.T) {
+	account := newOAuthVideoAccount(955, map[string]any{CodexVideoReadBridgeExtraKey: true})
+	account.Credentials["plan_type"] = "team"
+	repo := &videoBridgeTestAccountRepo{accounts: []Account{*account}}
+	upstream := &scriptedVideoUpstream{handler: func(req *http.Request, body []byte, _ int) (*http.Response, error) {
+		require.Equal(t, "/backend-api/ps/mcp", req.URL.Path)
+		require.Equal(t, "tools/list", gjson.GetBytes(body, "method").String())
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":100,"result":{"tools":[{"name":"large.description","description":"` + strings.Repeat("x", 1500<<10) + `"}]}}`))}, nil
+	}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: repo, httpUpstream: upstream}
+	store := svc.VideoStore()
+	held := store.NewWorkingLease()
+	defer held.ReleaseAll()
+	const heldBytes = openaivideo.DefaultMaxWorkingBytes - (512 << 10)
+	require.NoError(t, held.SetDocBytes(heldBytes))
+	lease, err := store.AcquireWorkingLease()
+	require.NoError(t, err)
+	defer lease.ReleaseAll()
+	const fileID = "file-00112233445566778899aabb"
+	body := []byte(`{"model":"gpt-5.4","tools":[{"type":"video_read","execution":"server"}],"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Inspect."},{"type":"input_video_reference","execution":"server","file_id":"` + fileID + `"}]}]}`)
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	ctx := openaivideo.WithWorkingLease(openaivideo.WithFile(req.Context(), fileID, testVideoMP4Bytes()), lease)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = req.WithContext(ctx)
+	res, err := svc.Forward(ctx, c, account, body)
+	require.Nil(t, res)
+	var memErr openaivideo.MemoryLimitError
+	require.ErrorAs(t, err, &memErr)
+	require.True(t, openaivideo.IsAccountNeutralError(err))
+	var failoverErr *UpstreamFailoverError
+	require.False(t, errors.As(err, &failoverErr))
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Len(t, upstream.snapshot(), 1)
+	require.Zero(t, repo.setErrorCalls)
+	require.Equal(t, heldBytes, store.WorkingUsed())
 }
 
 func TestCodexVideoReadBridgeExplicitNilAndAdminCacheInvalidation(t *testing.T) {

@@ -1199,7 +1199,9 @@ func (s *GatewayService) calculateRecordUsageCost(
 		if !imageCountBillingApplies(apiKey, result.ImageEndpoint) {
 			if resolved := s.resolveChannelPricing(ctx, billingModel, apiKey); resolved != nil && resolved.Mode == BillingModeToken {
 				// resolved 来自分组价或渠道价，是管理员配置的最终价，不叠加上游端点价格倍数。
-				return s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+				cost := s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+				applyIndependentImageTokenRate(apiKey, cost, multiplier, imageMultiplier)
+				return cost
 			}
 		}
 		return s.calculateImageCost(ctx, result, apiKey, billingModel, imageMultiplier)
@@ -1410,19 +1412,6 @@ func (s *GatewayService) resolveChannelPricing(ctx context.Context, billingModel
 	return nil
 }
 
-// 仅价卡能独立设置 8K。显式零价也算配置，后续回退由原按次计价逻辑决定。
-func imageCardSizeTier(size string, resolved *ResolvedPricing) string {
-	if size != ImageBillingSize8K {
-		return size
-	}
-	for _, tier := range resolved.RequestTiers {
-		if tier.TierLabel == ImageBillingSize8K && tier.PerRequestPrice != nil {
-			return ImageBillingSize8K
-		}
-	}
-	return ImageBillingSize4K
-}
-
 // calculateImageCost 按分组型号、分组通用、渠道、默认价的顺序结算图片。
 func (s *GatewayService) calculateImageCost(
 	ctx context.Context,
@@ -1432,10 +1421,6 @@ func (s *GatewayService) calculateImageCost(
 	multiplier float64,
 ) *CostBreakdown {
 	sizeTier := NormalizeImageBillingTierOrDefault(result.ImageSize)
-	plainTier, cardTier := sizeTier, sizeTier
-	if result.ImageSize == ImageBillingSize8K {
-		plainTier, cardTier = ImageBillingSize4K, ImageBillingSize8K
-	}
 	forcePerImage := imageCountBillingApplies(apiKey, result.ImageEndpoint)
 	resolved := s.resolveChannelPricing(ctx, billingModel, apiKey)
 	// 分组定价只有按次/图片模式才能按张结算。token 模式缺少 token 输入时会算出
@@ -1445,7 +1430,7 @@ func (s *GatewayService) calculateImageCost(
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
-			RequestCount: result.ImageCount, SizeTier: imageCardSizeTier(cardTier, resolved),
+			RequestCount: result.ImageCount, SizeTier: sizeTier,
 			RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
 			ReasoningEffort: optionalStringValue(result.ReasoningEffort),
 		})
@@ -1454,8 +1439,8 @@ func (s *GatewayService) calculateImageCost(
 		}
 	}
 	groupConfig := imagePriceConfigFromAPIKey(apiKey)
-	if apiKeyHasConfiguredImagePrice(apiKey, plainTier) {
-		return s.billingService.CalculateImageCost(billingModel, plainTier, result.ImageCount, groupConfig, multiplier)
+	if apiKeyHasConfiguredImagePrice(apiKey, sizeTier) {
+		return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
 	}
 	if resolved != nil && resolved.Source == PricingSourceChannel {
 		tokens := UsageTokens{
@@ -1475,7 +1460,7 @@ func (s *GatewayService) calculateImageCost(
 				Group:           apiKey.Group,
 				Tokens:          tokens,
 				RequestCount:    result.ImageCount,
-				SizeTier:        imageCardSizeTier(cardTier, resolved),
+				SizeTier:        sizeTier,
 				ReasoningEffort: optionalStringValue(result.ReasoningEffort),
 				RateMultiplier:  multiplier,
 				Resolver:        s.resolver,
@@ -1511,7 +1496,7 @@ func (s *GatewayService) calculateImageCost(
 		// token 模式 + 开关强制按张：跳过 token 分支，落到下面的按张计费。
 	}
 
-	return s.billingService.CalculateImageCost(billingModel, plainTier, result.ImageCount, groupConfig, multiplier)
+	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
 }
 
 func (usage ClaudeUsage) billingUsageTokens() UsageTokens {
@@ -1598,6 +1583,16 @@ func (s *GatewayService) buildRecordUsageLog(
 	durationMs := int(result.Duration.Milliseconds())
 	requestID := resolveUsageBillingRequestID(ctx, result.RequestID)
 	sentModel := upstreamSentModel(result.Model, result.UpstreamModel)
+	if result.geminiImageOutputObserved && result.ImageCount > 0 && result.Usage.ImageOutputTokens <= 0 &&
+		cost != nil && cost.BillingMode == string(BillingModeToken) {
+		slog.Warn("gemini_image_output_tokens_missing",
+			"account_id", account.ID,
+			"request_id", requestID,
+			"sent_model", sentModel,
+			"image_count", result.ImageCount,
+			"output_tokens", result.Usage.OutputTokens,
+		)
+	}
 	if result.UpstreamResponseModelConflict {
 		slog.Warn("upstream_response_model_conflict",
 			"platform", account.Platform,
@@ -1653,8 +1648,8 @@ func (s *GatewayService) buildRecordUsageLog(
 		SubscriptionID:           optionalSubscriptionID(subscription),
 		CreatedAt:                time.Now(),
 	}
-	if result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
-		usageLog.RateMultiplier = imageMultiplier
+	if result.ImageCount > 0 {
+		usageLog.RateMultiplier = imageUsageRateMultiplier(apiKey, cost, multiplier, imageMultiplier)
 	}
 	if input.CyberBlocked {
 		usageLog.RequestType = RequestTypeCyberBlocked

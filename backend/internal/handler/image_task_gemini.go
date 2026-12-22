@@ -44,7 +44,7 @@ func (h *AsyncImageHandler) SubmitGemini(c *gin.Context, gateway *GatewayHandler
 		imageTaskJSONError(c, http.StatusInternalServerError, "api_error", "User context not found")
 		return
 	}
-	binding, err := h.tasks.ResolveForSubmit()
+	binding, err := h.tasks.ResolveForSubmit(c.Request.Context())
 	if err != nil {
 		imageTaskError(c, err)
 		return

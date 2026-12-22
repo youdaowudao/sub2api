@@ -1099,7 +1099,7 @@ func (s *VideoRelayService) settleVideoRelay(ctx, cleanup context.Context, task 
 	}
 	var params *postUsageBillingParams
 	if change.Completed {
-		change.StorageBinding = s.storageBinding()
+		change.StorageBinding = s.storageBinding(ctx)
 		change.BuildBilling = func(current *VideoRelayTask, sources *VideoRelayBillingSources, amounts VideoRelaySettlementAmounts) UsageBillingCommand {
 			params = s.videoRelayBillingParams(current, sources, amounts)
 			return *buildUsageBillingCommand(current.UsageRequestID(), nil, params)

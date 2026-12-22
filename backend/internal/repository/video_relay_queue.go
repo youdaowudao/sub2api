@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -143,7 +144,7 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
 	if claim.HasDynamicBilling() {
 		snapshot = string(claim.BillingSnapshotRaw)
 	}
-	sent, err := scanVideoRelayTask(tx.QueryRowContext(ctx, `
+	query := `
         WITH stamp AS MATERIALIZED (SELECT clock_timestamp() AS at)
         UPDATE video_relay_tasks t SET sent_at=stamp.at,queued_payload=NULL,queued_inline_payload=NULL,next_check_at=stamp.at+interval '3 minutes',updated_at=stamp.at,billing_review=COALESCE($17::jsonb,t.billing_review)
         FROM stamp WHERE t.task_id=$1 AND t.next_check_at=$2 AND t.next_check_at>stamp.at
@@ -161,9 +162,18 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
             AND COALESCE(NULLIF(k.ip_blacklist,'null'::jsonb),'[]'::jsonb)=$13::jsonb
             AND g.deleted_at IS NULL AND g.status='active' AND g.platform IN ('openai','composite') AND g.allow_image_generation
             AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id))
-            AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=t.account_id AND ag.group_id=g.id))
-        RETURNING `+videoRelayColumns, claim.TaskID, claim.TrackingLease, claim.UserID, claim.APIKeyID, claim.GroupID, claim.AccountID,
-		claim.SiteFingerprint, claim.CredentialFingerprint, claim.RouteFingerprint, sources.User.Concurrency, sources.User.RestrictPublicGroups, string(white), string(black), claim.QueuedInlineLength, claim.QueuedPayload, snapshot, admission))
+			AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=t.account_id AND ag.group_id=g.id))`
+	args := []any{claim.TaskID, claim.TrackingLease, claim.UserID, claim.APIKeyID, claim.GroupID, claim.AccountID,
+		claim.SiteFingerprint, claim.CredentialFingerprint, claim.RouteFingerprint, sources.User.Concurrency, sources.User.RestrictPublicGroups, string(white), string(black), claim.QueuedInlineLength, claim.QueuedPayload, snapshot, admission}
+	if sources.ForwardedIPSettings != nil {
+		policy, err := json.Marshal(sources.ForwardedIPSettings)
+		if err != nil {
+			return nil, err
+		}
+		query += ` AND ` + videoRelayForwardedIPSettingsSQL + ` = $18::jsonb`
+		args = append(args, string(policy))
+	}
+	sent, err := scanVideoRelayTask(tx.QueryRowContext(ctx, query+` RETURNING `+videoRelayColumns, args...))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return nil, service.ErrVideoRelayQueueSourceChanged
 	}
@@ -178,6 +188,8 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
 	}
 	return sent, nil
 }
+
+const videoRelayForwardedIPSettingsSQL = `COALESCE((SELECT jsonb_object_agg(key,value) FROM settings WHERE key IN ('` + service.SettingKeyAPIKeyACLTrustForwardedIP + `','` + service.SettingKeyForwardedClientIPHeaders + `')),'{}'::jsonb)`
 
 // Dependencies ensure the task and authority rows are locked in order.
 // Do not select the customer's API key, password, balance, or the price card.
@@ -256,6 +268,18 @@ func readVideoRelayQueueSources(ctx context.Context, q videoRelayQueueSourceQuer
 	if claim.HasDynamicBilling() {
 		query = strings.Replace(query, "x.require_privacy_set FROM groups", "x.require_privacy_set,x.model_pricing FROM groups", 1)
 	}
+	var ipSettings []byte
+	if os.Getenv("SUB2API_WORKER") == "1" {
+		// The final authorization runs inside a transaction. Project the two
+		// setting values only for an IP-restricted key in this same statement,
+		// avoiding a second connection or an independent policy snapshot.
+		const projection = `, CASE WHEN COALESCE(NULLIF(k.ip_whitelist,'null'::jsonb),'[]'::jsonb)<>'[]'::jsonb
+            OR COALESCE(NULLIF(k.ip_blacklist,'null'::jsonb),'[]'::jsonb)<>'[]'::jsonb THEN
+			` + videoRelayForwardedIPSettingsSQL + ` ELSE NULL END
+        FROM target LEFT JOIN u`
+		query = strings.Replace(query, "FROM target LEFT JOIN u", projection, 1)
+		fields = append(fields, &ipSettings)
+	}
 	err := q.QueryRowContext(ctx, query, args...).Scan(fields...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrVideoRelayLeaseLost
@@ -265,6 +289,11 @@ func readVideoRelayQueueSources(ctx context.Context, q videoRelayQueueSourceQuer
 	}
 	if blocked {
 		return nil, service.ErrVideoRelaySendBlocked
+	}
+	if len(ipSettings) != 0 {
+		if err := json.Unmarshal(ipSettings, &out.ForwardedIPSettings); err != nil {
+			return nil, err
+		}
 	}
 	var user *dbent.User
 	var key *dbent.APIKey

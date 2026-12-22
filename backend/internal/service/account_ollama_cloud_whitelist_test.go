@@ -82,6 +82,12 @@ func TestOllamaCloudWhitelist_EmptyMappingNoListDeniesAll(t *testing.T) {
 		map[string]any{OllamaCloudAllowedModelsExtraKey: []any{"  ", ""}},
 	)
 	require.False(t, blankAccount.IsModelSupported("gpt-oss:120b"))
+
+	// A legacy malformed non-APIKey account must retain the same ordinary
+	// Ollama Cloud outbound pricing whitelist, although it cannot speak System One.
+	legacy := newOllamaCloudWhitelistAccount(nil, nil)
+	legacy.Type = AccountTypeOAuth
+	require.False(t, legacy.IsModelSupported("totally-unpriced-model"))
 }
 
 func TestOllamaCloudWhitelist_NonEmptyMappingKeepsMappingSemantics(t *testing.T) {
@@ -127,17 +133,20 @@ func TestGetAvailableModels_MergesOllamaCloudAllowedModels(t *testing.T) {
 				{
 					ID:          1,
 					Platform:    PlatformOllamaCloud,
+					Type:        AccountTypeAPIKey,
 					Credentials: map[string]any{},
 					Extra:       map[string]any{OllamaCloudAllowedModelsExtraKey: []any{"gpt-oss:120b", "qwen3:32b"}},
 				},
 				{
 					ID:          2,
 					Platform:    PlatformOllamaCloud,
+					Type:        AccountTypeAPIKey,
 					Credentials: map[string]any{"model_mapping": map[string]any{"alias:latest": "gpt-oss:120b"}},
 				},
 				{
 					ID:          3,
 					Platform:    PlatformOllamaCloud,
+					Type:        AccountTypeAPIKey,
 					Credentials: map[string]any{},
 				},
 			},
@@ -151,7 +160,7 @@ func TestGetAvailableModels_MergesOllamaCloudAllowedModels(t *testing.T) {
 	// 全部账号都是 deny-all（无 mapping 无清单）→ 无可用模型列表。
 	denyAllGroup := int64(9103)
 	repo.byGroup[denyAllGroup] = []Account{
-		{ID: 4, Platform: PlatformOllamaCloud, Credentials: map[string]any{}},
+		{ID: 4, Platform: PlatformOllamaCloud, Type: AccountTypeAPIKey, Credentials: map[string]any{}},
 	}
 	require.Nil(t, svc.GetAvailableModels(context.Background(), &denyAllGroup, PlatformOllamaCloud))
 

@@ -1,4 +1,4 @@
-//go:build integration
+//go:build integration && !red_old
 
 package repository
 
@@ -30,6 +30,9 @@ func TestGetByKeyForAuthCarriesProfitControlProjection(t *testing.T) {
 		ProfitSafetyBuffer:   0.05,
 		RequirePrivacySet:    true,
 	})
+	price8K := 0.42
+	_, err := integrationEntClient.Group.UpdateOneID(group.ID).SetImagePrice8k(price8K).Save(ctx)
+	require.NoError(t, err)
 	user := mustCreateUser(t, integrationEntClient, &service.User{
 		Email: fmt.Sprintf("profit-proj-%d@example.com", suffix), Concurrency: 5,
 	})
@@ -52,6 +55,7 @@ func TestGetByKeyForAuthCarriesProfitControlProjection(t *testing.T) {
 	got, err := apiKeyRepo.GetByKeyForAuth(ctx, keyValue)
 	require.NoError(t, err)
 	require.NotNil(t, got.Group, "认证查询必须带出分组")
+	require.Equal(t, &price8K, got.Group.ImagePrice8K)
 
 	require.Equal(t, service.PlatformOpenAI, got.Group.Platform)
 	require.InDelta(t, 0.06, got.Group.RateMultiplier, 1e-9)

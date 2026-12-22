@@ -242,7 +242,7 @@ func TestGeminiImageTaskGatewayDisconnectFailoverAndUsage(t *testing.T) {
 				require.Equal(t, 1, log.ImageCount)
 				require.NotNil(t, log.ImageSize)
 				require.Equal(t, "8K", *log.ImageSize)
-				require.InDelta(t, price4K, log.TotalCost, 1e-9)
+				require.InDelta(t, 0.3402, log.TotalCost, 1e-9, "8K uses the model fallback when only 4K is configured")
 			}
 			require.EqualValues(t, 3, audit.evaluates.Load(), "one audit for each submitted task")
 		})

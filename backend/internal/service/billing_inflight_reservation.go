@@ -374,6 +374,14 @@ type InflightEstimateRequest struct {
 	BodyBytes int
 	MaxTokens int
 	Kind      InflightEstimateKind
+	// ImageOutput marks a request with known image generation intent.
+	ImageOutput bool
+	ImageSize   string
+	// ImageEndpoint identifies calls whose generated images use the dedicated
+	// image billing contract. GeminiCompatible is resolved per candidate before
+	// selection, since a mixed group can also serve ordinary OpenAI turns.
+	ImageEndpoint    bool
+	GeminiCompatible bool
 	// Turns 多轮服务端循环（如 video_read）的最大推理轮次数；<=1 表示普通单轮。
 	Turns int
 	// ExtraTurnBodyBytes 后续轮次（turn >= 1）附加的帧/工具上下文预算字节数。
@@ -578,7 +586,7 @@ func satMulInt(a, b int) int {
 func validCost(v float64) bool { return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 // estimateOne 估算单个候选计费模型（未乘倍率的 token 部分与按次部分分开返回，便于套用不同倍率）。
-func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, model string, req InflightEstimateRequest, textRate, imageRate float64) float64 {
+func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, model, upstreamInput string, req InflightEstimateRequest, textRate, imageRate float64) float64 {
 	cfg := inflightReservationCfg(d.cfg)
 	units := req.Units
 	if units <= 0 {
@@ -614,6 +622,21 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 	useUnifiedTurnPricing := req.Turns > 1 || req.ExtraTurnBodyBytes > 0 || effectiveTier != "" || req.ReasoningEffort != ""
 	pricingAt := inflightPricingAt(ctx)
 	channelTimeMultiplier := resolvedChannelTimeMultiplier(resolved, pricingAt)
+	platform, resolvedPlatform := ResolvedTargetPlatformFromContext(ctx)
+	if !resolvedPlatform && apiKey != nil && apiKey.Group != nil {
+		platform = apiKey.Group.Platform
+	}
+	geminiEndpoint := req.GeminiCompatible && platform == PlatformGemini
+	imageEndpoint := req.Kind == InflightEstimateImage || req.ImageEndpoint || geminiEndpoint
+	imageOutput := req.Kind == InflightEstimateImage || req.ImageOutput ||
+		((req.ImageEndpoint || geminiEndpoint) && (isGeminiImageOutputModel(req.Model) || isGeminiImageOutputModel(upstreamInput) || isGeminiImageOutputModel(model)))
+	// Apply the new independent image-token estimate only where settlement
+	// can actually count image tokens. Fixed per-image endpoints retain the
+	// existing reservation, and mixed OpenAI turns retain token billing.
+	configuredPricing := resolved != nil && (resolved.Source == PricingSourceGroup || resolved.Source == PricingSourceChannel)
+	independentImageTokens := imageOutput && !imageCountBillingApplies(apiKey, imageEndpoint) &&
+		apiKey != nil && apiKey.Group != nil && apiKey.Group.ImageRateIndependent && imageRate > textRate &&
+		configuredPricing && resolved.Mode == BillingModeToken
 	tokenCostForTurn := func(inTok, outTok int) float64 {
 		var baseCost float64
 		var pricing *ModelPricing
@@ -625,6 +648,21 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		}
 		if pricing != nil {
 			baseCost = (float64(inTok)*pricing.InputPricePerToken + float64(outTok)*pricing.OutputPricePerToken) * textRate * channelTimeMultiplier
+			if independentImageTokens {
+				inputPrice := pricing.InputPricePerToken * textRate
+				outputPrice := pricing.OutputPricePerToken * textRate
+				imageInputPrice := pricing.ImageInputPricePerToken
+				if imageInputPrice == 0 {
+					imageInputPrice = pricing.InputPricePerToken
+				}
+				imageOutputPrice := pricing.ImageOutputPricePerToken
+				if imageOutputPrice == 0 && !pricing.ImageOutputPriceExplicit {
+					imageOutputPrice = pricing.OutputPricePerToken
+				}
+				inputPrice = math.Max(inputPrice, imageInputPrice*imageRate)
+				outputPrice = math.Max(outputPrice, imageOutputPrice*imageRate)
+				baseCost = (float64(inTok)*inputPrice + float64(outTok)*outputPrice) * channelTimeMultiplier
+			}
 		}
 		if useUnifiedTurnPricing && d.billing != nil {
 			best := baseCost
@@ -692,14 +730,18 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		}
 		if d.billing != nil {
 			cfgImg := imagePriceConfigFromAPIKey(apiKey)
-			for _, tier := range []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K} {
+			tiers := []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K}
+			if (cfgImg != nil && cfgImg.Price8K != nil) || isGeminiNanoBanana3Model(model) || req.ImageSize == ImageBillingSize8K {
+				tiers = append(tiers, ImageBillingSize8K)
+			}
+			for _, tier := range tiers {
 				if b := d.billing.CalculateImageCost(model, tier, units, cfgImg, imageRate); b != nil && b.ActualCost > cost {
 					cost = b.ActualCost
 				}
 			}
 		}
-		if cost <= 0 {
-			cost = tokenCost()
+		if cost <= 0 || independentImageTokens {
+			cost = math.Max(cost, tokenCost())
 		}
 	case InflightEstimateVideo:
 		if perRequestMode {
@@ -732,6 +774,22 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			cost = maxPerRequestPrice(resolved) * float64(units) * rate
 		} else if req.Kind != InflightEstimatePerRequest {
 			cost = tokenCost()
+		}
+		// A real Gemini 8K request can use the new per-image fallback or
+		// configured group tier. Retain the ordinary token reservation as a
+		// lower bound, including when generation returns only text.
+		if (req.ImageEndpoint || geminiEndpoint) && imageOutput && req.ImageSize == ImageBillingSize8K && d.billing != nil {
+			if perRequestMode {
+				cost = math.Max(cost, maxPerRequestPrice(resolved)*float64(units)*imageRate)
+			}
+			groupPrice := apiKeyHasConfiguredImagePrice(apiKey, req.ImageSize)
+			usesImagePrice := !configuredPricing || (imageCountBillingApplies(apiKey, imageEndpoint) && !perRequestMode) ||
+				(groupPrice && resolved.Source == PricingSourceChannel && perRequestMode)
+			if usesImagePrice {
+				if b := d.billing.CalculateImageCost(model, req.ImageSize, units, imagePriceConfigFromAPIKey(apiKey), imageRate); b != nil {
+					cost = math.Max(cost, b.ActualCost)
+				}
+			}
 		}
 	}
 	if req.SearchCalls > 0 {
@@ -797,7 +855,7 @@ func (d inflightEstimateDeps) estimateForContext(ctx context.Context, apiKey *AP
 	bestOf := func(models []string) float64 {
 		best := 0.0
 		for _, m := range models {
-			if c := d.estimateOne(ctx, apiKey, m, req, textRate, imageRate); c > best {
+			if c := d.estimateOne(ctx, apiKey, m, upstreamInput, req, textRate, imageRate); c > best {
 				best = c
 			}
 		}

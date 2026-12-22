@@ -126,6 +126,7 @@ const createGroup = (overrides: Partial<AdminGroup> = {}): AdminGroup => ({
   image_price_1k: null,
   image_price_2k: null,
   image_price_4k: null,
+  image_price_8k: null,
   claude_code_only: false,
   fallback_group_id: null,
   fallback_group_id_on_invalid_request: null,
@@ -372,6 +373,41 @@ describe('group order editor and isolated candidates', () => {
     await wrapper.get('#edit-group-form').trigger('submit'); await flushPromises()
     expect(adminAPI.groups.update).toHaveBeenCalledWith(8, expect.objectContaining({ fallback_group_id: 92, fallback_group_id_on_invalid_request: 93, copy_accounts_from_group_ids: [] }))
     expect(listAllForDisplay).not.toHaveBeenCalled()
+  })
+  it('submits a precise 8K image price, preserves zero and clears it through group forms', async () => {
+    const original = createGroup({ id: 8, platform: 'gemini', image_price_8k: 0.3402 })
+    wrapper = await mountView()
+    await wrapper.get('[data-tour="groups-create-btn"]').trigger('click')
+    await flushPromises()
+    const create = wrapper.get('#create-group-form')
+    const platform = create.findAll('select').find(select =>
+      select.find('option[value="gemini"]').exists()
+    )!
+    await platform.setValue('gemini')
+    await create.findAll('input').find(input => input.attributes('required') !== undefined)!.setValue('8K group')
+    const priceInput = (form: typeof create) => form.findAll('input[type="number"]').find(input =>
+      input.element.parentElement?.querySelector('label')?.textContent?.trim() === '8K ($)'
+    )!
+    const createPrice = priceInput(create)
+    await createPrice.setValue('0.3402')
+    expect((createPrice.element as HTMLInputElement).checkValidity()).toBe(true)
+    vi.mocked(adminAPI.groups.create).mockResolvedValueOnce(original)
+    await create.trigger('submit')
+    await flushPromises()
+    expect(adminAPI.groups.create).toHaveBeenCalledWith(expect.objectContaining({ image_price_8k: 0.3402 }))
+
+    for (const [value, expected] of [['0', 0], ['', -1]] as const) {
+      vi.mocked(adminAPI.groups.update).mockResolvedValueOnce(original)
+      await (wrapper.vm as any).handleEdit(original)
+      await flushPromises()
+      const edit = wrapper.get('#edit-group-form')
+      const price = priceInput(edit)
+      expect((price.element as HTMLInputElement).value).toBe('0.3402')
+      await price.setValue(value)
+      await edit.trigger('submit')
+      await flushPromises()
+      expect(adminAPI.groups.update).toHaveBeenLastCalledWith(8, expect.objectContaining({ image_price_8k: expected }))
+    }
   })
   it('sorts selected copy-source labels while sending the original click order', async () => {
     const first = createGroup({ id: 1, name: 'First', sort_order: 0 }), later = createGroup({ id: 2, name: 'Later', sort_order: 10 })

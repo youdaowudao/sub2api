@@ -36,7 +36,7 @@ func TestLocalImageSettingsStrictCachedResolution(t *testing.T) {
 		defer settings.mu.Unlock()
 		return settings.imageLoaded
 	}, time.Second, 5*time.Millisecond)
-	svc := ProvideImageTaskService(&imageTaskMemoryStore{}, settings)
+	svc := ProvideImageTaskService(&imageTaskMemoryStore{}, settings, nil)
 	binding, err := svc.ResolveForSubmit()
 	require.NoError(t, err)
 	require.True(t, binding.IsLocal())
@@ -81,7 +81,7 @@ func TestLocalImageSettingsInvalidDoesNotFallBackToS3(t *testing.T) {
 	}})
 	t.Cleanup(settings.StopLocalStorage)
 	settings.imageDirectoryRound(context.Background())
-	svc := ProvideImageTaskService(&imageTaskMemoryStore{}, settings)
+	svc := ProvideImageTaskService(&imageTaskMemoryStore{}, settings, nil)
 	_, err := svc.ResolveForSubmit()
 	require.ErrorIs(t, err, ErrImageTaskUnavailable)
 	require.Zero(t, calls)
@@ -135,7 +135,7 @@ func testImageStorageDirectoryChange(t *testing.T, legacy bool) {
 	require.NoError(t, saveLocalImageSettings(t, settings, first, "https://old-api.example.test", true))
 
 	store := &countedLocalTaskStore{}
-	tasks := ProvideImageTaskService(store, settings)
+	tasks := ProvideImageTaskService(store, settings, &config.Config{ImageTaskResultTTLSeconds: 7200})
 	owner := ImageTaskOwner{UserID: 1, APIKeyID: 1}
 	bound, err := tasks.ResolveForSubmit()
 	require.NoError(t, err)
@@ -154,6 +154,8 @@ func testImageStorageDirectoryChange(t *testing.T, legacy bool) {
 	completed, err := tasks.Get(ctx, owner, task.ID)
 	require.NoError(t, err)
 	require.Equal(t, ImageTaskStatusCompleted, completed.Status)
+	require.Equal(t, *completed.CompletedAt+7200, completed.ExpiresAt)
+	require.Equal(t, *completed.CompletedAt+3600, completed.ResultExpiresAt)
 	link, err := url.Parse(completed.ImageURL)
 	require.NoError(t, err)
 	require.Equal(t, "https", link.Scheme)
@@ -193,13 +195,13 @@ func testImageStorageDirectoryChange(t *testing.T, legacy bool) {
 	settings.StopLocalStorage()
 	restarted := NewImageStorageSettingService(repo, nil, nil, nil, config.ImageStorageConfig{LocalMaxBytes: int64(len(data))})
 	restarted.imageDirectoryRound(ctx)
-	restartedTasks := ProvideImageTaskService(store, restarted)
+	restartedTasks := ProvideImageTaskService(store, restarted, nil)
 	checkDownload(restartedTasks)
 	store.record.LocalDirectoryID = directoryID
 	checkDownload(restartedTasks)
 	require.NoError(t, saveLocalImageSettings(t, restarted, second, "https://new-api.example.test", false))
 	t.Cleanup(restarted.StopLocalStorage)
-	_, err = ProvideImageTaskService(store, restarted).ResolveForSubmit()
+	_, err = ProvideImageTaskService(store, restarted, nil).ResolveForSubmit()
 	require.ErrorIs(t, err, ErrImageTaskUnavailable, "restart restores the shared quota")
 }
 
@@ -440,7 +442,7 @@ func TestImageStorageOldDownloadDoesNotWaitForBackupCredentials(t *testing.T) {
 	_, err := settings.Update(ctx, ImageStorageSettings{Enabled: true, ReuseBackupS3: true})
 	require.NoError(t, err)
 	store := &countedLocalTaskStore{}
-	tasks := ProvideImageTaskService(store, settings)
+	tasks := ProvideImageTaskService(store, settings, nil)
 	owner := ImageTaskOwner{UserID: 1, APIKeyID: 1}
 	binding, err := tasks.ResolveForSubmit()
 	require.NoError(t, err)
