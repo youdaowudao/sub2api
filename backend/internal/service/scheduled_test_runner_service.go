@@ -2,15 +2,23 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 )
 
 const scheduledTestDefaultMaxWorkers = 10
+
+const (
+	scheduledTestRunnerLeaderLockKey = "scheduled_test:runner"
+	// Bounded above runDuePlans' 5-minute context so a crashed holder expires cleanly.
+	scheduledTestRunnerLeaderLockTTL = 6 * time.Minute
+)
 
 // ScheduledTestRunnerService periodically scans due test plans and executes them.
 type ScheduledTestRunnerService struct {
@@ -19,6 +27,13 @@ type ScheduledTestRunnerService struct {
 	accountTestSvc *AccountTestService
 	rateLimitSvc   *RateLimitService
 	cfg            *config.Config
+
+	lockCache          LeaderLockCache
+	db                 *sql.DB
+	instanceID         string
+	backgroundStop     chan struct{}
+	backgroundStopOnce sync.Once
+	cronDone           <-chan struct{}
 
 	cron          *cron.Cron
 	startOnce     sync.Once
@@ -50,7 +65,19 @@ func NewScheduledTestRunnerService(
 		manualSlots:    make(chan struct{}, scheduledTestDefaultMaxWorkers),
 		manualCtx:      root,
 		manualCancel:   cancel,
+		instanceID:     uuid.NewString(),
+		backgroundStop: make(chan struct{}),
 	}
+}
+
+// SetLeaderLock injects cross-instance mutual exclusion so blue/green workers
+// or multi-replica deployments never execute the same due test plan twice.
+func (s *ScheduledTestRunnerService) SetLeaderLock(lockCache LeaderLockCache, db *sql.DB) {
+	if s == nil {
+		return
+	}
+	s.lockCache = lockCache
+	s.db = db
 }
 
 // Start begins the cron ticker (every minute).
@@ -93,14 +120,7 @@ func (s *ScheduledTestRunnerService) Stop() {
 			s.manualCancel()
 		}
 		s.manualMu.Unlock()
-		var cronDone <-chan struct{}
-		if s.cron != nil {
-			cronDone = s.cron.Stop().Done()
-		} else {
-			done := make(chan struct{})
-			close(done)
-			cronDone = done
-		}
+		cronDone := s.stopCron()
 		done := make(chan struct{})
 		go func() { <-cronDone; s.manualWG.Wait(); close(done) }()
 		select {
@@ -111,15 +131,55 @@ func (s *ScheduledTestRunnerService) Stop() {
 	})
 }
 
+// StopBackground stops future periodic scans, while keeping the existing manual
+// whitelist execution path alive until request-serving cleanup.
+func (s *ScheduledTestRunnerService) StopBackground() {
+	if s == nil {
+		return
+	}
+	select {
+	case <-s.stopCron():
+	case <-time.After(3 * time.Second):
+		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] background stop timed out")
+	}
+}
+
+func (s *ScheduledTestRunnerService) stopCron() <-chan struct{} {
+	s.backgroundStopOnce.Do(func() {
+		if s.backgroundStop != nil {
+			close(s.backgroundStop)
+		}
+		if s.cron != nil {
+			s.cronDone = s.cron.Stop().Done()
+		} else {
+			done := make(chan struct{})
+			close(done)
+			s.cronDone = done
+		}
+	})
+	return s.cronDone
+}
+
 func (s *ScheduledTestRunnerService) runScheduled() {
 	// Delay 10s so execution lands at ~:10 of each minute instead of :00.
 	delay := time.NewTimer(10 * time.Second)
 	defer delay.Stop()
 	select {
 	case <-delay.C:
-	case <-s.manualCtx.Done():
+	case <-s.backgroundStop:
 		return // shutdown stops future scans without extending the original wait
 	}
+	s.runScheduledDuePlans()
+}
+
+func (s *ScheduledTestRunnerService) runScheduledDuePlans() {
+	lockCtx, lockCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	release, ok := tryAcquireSingletonLeaderLock(lockCtx, s.lockCache, s.db, scheduledTestRunnerLeaderLockKey, s.instanceID, scheduledTestRunnerLeaderLockTTL)
+	lockCancel()
+	if !ok {
+		return
+	}
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

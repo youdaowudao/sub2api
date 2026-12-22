@@ -132,6 +132,11 @@ func (s *ImageStorageSettingService) readAdminImageStorage(ctx context.Context) 
 }
 
 func (s *ImageStorageSettingService) GetWithSelection(ctx context.Context) (*ImageStorageSettings, ImageStorageSelection, error) {
+	unlock, err := s.lockImageStorageIfShared(ctx)
+	if err != nil {
+		return nil, ImageStorageSelection{}, ErrImageTaskUnavailable.WithCause(err)
+	}
+	defer unlock()
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	_, record, err := s.readAdminImageStorage(ctx)

@@ -182,31 +182,62 @@ func videoStatsReadFailure(ctx context.Context, err error) string {
 }
 
 func (s *OpenAIGatewayService) refreshVideoSuccessSite(ctx context.Context, host string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	v := &s.settingService.videoSuccess
 	if !v.refreshing.TryLock() {
 		return errVideoSuccessBusy
 	}
 	defer v.refreshing.Unlock()
+	if s.settingService.readVideoSuccessConfig(ctx).unavailable {
+		return errVideoSuccessRead
+	}
 	state := v.current.Load()
 	if state != nil {
 		i := slices.IndexFunc(state.config.Sites, func(site videoStatsSite) bool { return site.Host == host })
 		if i >= 0 {
+			release, err := s.settingService.acquireVideoSuccessRefresh(ctx, state, nil, "site:"+state.config.Sites[i].Host)
+			if err != nil {
+				return err
+			}
+			defer release()
 			return s.collectBuiltinVideoStats(ctx, state, state.config.Sites[i])
 		}
 	}
 	return infraerrors.BadRequest("VIDEO_SUCCESS_NO_SITE", "未更新，请先保存该统计域名")
 }
 
-func (s *OpenAIGatewayService) refreshBuiltinVideoStats(ctx context.Context, config videoSuccessStored, index int, windowEnd time.Time) {
+func (s *OpenAIGatewayService) refreshBuiltinVideoStats(ctx context.Context, config videoSuccessStored, index int, windowEnd time.Time, scheduledAt ...time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	v := &s.settingService.videoSuccess
-	v.refreshing.Lock()
-	defer v.refreshing.Unlock()
-	state := v.current.Load()
-	if ctx.Err() != nil || !time.Now().Before(windowEnd) || state == nil ||
-		!state.config.Enabled || !sameVideoSuccessSchedule(state.config, config) {
-		return
+	if s.settingService.sharedWorkers {
+		if !v.refreshing.TryLock() {
+			return errVideoSuccessBusy
+		}
+	} else {
+		v.refreshing.Lock()
 	}
-	_ = s.collectBuiltinVideoStats(ctx, state, state.config.Sites[index])
+	defer v.refreshing.Unlock()
+	if s.settingService.readVideoSuccessConfig(ctx).unavailable {
+		return errVideoSuccessScheduleRetry
+	}
+	state := v.current.Load()
+	if ctx.Err() != nil || !time.Now().Before(windowEnd) || state == nil || index < 0 || index >= len(state.config.Sites) ||
+		!state.config.Enabled || !sameVideoSuccessSchedule(state.config, config) {
+		return errVideoSuccessChanged
+	}
+	slotAt := windowEnd
+	if len(scheduledAt) != 0 {
+		slotAt = scheduledAt[0]
+	}
+	slot := videoSuccessScheduleSlot{at: slotAt, end: windowEnd}
+	release, err := s.settingService.acquireVideoSuccessRefresh(ctx, state, &slot, "site:"+state.config.Sites[index].Host)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.collectBuiltinVideoStats(ctx, state, state.config.Sites[index])
 }
 
 func (s *OpenAIGatewayService) collectBuiltinVideoStats(ctx context.Context, state *videoSuccessSnapshot, site videoStatsSite) error {
@@ -214,6 +245,23 @@ func (s *OpenAIGatewayService) collectBuiltinVideoStats(ctx context.Context, sta
 	result := s.fetchBuiltinVideoStats(ctx, site, state.config.period())
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if s.settingService.sharedWorkers {
+		fresh := s.settingService.readVideoSuccessConfig(ctx)
+		if fresh.unavailable {
+			return errVideoSuccessRead
+		}
+		if !fresh.revision.Equal(state.revision) {
+			return errVideoSuccessChanged
+		}
+		i := slices.Index(state.config.Sites, site)
+		if i < 0 {
+			return errVideoSuccessChanged
+		}
+		shared := sharedVideoStatsResult{At: result.at, Expires: result.expires, Reason: result.reason, Status: result.status, Models: result.models}
+		if err := s.settingService.storeVideoSuccessResult(ctx, state.revision, videoSuccessSiteField(i), shared); err != nil {
+			return errVideoSuccessRead
+		}
 	}
 	next := *state
 	next.sites = maps.Clone(state.sites)

@@ -150,9 +150,9 @@ func (b ImageTaskBinding) IsLocal() bool {
 }
 
 type ImageTaskService struct {
-	resolveSubmission func() (ImageTaskBinding, error)
+	resolveSubmission func(...context.Context) (ImageTaskBinding, error)
 	localStore        *LocalImageStore
-	lookupLocalStore  func(string) *LocalImageStore
+	lookupLocalStore  func(context.Context, string) *LocalImageStore
 	store             ImageTaskStore
 	uploader          *ImageResultUploader
 	enabled           bool
@@ -228,14 +228,14 @@ func (s *ImageTaskService) Enabled() bool {
 	return enabled
 }
 
-func (s *ImageTaskService) ResolveForSubmit() (ImageTaskBinding, error) {
+func (s *ImageTaskService) ResolveForSubmit(contexts ...context.Context) (ImageTaskBinding, error) {
 	if s == nil || s.store == nil {
 		return ImageTaskBinding{}, ErrImageTasksDisabled
 	}
 	var binding ImageTaskBinding
 	if s.resolveSubmission != nil {
 		var err error
-		binding, err = s.resolveSubmission()
+		binding, err = s.resolveSubmission(contexts...)
 		if err != nil {
 			return ImageTaskBinding{}, err
 		}
@@ -701,7 +701,7 @@ func (s *ImageTaskService) OpenLocalResult(ctx context.Context, id, indexText, t
 	}
 	directory := s.localStore
 	if s.lookupLocalStore != nil {
-		directory = s.lookupLocalStore(task.LocalDirectoryID)
+		directory = s.lookupLocalStore(ctx, task.LocalDirectoryID)
 	}
 	download, err := directory.openResult(id, index, ref, task.ResultExpiresAt)
 	if err != nil {
