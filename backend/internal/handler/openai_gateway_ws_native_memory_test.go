@@ -637,8 +637,41 @@ func TestWSNativeMemoryRetainedTurnStillCountsAgainstAggregateLimits(t *testing.
 			h.complete(t, first, active)
 			h.close(t, first)
 			require.Zero(t, h.budget.Snapshot().Used)
+			// The budget is free again, so only the one-shot hint can answer 426.
+			h.dial(t, tc.secondUser, "aggregate-second", http.StatusUpgradeRequired)
+			h.waitDone(t)
+			h.close(t, h.dial(t, tc.secondUser, "aggregate-second", 101))
+			require.Zero(t, h.budget.Snapshot().Used)
 		})
 	}
+}
+
+// Only the pool shared with HTTP is exhausted: every WS limit still has room.
+func TestWSNativeMemorySharedTotalRejectionHintsHTTPOnce(t *testing.T) {
+	h := newNativeMemoryHarness(t, 16<<20, 16<<20, 16<<20, 16<<20, 8<<20, 15<<20)
+	conn := h.dial(t, 1701, "shared-total", 101)
+	httpCtx, releaseHTTP := pkghttputil.WithRequestBodyMemoryBudget(h.ctx, h.budget)
+	defer releaseHTTP()
+	before := h.budget.Snapshot()
+	require.NoError(t, pkghttputil.ReserveRequestBodyMemory(httpCtx, before.Limit-before.Used-(64<<10)))
+	err := conn.Write(h.ctx, coderws.MessageText, nativeMemoryFrame("", 8, 256<<10, false))
+	if err == nil {
+		err = h.readClose(t, conn)
+	}
+	require.Equal(t, coderws.StatusTryAgainLater, coderws.CloseStatus(err), "the shared total must reject the first frame: %v", err)
+	h.close(t, conn)
+	denied := h.budget.Snapshot().WSDenied
+	require.Greater(t, denied, before.WSDenied)
+	require.Zero(t, h.upstream.turns.Load())
+	releaseHTTP()
+	require.Zero(t, h.budget.Snapshot().Used)
+
+	h.close(t, h.dial(t, 1701, "other-thread", 101))
+	h.dial(t, 1701, "shared-total", http.StatusUpgradeRequired)
+	h.waitDone(t)
+	require.Equal(t, denied, h.budget.Snapshot().WSDenied, "the hint is not another memory rejection")
+	h.close(t, h.dial(t, 1701, "shared-total", 101))
+	require.Zero(t, h.budget.Snapshot().Used)
 }
 
 func TestWSNativeMemoryRetainedTurnStillCountsAgainstSharedHTTPBudget(t *testing.T) {

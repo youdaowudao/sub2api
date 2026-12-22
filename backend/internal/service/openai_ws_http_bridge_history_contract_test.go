@@ -327,6 +327,86 @@ func (r *bridgeHistoryTestFirstRead) Read(p []byte) (int, error) {
 	return r.Reader.Read(p)
 }
 
+// The attempt is already sent and billed when its lifecycle events are staged.
+// Losing the staging copy may cost the silent account switch, never the reply.
+func TestOpenAIWSHTTPBridgeDeliversWhenFirstOutputCannotBeStaged(t *testing.T) {
+	const created = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_stage\"}}\n\n"
+	const delta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"visible\"}\n\n"
+	const overloaded = "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_stage\",\"status\":\"failed\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"Our servers are currently overloaded. Please try again later.\"}}}\n\n"
+	inProgress := fmt.Sprintf("data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_stage\",\"instructions\":%q}}\n\n", strings.Repeat("i", 128<<10))
+	succeeds := created + inProgress + delta + bridgeReplayCompleted("resp_stage", "[]")
+	delivered := []string{"response.created", "response.in_progress", "response.output_text.delta", "response.completed"}
+	for _, tc := range []struct {
+		name   string
+		limit  func(used int64) int64 // nil keeps the original budget
+		stream string
+		want   []string
+	}{
+		// The first event is staged; the larger second one cannot be copied.
+		{"clone", func(used int64) int64 { return 2 * (used + 8<<10) }, succeeds, delivered},
+		// Not even the staging list can be allocated for the first event.
+		{"grow", func(int64) int64 { return 2 }, succeeds, delivered},
+		{"upstream_failure", func(used int64) int64 { return 2 * (used + 8<<10) }, created + inProgress + overloaded,
+			[]string{"response.created", "response.in_progress", "response.failed"}},
+		// With memory available the attempt still fails over unseen.
+		{"quota_available", nil, created + inProgress + overloaded, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var budget *httputil.BodyMemoryBudget
+			limited := tc.limit == nil
+			responses := bridgeHistoryTestResponses(tc.stream)
+			if tc.limit != nil {
+				// Runs on the first upstream body read, after the request was sent.
+				responses[0].Body = io.NopCloser(&bridgeHistoryTestFirstRead{Reader: responses[0].Body, before: func() {
+					limited = budget.SetLimit(tc.limit(budget.Snapshot().WSUsed))
+				}})
+			}
+			var turns []int
+			var turnErr error
+			var usage OpenAIUsage
+			// prewarmProbe only makes the client record every event.
+			o := runBudgetedBridgeHistory(t, []string{bridgeHistoryTestFrame("", "stage-input")}, responses,
+				bridgeHistoryTestOptions{budgetBytes: 64 << 20, prewarmProbe: true, makeHooks: func(_ *OpenAIGatewayService, _ *gin.Context, b *httputil.BodyMemoryBudget) *OpenAIWSIngressHooks {
+					budget = b
+					return &OpenAIWSIngressHooks{AfterTurn: func(turn int, result *OpenAIForwardResult, err error) {
+						turns = append(turns, turn)
+						turnErr = err
+						if result != nil {
+							usage = result.Usage
+						}
+					}}
+				}})
+			require.True(t, limited)
+			require.Len(t, o.bodies, 1)
+			require.Equal(t, []int{1}, turns)
+			requireBridgeHistoryTestReleased(t, o)
+			var types []string
+			for _, event := range o.allEvents {
+				types = append(types, gjson.GetBytes(event, "type").String())
+			}
+			require.Equal(t, tc.want, types)
+			var failover *UpstreamFailoverError
+			if tc.limit == nil {
+				require.ErrorAs(t, o.err, &failover)
+				require.Zero(t, o.after.WSDenied)
+				return
+			}
+			require.NoError(t, o.clientErr)
+			require.NoError(t, turnErr)
+			require.False(t, errors.As(o.err, &failover))
+			require.Positive(t, o.after.WSDenied)
+			if tc.name == "upstream_failure" {
+				last := string(o.allEvents[len(o.allEvents)-1])
+				require.Contains(t, last, `"code":"server_error"`)
+				require.NotContains(t, last, "server_is_overloaded")
+				return
+			}
+			require.EqualValues(t, 1, usage.InputTokens)
+			require.EqualValues(t, 1, usage.OutputTokens)
+		})
+	}
+}
+
 func TestOpenAIWSHTTPBridgeHistoryRealCapacityFailuresAfterTerminal(t *testing.T) {
 	for _, phase := range []string{"collector", "combine"} {
 		t.Run(phase, func(t *testing.T) {

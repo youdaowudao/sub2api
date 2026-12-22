@@ -1055,6 +1055,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		pendingClientMessages = make([]json.RawMessage, 0, 4)
 	}
 	var localMemoryErr error
+	stagingUnavailable := false
 	releaseStaged := func() {
 		pendingMemory.drop()
 		pendingClientMessages = nil
@@ -1139,7 +1140,15 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		resp.Body = newResponsesClientToolStreamBody(resp.Body, clientToolMapping, maxLineSize, s.cfg)
 	}
 	activity = newOpenAIWSBridgeActivity(ctx, resp.Body, s.cfg, maxLineSize, account.Platform, turnStart, firstOutputTimeout)
-	writeActive := func(message []byte) error { return activity.write(message, writeClientMessage) }
+	writeActive := func(message []byte) error {
+		err := activity.write(message, writeClientMessage)
+		if err != nil && stagingUnavailable {
+			// Without memory to stage, this attempt used to be drained for its
+			// usage. A failed delivery, a timeout included, still is.
+			activity.startDrain()
+		}
+		return err
+	}
 	stopForMemory := func(err error) {
 		localMemoryErr = err
 		releaseStaged()
@@ -1480,7 +1489,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			commitStagedMessages := !stageBeforeSemanticOutput ||
 				startsClientOutput ||
 				isOpenAIWSTerminalEvent(eventType)
-			if stageBeforeSemanticOutput && !commitStagedMessages && !isKeepalive {
+			stageMessage := stageBeforeSemanticOutput && !commitStagedMessages && !isKeepalive
+			if stageMessage {
 				if pendingClientMessageBytes+int64(len(clientMessage)) > openAIFirstOutputStageMaxBytes {
 					return nil, s.newOpenAIStreamFailoverError(
 						c,
@@ -1501,19 +1511,34 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 						if err == nil {
 							pendingMemory.items = append(pendingMemory.items, copyBody)
 							pendingMemory.owners = append(pendingMemory.owners, owner)
-							pendingClientMessages = pendingMemory.items
 						}
+						// grow has already released the previous list, even when
+						// the copy itself is refused.
+						pendingClientMessages = pendingMemory.items
 					}
 					if err != nil {
-						stopForMemory(err)
+						// Staging only keeps a silent account switch possible. The
+						// attempt is already running and will be billed, so deliver
+						// it in order instead of draining it unseen.
+						stageMessage = false
+						stagingUnavailable = true
+						logOpenAIWSModeInfo(
+							"ingress_ws_http_bridge_stage_skipped account_id=%d turn=%d event_type=%s staged_bytes=%d message_bytes=%d reason=memory_budget",
+							account.ID,
+							turn,
+							truncateOpenAIWSLogValue(eventType, openAIWSLogValueMaxLen),
+							pendingClientMessageBytes,
+							len(clientMessage),
+						)
 					}
 				} else {
 					pendingClientMessages = append(pendingClientMessages, append([]byte(nil), clientMessage...))
 				}
-				if localMemoryErr == nil {
+				if stageMessage {
 					pendingClientMessageBytes += int64(len(clientMessage))
 				}
-			} else {
+			}
+			if !stageMessage {
 				// Keep the client connection alive without committing this attempt
 				// or exposing its staged lifecycle metadata.
 				var messages []json.RawMessage

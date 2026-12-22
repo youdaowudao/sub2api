@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -255,6 +256,40 @@ func TestProxyOpenAIWSHTTPBridgeTurn_BoundedDisconnectDrain(t *testing.T) {
 	require.Equal(t, 7, got.result.Usage.InputTokens)
 	require.Equal(t, 2, got.result.Usage.OutputTokens)
 	require.False(t, got.has("response.completed"))
+}
+
+// Without memory to stage, events are delivered at once. A write timeout is
+// not a client disconnect, yet the billed attempt must still settle its usage.
+func TestProxyOpenAIWSHTTPBridgeTurn_UnstagedWriteTimeoutSettlesUsage(t *testing.T) {
+	for _, failAt := range []int{1, 2} {
+		t.Run(fmt.Sprintf("write_%d", failAt), func(t *testing.T) {
+			budget := httputil.NewBodyMemoryBudget(64 << 20)
+			ctx, release := httputil.WithRequestBodyMemoryBudget(context.Background(), budget)
+			defer release()
+			ctx, releaseWS, err := httputil.BeginWSRequestBodyMemory(ctx, 8<<20)
+			require.NoError(t, err)
+			defer releaseWS()
+			writes := 0
+			got := runBridgeActivityTurn(t, ctx, &config.Config{}, PlatformOpenAI, 1, "", func(w *io.PipeWriter, _ <-chan struct{}) {
+				// The first write returns once the sent request's response is read.
+				if bridgeActivityWrite(w, ": start\n\n") && budget.SetLimit(2) {
+					bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityUsage+bridgeActivityTerminal)
+				}
+			}, func([]byte) error {
+				writes++
+				if writes == failAt {
+					return context.DeadlineExceeded
+				}
+				return nil
+			})
+			require.NoError(t, got.err)
+			require.NotNil(t, got.result)
+			require.Equal(t, 9, got.result.Usage.InputTokens)
+			require.Equal(t, 3, got.result.Usage.OutputTokens)
+			require.Equal(t, failAt, writes, "nothing is written after a failed delivery")
+			require.Positive(t, budget.Snapshot().WSDenied)
+		})
+	}
 }
 
 func TestProxyOpenAIWSHTTPBridgeTurn_ActiveKeepalive(t *testing.T) {

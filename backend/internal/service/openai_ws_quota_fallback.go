@@ -60,6 +60,14 @@ func IsWSConnectionOrUserBudgetExceeded(err error) bool {
 	return errors.As(err, &rejection) && (rejection.ConnectionExceeded || rejection.UserExceeded)
 }
 
+// ShouldHintWSQuotaFallback covers every exhausted WS limit, including the WS
+// and shared totals: without the hint Codex re-uploads its whole history on
+// each reconnect before it falls back to HTTP by itself.
+func ShouldHintWSQuotaFallback(err error) bool {
+	var rejection *httputil.BodyMemoryBudgetRejection
+	return errors.As(err, &rejection) && rejection.WS
+}
+
 // Require an explicit thread identity: multiple Codex child threads can
 // share the same session ID. The existing scope also isolates the API key
 // and execution lane.

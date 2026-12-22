@@ -2836,7 +2836,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	wsConn.SetReadLimit(clientReadLimit)
 	var quotaHintOnce sync.Once
 	recordQuotaFailure := func(err error) {
-		if service.IsWSConnectionOrUserBudgetExceeded(err) {
+		if service.ShouldHintWSQuotaFallback(err) {
 			quotaHintOnce.Do(func() { h.gatewayService.MarkWSQuotaFallback(c) })
 		}
 	}
