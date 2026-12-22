@@ -34,8 +34,8 @@ jobs:
         working-directory: backend
         run: |
           set -o pipefail
-          go test -tags=unit -count=1 ./internal/service ./internal/handler ./internal/pkg/httputil 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -n 400
-      - uses: actions/upload-artifact@v4
+          go test -p 1 -tags=unit -count=1 ./internal/service ./internal/handler ./internal/pkg/httputil 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -n 400
+      - uses: actions/upload-artifact@v7
         if: ${{ always() }}
         with:
           name: ws-bridge-slim-logs

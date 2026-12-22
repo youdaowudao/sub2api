@@ -397,7 +397,9 @@ func wsExpCases() []wsExpCase {
 		{name: "effort_update", extra: `"reasoning":{"effort":"low"},`, inputs: [3]string{plain,
 			`[{"type":"configuration_update","reasoning":{"effort":"high"}},` + wsExpUser("second") + "]", third}, output: answer, seg: both},
 		{name: "lite_parallel_false", extra: lite + `"parallel_tool_calls":false,`, inputs: [3]string{plain, second, third}, output: answer, seg: both},
-		{name: "lite_needs_rewrite", extra: lite, inputs: [3]string{plain, second, third}, output: answer},
+		// The ingress already sets parallel_tool_calls=false for Lite frames,
+		// so the bridge has nothing left to re-encode.
+		{name: "lite_without_parallel_field", extra: lite, inputs: [3]string{plain, second, third}, output: answer, seg: both},
 		{name: "compaction_trigger_last_then_history", inputs: [3]string{plain,
 			`[` + wsExpUser("second") + `,{"type":"compaction_trigger"}]`, third}, output: answer, seg: [2]bool{true, false}},
 		{name: "replay_normalization", inputs: [3]string{
@@ -433,11 +435,12 @@ func TestWSBridgeCopyModeMatrix(t *testing.T) {
 				t.Run(mode, func(t *testing.T) {
 					got := runWSExp(t, mode, tc.frames(), wsExpOptions{replies: tc.replies()})
 					requireWSExpEqual(t, off, got)
-					want := make([]string, len(got.paths))
-					for i := range want {
-						want[i] = "full"
+					var want []string
+					for i := range got.paths {
 						if mode == wsBridgeCopyModeStream3 && i > 0 && i < 3 && tc.seg[i-1] {
-							want[i] = "seg"
+							want = append(want, "seg")
+						} else {
+							want = append(want, "full")
 						}
 					}
 					require.Equal(t, want, got.paths)
