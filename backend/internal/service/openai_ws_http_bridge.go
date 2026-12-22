@@ -1011,58 +1011,65 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if !markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil) {
 			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
 		}
+		// rewritable is false only when a segmented body cannot be joined.
+		rewritable := true
 		if segmented != nil && resp.StatusCode == http.StatusBadRequest {
 			// Rejected-field rewrites and lineage marking need the whole body:
 			// join it once and continue on the ordinary path.
 			full, owner, err := segmented.materialize(ctx, body)
 			if err != nil {
-				return nil, NewOpenAIWSBodyMemoryCloseError(err)
-			}
-			segmentedBody.finish()
-			segmented, segmentedBody = nil, nil
-			bodyOwner.Drop()
-			bodyOwner = owner
-			body = full
-			rejectedFieldRetryState = newOpenAIResponsesRejectedFieldRetryState(body)
-		}
-		if resp.StatusCode == http.StatusBadRequest &&
-			extractUpstreamErrorCode(respBody) == openAIWSFallbackReasonInvalidEncryptedContent {
-			lineageMemory := newWSMaterializer(ctx)
-			s.markOpenAIWSInvalidEncryptedContentLineageFromPayload(c, body, "ingress_ws_http_bridge_invalid_encrypted_lineage_mark", account.ID, turn, lineageMemory)
-			lineageMemory.close()
-			if lineageMemory != nil && lineageMemory.err != nil {
-				return nil, lineageMemory.err
-			}
-		}
-		retryMem := newWSMaterializer(ctx)
-		retryBody, retryReason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody, retryMem)
-		if retryMem != nil && retryMem.err != nil {
-			retryErr = retryMem.err
-		}
-		retryOwner := retryMem.take(retryBody)
-		retryMem.close()
-		if retryErr != nil {
-			retryOwner.Drop()
-			return nil, fmt.Errorf("normalize websocket http bridge rejected field retry: %w", retryErr)
-		}
-		if changed && rejectedFieldRetryState.Allow(retryBody) {
-			logOpenAIWSModeInfo(
-				"ingress_ws_http_bridge_rejected_field_retry account_id=%d turn=%d reason=%s",
-				account.ID,
-				turn,
-				truncateOpenAIWSLogValue(retryReason, openAIWSLogValueMaxLen),
-			)
-			requestMemory.close()
-			requestMemory = nil
-			if retryOwner != nil {
+				// No room for the rewrite: keep the upstream's own 400.
+				noteWSBridgeStat("materialize_400_no_quota")
+				rewritable = false
+			} else {
+				segmentedBody.finish()
+				segmented, segmentedBody = nil, nil
 				bodyOwner.Drop()
-				bodyOwner = retryOwner
+				bodyOwner = owner
+				body = full
+				rejectedFieldRetryState = newOpenAIResponsesRejectedFieldRetryState(body)
 			}
-			body = retryBody
-			payloadBytes = len(body)
-			continue
 		}
-		retryOwner.Drop()
+		if rewritable {
+			if resp.StatusCode == http.StatusBadRequest &&
+				extractUpstreamErrorCode(respBody) == openAIWSFallbackReasonInvalidEncryptedContent {
+				lineageMemory := newWSMaterializer(ctx)
+				s.markOpenAIWSInvalidEncryptedContentLineageFromPayload(c, body, "ingress_ws_http_bridge_invalid_encrypted_lineage_mark", account.ID, turn, lineageMemory)
+				lineageMemory.close()
+				if lineageMemory != nil && lineageMemory.err != nil {
+					return nil, lineageMemory.err
+				}
+			}
+			retryMem := newWSMaterializer(ctx)
+			retryBody, retryReason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody, retryMem)
+			if retryMem != nil && retryMem.err != nil {
+				retryErr = retryMem.err
+			}
+			retryOwner := retryMem.take(retryBody)
+			retryMem.close()
+			if retryErr != nil {
+				retryOwner.Drop()
+				return nil, fmt.Errorf("normalize websocket http bridge rejected field retry: %w", retryErr)
+			}
+			if changed && rejectedFieldRetryState.Allow(retryBody) {
+				logOpenAIWSModeInfo(
+					"ingress_ws_http_bridge_rejected_field_retry account_id=%d turn=%d reason=%s",
+					account.ID,
+					turn,
+					truncateOpenAIWSLogValue(retryReason, openAIWSLogValueMaxLen),
+				)
+				requestMemory.close()
+				requestMemory = nil
+				if retryOwner != nil {
+					bodyOwner.Drop()
+					bodyOwner = retryOwner
+				}
+				body = retryBody
+				payloadBytes = len(body)
+				continue
+			}
+			retryOwner.Drop()
+		}
 
 		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		if upstreamMsg == "" {

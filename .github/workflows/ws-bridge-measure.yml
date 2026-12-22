@@ -43,7 +43,7 @@ jobs:
 
   smoke:
     needs: build
-    if: needs.build.outputs.stage != 'followup'
+    if: needs.build.outputs.stage == 'full' || needs.build.outputs.stage == 'smoke'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
