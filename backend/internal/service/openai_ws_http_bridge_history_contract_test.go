@@ -334,51 +334,73 @@ func TestOpenAIWSHTTPBridgeDeliversWhenFirstOutputCannotBeStaged(t *testing.T) {
 	const delta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"visible\"}\n\n"
 	const overloaded = "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_stage\",\"status\":\"failed\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"Our servers are currently overloaded. Please try again later.\"}}}\n\n"
 	inProgress := fmt.Sprintf("data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_stage\",\"instructions\":%q}}\n\n", strings.Repeat("i", 128<<10))
-	succeeds := created + inProgress + delta + bridgeReplayCompleted("resp_stage", "[]")
+	succeeds := inProgress + delta + bridgeReplayCompleted("resp_stage", "[]")
+	remembered := inProgress + delta + bridgeReplayCompleted("resp_stage", "["+bridgeHistoryTestMessage("msg_stage", "visible")+"]")
 	delivered := []string{"response.created", "response.in_progress", "response.output_text.delta", "response.completed"}
+	small := func(used int64) int64 { return 2 * (used + 8<<10) }
+	none := func(int64) int64 { return 2 }
 	for _, tc := range []struct {
 		name   string
 		limit  func(used int64) int64 // nil keeps the original budget
-		stream string
+		staged string                 // handled before the limit applies
+		rest   string
 		want   []string
 	}{
-		// The first event is staged; the larger second one cannot be copied.
-		{"clone", func(used int64) int64 { return 2 * (used + 8<<10) }, succeeds, delivered},
-		// Not even the staging list can be allocated for the first event.
-		{"grow", func(int64) int64 { return 2 }, succeeds, delivered},
-		{"upstream_failure", func(used int64) int64 { return 2 * (used + 8<<10) }, created + inProgress + overloaded,
+		// The list grows, but the large second event cannot be copied. The
+		// connection then serves another turn that still knows this reply.
+		{"clone", small, created, remembered, append(delivered[:4:4], "response.completed")},
+		// The list cannot be allocated at all, or cannot grow past one event.
+		{"grow", none, "", created + succeeds, delivered},
+		{"grow_after_staged", none, created, succeeds, delivered},
+		{"upstream_failure", small, created, inProgress + overloaded,
 			[]string{"response.created", "response.in_progress", "response.failed"}},
 		// With memory available the attempt still fails over unseen.
-		{"quota_available", nil, created + inProgress + overloaded, nil},
+		{"quota_available", nil, created, inProgress + overloaded, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var budget *httputil.BodyMemoryBudget
 			limited := tc.limit == nil
-			responses := bridgeHistoryTestResponses(tc.stream)
+			responses := bridgeHistoryTestResponses(tc.staged + tc.rest)
 			if tc.limit != nil {
-				// Runs on the first upstream body read, after the request was sent.
-				responses[0].Body = io.NopCloser(&bridgeHistoryTestFirstRead{Reader: responses[0].Body, before: func() {
+				// Runs when the rest is first read: the request was sent, and the
+				// blank line after a staged event is only taken once it is handled.
+				rest := &bridgeHistoryTestFirstRead{Reader: strings.NewReader(tc.rest), before: func() {
 					limited = budget.SetLimit(tc.limit(budget.Snapshot().WSUsed))
-				}})
+				}}
+				responses[0].Body = io.NopCloser(io.MultiReader(strings.NewReader(tc.staged), rest))
 			}
 			var turns []int
 			var turnErr error
 			var usage OpenAIUsage
+			var requestID, terminal string
+			var metered bool
+			frames, wantTurns := []string{bridgeHistoryTestFrame("", "stage-input")}, []int{1}
+			if tc.name == "clone" {
+				frames, wantTurns = append(frames, bridgeHistoryTestFrame("resp_stage", "stage-next")), []int{1, 2}
+				responses = append(responses, bridgeHistoryTestResponses(bridgeReplayCompleted("resp_next", "[]"))...)
+			}
 			// prewarmProbe only makes the client record every event.
-			o := runBudgetedBridgeHistory(t, []string{bridgeHistoryTestFrame("", "stage-input")}, responses,
+			o := runBudgetedBridgeHistory(t, frames, responses,
 				bridgeHistoryTestOptions{budgetBytes: 64 << 20, prewarmProbe: true, makeHooks: func(_ *OpenAIGatewayService, _ *gin.Context, b *httputil.BodyMemoryBudget) *OpenAIWSIngressHooks {
 					budget = b
 					return &OpenAIWSIngressHooks{AfterTurn: func(turn int, result *OpenAIForwardResult, err error) {
 						turns = append(turns, turn)
+						if turn != 1 {
+							return
+						}
 						turnErr = err
 						if result != nil {
-							usage = result.Usage
+							usage, requestID, metered = result.Usage, result.RequestID, result.WSBridgeMeteredError
+							terminal = result.UpstreamTerminalEvent
+						}
+						if tc.name == "clone" {
+							b.SetLimit(64 << 20)
 						}
 					}}
 				}})
 			require.True(t, limited)
-			require.Len(t, o.bodies, 1)
-			require.Equal(t, []int{1}, turns)
+			require.Equal(t, wantTurns, turns)
+			require.Len(t, o.bodies, len(wantTurns))
 			requireBridgeHistoryTestReleased(t, o)
 			var types []string
 			for _, event := range o.allEvents {
@@ -395,14 +417,26 @@ func TestOpenAIWSHTTPBridgeDeliversWhenFirstOutputCannotBeStaged(t *testing.T) {
 			require.NoError(t, turnErr)
 			require.False(t, errors.As(o.err, &failover))
 			require.Positive(t, o.after.WSDenied)
+			require.Equal(t, "resp_stage", requestID)
+			require.False(t, metered, "a delivered turn settles like any other")
+			require.Equal(t, tc.want[min(3, len(tc.want)-1)], terminal)
 			if tc.name == "upstream_failure" {
 				last := string(o.allEvents[len(o.allEvents)-1])
 				require.Contains(t, last, `"code":"server_error"`)
 				require.NotContains(t, last, "server_is_overloaded")
 				return
 			}
+			require.True(t, gjson.GetBytes(o.allEvents[1], "response.instructions").String() == strings.Repeat("i", 128<<10))
+			require.Equal(t, "visible", gjson.GetBytes(o.allEvents[2], "delta").String())
+			require.Equal(t, "resp_stage", gjson.GetBytes(o.allEvents[3], "response.id").String())
 			require.EqualValues(t, 1, usage.InputTokens)
 			require.EqualValues(t, 1, usage.OutputTokens)
+			if tc.name == "clone" {
+				require.NoError(t, o.err)
+				for _, text := range []string{"stage-input", "visible", "stage-next"} {
+					require.Contains(t, string(o.bodies[1]), text)
+				}
+			}
 		})
 	}
 }

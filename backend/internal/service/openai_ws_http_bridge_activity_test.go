@@ -258,38 +258,115 @@ func TestProxyOpenAIWSHTTPBridgeTurn_BoundedDisconnectDrain(t *testing.T) {
 	require.False(t, got.has("response.completed"))
 }
 
-// Without memory to stage, events are delivered at once. A write timeout is
-// not a client disconnect, yet the billed attempt must still settle its usage.
-func TestProxyOpenAIWSHTTPBridgeTurn_UnstagedWriteTimeoutSettlesUsage(t *testing.T) {
-	for _, failAt := range []int{1, 2} {
-		t.Run(fmt.Sprintf("write_%d", failAt), func(t *testing.T) {
-			budget := httputil.NewBodyMemoryBudget(64 << 20)
-			ctx, release := httputil.WithRequestBodyMemoryBudget(context.Background(), budget)
-			defer release()
-			ctx, releaseWS, err := httputil.BeginWSRequestBodyMemory(ctx, 8<<20)
-			require.NoError(t, err)
-			defer releaseWS()
+// Without memory to stage, events are delivered at once. However the client is
+// lost afterwards, usage is read to the terminal and carried by a metered
+// error, whose billing is mandatory in the handler.
+func TestProxyOpenAIWSHTTPBridgeTurn_UnstagedClientLossStaysMetered(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		onWrite    func(write int, cancel context.CancelFunc) error
+		wantWrites int
+	}{
+		{"first_write_timeout", func(int, context.CancelFunc) error { return context.DeadlineExceeded }, 1},
+		{"write_blocked_past_idle_limit", func(int, context.CancelFunc) error {
+			time.Sleep(1200 * time.Millisecond)
+			return context.DeadlineExceeded
+		}, 1},
+		{"later_write_timeout", func(write int, _ context.CancelFunc) error {
+			if write == 2 {
+				return context.DeadlineExceeded
+			}
+			return nil
+		}, 2},
+		{"canceled_between_writes", func(_ int, cancel context.CancelFunc) error { cancel(); return nil }, 1},
+		{"canceled_after_blocked_write", func(_ int, cancel context.CancelFunc) error {
+			time.Sleep(1200 * time.Millisecond)
+			cancel()
+			return nil
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Gateway.StreamDataIntervalTimeout = 1
+			ctx, cancel, budget := bridgeActivityBudget(t)
 			writes := 0
-			got := runBridgeActivityTurn(t, ctx, &config.Config{}, PlatformOpenAI, 1, "", func(w *io.PipeWriter, _ <-chan struct{}) {
+			got := runBridgeActivityTurn(t, ctx, cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, _ <-chan struct{}) {
 				// The first write returns once the sent request's response is read.
 				if bridgeActivityWrite(w, ": start\n\n") && budget.SetLimit(2) {
 					bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityUsage+bridgeActivityTerminal)
 				}
 			}, func([]byte) error {
 				writes++
-				if writes == failAt {
-					return context.DeadlineExceeded
-				}
-				return nil
+				return tc.onWrite(writes, cancel)
 			})
-			require.NoError(t, got.err)
+			var closeErr *OpenAIWSClientCloseError
+			require.ErrorAs(t, got.err, &closeErr)
+			require.Equal(t, coderws.StatusNormalClosure, closeErr.StatusCode())
 			require.NotNil(t, got.result)
+			require.True(t, got.result.WSBridgeMeteredError)
+			require.Equal(t, bridgeActivityID, got.result.RequestID)
 			require.Equal(t, 9, got.result.Usage.InputTokens)
 			require.Equal(t, 3, got.result.Usage.OutputTokens)
-			require.Equal(t, failAt, writes, "nothing is written after a failed delivery")
+			require.Equal(t, tc.wantWrites, writes, "nothing is written once the client is lost")
 			require.Positive(t, budget.Snapshot().WSDenied)
 		})
 	}
+}
+
+// A slow client that still accepts the event is not an upstream timeout.
+func TestProxyOpenAIWSHTTPBridgeTurn_UnstagedSlowWriteIsNotUpstreamSilence(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.StreamDataIntervalTimeout = 1
+	cfg.Gateway.OpenAIFirstOutputTimeoutSeconds = 1
+	ctx, _, budget := bridgeActivityBudget(t)
+	writes := 0
+	got := runBridgeActivityTurn(t, ctx, cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, _ <-chan struct{}) {
+		if bridgeActivityWrite(w, ": start\n\n") && budget.SetLimit(2) {
+			bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityDelta+bridgeActivityUsage+bridgeActivityTerminal)
+		}
+	}, func([]byte) error {
+		if writes++; writes <= 2 { // before and after the first output
+			time.Sleep(1100 * time.Millisecond)
+		}
+		return nil
+	})
+	require.NoError(t, got.err)
+	require.NotNil(t, got.result)
+	require.False(t, got.result.WSBridgeMeteredError)
+	require.Equal(t, 9, got.result.Usage.InputTokens)
+	require.Equal(t, 3, got.result.Usage.OutputTokens)
+	require.True(t, got.has("response.output_text.delta"))
+	require.True(t, got.has("response.completed"))
+}
+
+// Direct delivery makes it an ordinary visible turn: the deadline still applies.
+func TestProxyOpenAIWSHTTPBridgeTurn_UnstagedKeepsFirstOutputDeadline(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.StreamDataIntervalTimeout = 3
+	cfg.Gateway.OpenAIFirstOutputTimeoutSeconds = 1
+	ctx, _, budget := bridgeActivityBudget(t)
+	got := runBridgeActivityTurn(t, ctx, cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, closed <-chan struct{}) {
+		if bridgeActivityWrite(w, ": start\n\n") && budget.SetLimit(2) && bridgeActivityWrite(w, bridgeActivityCreated) &&
+			bridgeActivityWait(closed, 2500*time.Millisecond) {
+			bridgeActivityWrite(w, bridgeActivityDelta+bridgeActivityTerminal)
+		}
+	}, nil)
+	requireBridgeActivityTimeout(t, got, "no model output")
+	require.True(t, got.has("response.created"))
+	require.False(t, got.has("response.output_text.delta"))
+}
+
+func bridgeActivityBudget(t *testing.T) (context.Context, context.CancelFunc, *httputil.BodyMemoryBudget) {
+	t.Helper()
+	budget := httputil.NewBodyMemoryBudget(64 << 20)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ctx, release := httputil.WithRequestBodyMemoryBudget(ctx, budget)
+	t.Cleanup(release)
+	ctx, releaseWS, err := httputil.BeginWSRequestBodyMemory(ctx, 8<<20)
+	require.NoError(t, err)
+	t.Cleanup(releaseWS)
+	return ctx, cancel, budget
 }
 
 func TestProxyOpenAIWSHTTPBridgeTurn_ActiveKeepalive(t *testing.T) {

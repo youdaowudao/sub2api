@@ -1141,11 +1141,14 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 	activity = newOpenAIWSBridgeActivity(ctx, resp.Body, s.cfg, maxLineSize, account.Platform, turnStart, firstOutputTimeout)
 	writeActive := func(message []byte) error {
+		started := time.Now()
 		err := activity.write(message, writeClientMessage)
-		if err != nil && stagingUnavailable {
-			// Without memory to stage, this attempt used to be drained for its
-			// usage. A failed delivery, a timeout included, still is.
-			activity.startDrain()
+		if stagingUnavailable {
+			activity.excludeWriteTime(started)
+			if err != nil {
+				// A failed delivery, a timeout included, still drains for usage.
+				activity.startDrain()
+			}
 		}
 		return err
 	}
@@ -1539,8 +1542,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				}
 			}
 			if !stageMessage {
-				// Keep the client connection alive without committing this attempt
-				// or exposing its staged lifecycle metadata.
+				// A keepalive passes without committing this attempt or exposing
+				// staged metadata; anything else first delivers what was staged.
 				var messages []json.RawMessage
 				if !isKeepalive {
 					messages = pendingClientMessages
@@ -1625,6 +1628,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			)
 			if localMemoryErr != nil {
 				return resultWithUsage(true), NewOpenAIWSBodyMemoryCloseError(localMemoryErr)
+			}
+			if activity.disconnected && stagingUnavailable {
+				// The client is gone and cannot be told about the memory limit.
+				// Keep the metered result, so billing stays mandatory.
+				return disconnectedResult(nil)
 			}
 			return resultWithUsage(false), nil
 		}

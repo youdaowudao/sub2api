@@ -365,6 +365,9 @@ func newNativeMemoryHarness(t *testing.T, total, ws, connection, user, readLimit
 func (h *nativeMemoryHarness) dial(t *testing.T, user int, thread string, expectedStatus int) *coderws.Conn {
 	t.Helper()
 	conn, resp, err := coderws.Dial(h.ctx, "ws"+strings.TrimPrefix(h.server.URL, "http")+"/v1/responses", &coderws.DialOptions{CompressionMode: coderws.CompressionDisabled, HTTPHeader: http.Header{"Thread-Id": {thread}, "X-Fixture-User": {strconv.Itoa(user)}}})
+	if conn != nil {
+		t.Cleanup(func() { _ = conn.CloseNow() })
+	}
 	require.NotNil(t, resp)
 	require.Equal(t, expectedStatus, resp.StatusCode)
 	if expectedStatus != http.StatusSwitchingProtocols {
@@ -375,7 +378,6 @@ func (h *nativeMemoryHarness) dial(t *testing.T, user int, thread string, expect
 		return nil
 	}
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.CloseNow() })
 	return conn
 }
 
@@ -631,15 +633,19 @@ func TestWSNativeMemoryRetainedTurnStillCountsAgainstAggregateLimits(t *testing.
 				err = h.readClose(t, second)
 			}
 			require.Equal(t, coderws.StatusTryAgainLater, coderws.CloseStatus(err), "selected aggregate budget must reject the second frame: %v", err)
+			rejected := h.budget.Snapshot().WSDenied
+			require.Greater(t, rejected, denied)
+			// A client may reconnect as soon as it sees the close frame, before
+			// the rejected handler returns. The hint must already answer; a
+			// refused handshake reservation would add another denial.
+			h.dial(t, tc.secondUser, "aggregate-second", http.StatusUpgradeRequired)
+			require.Equal(t, rejected, h.budget.Snapshot().WSDenied)
 			h.close(t, second)
+			h.waitDone(t) // both the rejected and the hinted handler returned
 			require.Equal(t, before, h.upstream.turns.Load())
-			require.Greater(t, h.budget.Snapshot().WSDenied, denied)
 			h.complete(t, first, active)
 			h.close(t, first)
 			require.Zero(t, h.budget.Snapshot().Used)
-			// The budget is free again, so only the one-shot hint can answer 426.
-			h.dial(t, tc.secondUser, "aggregate-second", http.StatusUpgradeRequired)
-			h.waitDone(t)
 			h.close(t, h.dial(t, tc.secondUser, "aggregate-second", 101))
 			require.Zero(t, h.budget.Snapshot().Used)
 		})
