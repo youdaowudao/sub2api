@@ -64,10 +64,12 @@ func adaptResponsesClientToolsForFunctionUpstreamWithMemory(body []byte, upstrea
 		return body, apicompat.ResponsesClientToolMapping{}, mem.err
 	}
 	work := newWSMaterializer(mem.ctx)
+	work.segmented = mem.segmented
 	out, mapping, err := adaptWSResponsesClientTools(body, upstream, inherited, work, true, inheritedLoweredTools...)
 	if errors.Is(err, errWSRawToolOutputChanged) {
 		work.close()
 		work = newWSMaterializer(mem.ctx)
+		work.segmented = mem.segmented
 		out, mapping, err = adaptWSResponsesClientTools(body, upstream, inherited, work, false, inheritedLoweredTools...)
 	}
 	if err != nil {
@@ -84,9 +86,21 @@ func adaptResponsesClientToolsForFunctionUpstreamWithMemory(body []byte, upstrea
 var errWSRawToolOutputChanged = errors.New("shared tool adapter modified raw output content")
 
 func adaptWSResponsesClientTools(body []byte, upstream string, inherited apicompat.ResponsesClientToolMapping, mem *wsMaterializer, preserveToolOutput bool, inheritedLoweredTools ...[]any) ([]byte, apicompat.ResponsesClientToolMapping, error) {
-	skeleton, replay, rawInput, err := wsRawInputSkeleton(body, mem)
-	if err != nil {
-		return body, apicompat.ResponsesClientToolMapping{}, err
+	var skeleton []byte
+	var replay wsMemoryReplay
+	var rawInput bool
+	var err error
+	if mem.segmented != nil {
+		skeleton, rawInput = body, true
+		replay.items = make([]json.RawMessage, len(mem.segmented.items))
+		for i, item := range mem.segmented.items {
+			replay.items[i] = item
+		}
+	} else {
+		skeleton, replay, rawInput, err = wsRawInputSkeleton(body, mem)
+		if err != nil {
+			return body, apicompat.ResponsesClientToolMapping{}, err
+		}
 	}
 	defer replay.drop()
 	var requestBody map[string]any
@@ -182,9 +196,18 @@ func adaptWSResponsesClientTools(body []byte, upstream string, inherited apicomp
 			items[view.index] = json.RawMessage(encoded)
 			splices = append(splices, splice)
 		}
-		rebuilt, err = wsEncodeRawInput(requestBody, items, mem, false, splices...)
+		if mem.segmented != nil {
+			var rawItems []string
+			rebuilt, rawItems, err = wsEncodeRawInputParts(requestBody, items, mem, false)
+			if err == nil {
+				err = mem.segmented.replaceItems(mem.ctx, rawItems, mem)
+				mem.segmented.splices = splices
+			}
+		} else {
+			rebuilt, err = wsEncodeRawInput(requestBody, items, mem, false, splices...)
+		}
 	} else {
-		if len(outputViews) > 0 {
+		if len(outputViews) > 0 || mem.segmented != nil {
 			return body, apicompat.ResponsesClientToolMapping{}, errWSRawToolOutputChanged
 		}
 		rebuilt, err = mem.encode(requestBody)

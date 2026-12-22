@@ -22,6 +22,7 @@ type BodyMemoryBudget struct {
 	userWSLimit     int64
 	used            int64
 	wsUsed          int64
+	wsPeak          int64
 	wsDenied        uint64
 	userWSUsed      map[int64]int64
 }
@@ -76,6 +77,20 @@ func (b *BodyMemoryBudget) Snapshot() BodyMemoryBudgetSnapshot {
 	}
 }
 
+// ResetWSPeak restarts the WS high-water mark from the current use.
+func (b *BodyMemoryBudget) ResetWSPeak() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.wsPeak = b.wsUsed
+}
+
+// WSPeak is the highest WS use since the last ResetWSPeak.
+func (b *BodyMemoryBudget) WSPeak() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.wsPeak
+}
+
 // BodyMemoryBudgetRejection preserves the existing sentinel and carries the
 // exact allocation failure's snapshot. HTTP does not have a WS connection.
 type BodyMemoryBudgetRejection struct {
@@ -124,6 +139,7 @@ func (r *bodyMemoryReservation) changeUsed(n int64) {
 		return
 	}
 	b.wsUsed += n
+	b.wsPeak = max(b.wsPeak, b.wsUsed)
 	r.conn.used += n
 	id := r.conn.userID
 	if id <= 0 {

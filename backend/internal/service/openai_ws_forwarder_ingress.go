@@ -894,6 +894,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		memoryEnabled := pkghttputil.HasWSRequestBodyMemory(ctx)
 		var historyMemory, currentItemsMemory, turnMemory wsMemoryReplay
 		var attemptOwner *pkghttputil.WSBodyMemoryOwner
+		var attemptSegmented *wsSegmentedBody
+		defer func() { attemptSegmented.drop() }()
 		defer func() { attemptOwner.Drop(); turnMemory.drop(); currentItemsMemory.drop(); historyMemory.drop() }()
 		lastBridgeResponseID := ""
 		lastBridgeWindowID := ""
@@ -1115,26 +1117,39 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			}
 			if needsBridgeReplay && turnReplayInputExists {
-				updatedPayload, owner, setInputErr := setWSBodyInput(ctx, currentBridgePayload.payloadRaw, turnReplayInput, true)
-				attemptOwner = owner
-				if setInputErr != nil {
-					return fmt.Errorf("set websocket http bridge replay input: %w", setInputErr)
-				}
-				if mergedHistory {
-					var nextOwner *pkghttputil.WSBodyMemoryOwner
-					updatedPayload, nextOwner, setInputErr = transformWSBody(ctx, updatedPayload, func(mem *wsMaterializer) ([]byte, error) {
-						return normalizeOpenAIWSBridgeReplayBody(updatedPayload, account, currentBridgePayload.responsesLite, mem)
-					})
-					if nextOwner != nil {
-						attemptOwner.Drop()
-						attemptOwner = nextOwner
+				if wsBridgeExperiment.copyMode == wsBridgeCopyModeStream3 && memoryEnabled && !prewarm && wsSegmentedBridgeEligible(account, hooks) {
+					segmented, envelope, segmentErr := newWSSegmentedBody(ctx, account, currentBridgePayload.payloadRaw, turnMemory, mergedHistory)
+					if segmentErr != nil {
+						return fmt.Errorf("set websocket http bridge replay input: %w", segmentErr)
 					}
+					if segmented != nil {
+						attemptSegmented = segmented
+						bridgePayloadRaw = envelope
+						bridgePayloadBytes = segmented.size(envelope)
+					}
+				}
+				if attemptSegmented == nil {
+					updatedPayload, owner, setInputErr := setWSBodyInput(ctx, currentBridgePayload.payloadRaw, turnReplayInput, true)
+					attemptOwner = owner
 					if setInputErr != nil {
-						return fmt.Errorf("normalize websocket http bridge replay input: %w", setInputErr)
+						return fmt.Errorf("set websocket http bridge replay input: %w", setInputErr)
 					}
+					if mergedHistory {
+						var nextOwner *pkghttputil.WSBodyMemoryOwner
+						updatedPayload, nextOwner, setInputErr = transformWSBody(ctx, updatedPayload, func(mem *wsMaterializer) ([]byte, error) {
+							return normalizeOpenAIWSBridgeReplayBody(updatedPayload, account, currentBridgePayload.responsesLite, mem)
+						})
+						if nextOwner != nil {
+							attemptOwner.Drop()
+							attemptOwner = nextOwner
+						}
+						if setInputErr != nil {
+							return fmt.Errorf("normalize websocket http bridge replay input: %w", setInputErr)
+						}
+					}
+					bridgePayloadRaw = updatedPayload
+					bridgePayloadBytes = len(updatedPayload)
 				}
-				bridgePayloadRaw = updatedPayload
-				bridgePayloadBytes = len(updatedPayload)
 				observation.NoteReplay(len(turnReplayInput))
 				logOpenAIWSModeInfo(
 					"ingress_ws_http_bridge_replay_input account_id=%d turn=%d input_items=%d previous_response_id_present=%v has_tool_output=%v",
@@ -1157,7 +1172,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 				grokCacheIdentity = cachedSeedIdentity
 			}
-			if !prewarm && hooks != nil && hooks.BeforeForward != nil {
+			if attemptSegmented != nil && hooks != nil && hooks.BeforeForwardSized != nil {
+				if err := hooks.BeforeForwardSized(turn, bridgePayloadRaw, bridgePayloadBytes, currentBridgePayload.originalModel); err != nil {
+					return err
+				}
+			} else if !prewarm && hooks != nil && hooks.BeforeForward != nil {
 				if err := hooks.BeforeForward(turn, bridgePayloadRaw, currentBridgePayload.originalModel); err != nil {
 					return err
 				}
@@ -1173,6 +1192,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			} else {
 				upstreamTurn++
 				observation.NoteBridge(bridgeReason)
+			}
+			if attemptSegmented != nil || (wsBridgeExperiment.copyMode != wsBridgeCopyModeOff && attemptOwner != nil) {
+				attempt := wsBridgeAttempt{segmented: attemptSegmented}
+				if attemptOwner != nil {
+					attempt.releasePayload = func() {
+						bridgePayloadRaw = nil
+						attemptOwner.Drop()
+						attemptOwner = nil
+					}
+				}
+				bridgeObservationCtx = context.WithValue(bridgeObservationCtx, wsBridgeAttemptKey{}, attempt)
 			}
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
 				bridgeObservationCtx,
@@ -1192,6 +1222,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			)
 			attemptOwner.Drop()
 			attemptOwner = nil
+			attemptSegmented.drop()
+			attemptSegmented = nil
 			if result != nil && !prewarm {
 				// The HTTP payload can contain a policy rewrite or replayed configuration from an earlier turn.
 				result.RequestedReasoningEffort = currentBridgePayload.requestedReasoningEffort

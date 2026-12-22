@@ -1,0 +1,45 @@
+name: WS Bridge Slim Test
+
+# 只用于 ws-bridge-measure 实验分支，不合入 dev。
+on:
+  push:
+    branches: ['ws-bridge-measure-slim']
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go version
+        run: |
+          go version | grep -q 'go1.27.5'
+      - name: Experiment matrix
+        id: matrix
+        working-directory: backend
+        run: |
+          set -o pipefail
+          go test -tags=unit -count=1 -v -run 'TestWSBridgeCopyMode|TestWSBridgeStagePassthrough|TestWSTotalQuotaHint' ./internal/service 2>&1 | tee "$RUNNER_TEMP/matrix.log" | grep -vE '^(20[0-9]{2}-|\{")' 
+      - name: Unit tests of the three packages
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        run: |
+          set -o pipefail
+          go test -tags=unit -count=1 ./internal/service ./internal/handler ./internal/pkg/httputil 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -n 400
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: ws-bridge-slim-logs
+          path: |
+            ${{ runner.temp }}/matrix.log
+            ${{ runner.temp }}/unit.log
+          if-no-files-found: warn

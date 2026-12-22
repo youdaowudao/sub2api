@@ -221,6 +221,9 @@ type wsMaterializer struct {
 	outputs  *wsMaterializedBody
 	decoders []func()
 	err      error
+	// segmented is set only by the stream3 experiment: the body being edited
+	// is an envelope and the input items live here.
+	segmented *wsSegmentedBody
 }
 
 func newWSMaterializer(ctx context.Context) *wsMaterializer {

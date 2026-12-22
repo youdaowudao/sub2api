@@ -1484,7 +1484,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				// Match the handler close path and stay within the WebSocket control
 				// frame limit; an oversized reason makes coder/websocket skip the
 				// close frame, leaving the client with EOF instead of the status code.
-				if hooks != nil && hooks.BeforeQuotaClose != nil && IsWSConnectionOrUserBudgetExceeded(exit.Err) {
+				if hooks != nil && hooks.BeforeQuotaClose != nil && ShouldHintWSQuotaFallback(exit.Err) {
 					hooks.BeforeQuotaClose(exit.Err)
 				}
 				reason = truncateString(reason, 120)

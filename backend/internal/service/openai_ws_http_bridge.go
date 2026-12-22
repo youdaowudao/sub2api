@@ -388,16 +388,32 @@ func prepareOpenAIWSHTTPBridgeObject(account *Account, body map[string]any) {
 	body["stream"] = true
 }
 
-func prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx context.Context, account *Account, payload []byte) ([]byte, *pkghttputil.WSBodyMemoryOwner, error) {
+func prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx context.Context, account *Account, payload []byte, segments ...*wsSegmentedBody) ([]byte, *pkghttputil.WSBodyMemoryOwner, error) {
+	var segmented *wsSegmentedBody
+	if len(segments) > 0 {
+		segmented = segments[0]
+	}
 	if !pkghttputil.HasWSRequestBodyMemory(ctx) {
 		body, err := prepareOpenAIWSHTTPBridgeBody(account, payload)
 		return body, nil, err
 	}
 	mem := newWSMaterializer(ctx)
 	defer mem.close()
-	skeleton, replay, rawInput, err := wsRawInputSkeleton(payload, mem)
-	if err != nil {
-		return nil, nil, err
+	var skeleton []byte
+	var replay wsMemoryReplay
+	var rawInput bool
+	var err error
+	if segmented != nil {
+		skeleton, rawInput = payload, true
+		replay.items = make([]json.RawMessage, len(segmented.items))
+		for i, item := range segmented.items {
+			replay.items[i] = item
+		}
+	} else {
+		skeleton, replay, rawInput, err = wsRawInputSkeleton(payload, mem)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	defer replay.drop()
 	var body map[string]any
@@ -423,6 +439,16 @@ func prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx context.Context, account *Accou
 		} else {
 			items[i] = raw
 		}
+	}
+	if segmented != nil {
+		envelope, rawItems, err := wsEncodeRawInputParts(body, items, mem, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := segmented.replaceItems(ctx, rawItems, mem); err != nil {
+			return nil, nil, err
+		}
+		return envelope, mem.take(envelope), nil
 	}
 	out, err := wsEncodeRawInput(body, items, mem, true)
 	if err != nil {
@@ -714,7 +740,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 	responseModelObserver := &upstreamResponseModelObserver{}
 
-	body, preparedOwner, err := prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx, account, payload)
+	attempt := wsBridgeAttemptFrom(ctx)
+	segmented := attempt.segmented
+	body, preparedOwner, err := prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx, account, payload, segmented)
 	if err != nil {
 		if errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
 			return nil, NewOpenAIWSBodyMemoryCloseError(err)
@@ -723,8 +751,19 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 	bodyOwner := preparedOwner
 	defer func() { bodyOwner.Drop() }()
+	// The only later use of the incoming payload; decide it before letting go.
+	liteRequest := account.Platform != PlatformGrok && isOpenAIResponsesLiteWebSocketPayload(payload)
+	if attempt.releasePayload != nil {
+		payload = nil
+		attempt.releasePayload()
+	}
 	applyBody := func(run func(*wsMaterializer) ([]byte, error)) error {
-		next, owner, err := transformWSBody(ctx, body, run)
+		next, owner, err := transformWSBody(ctx, body, func(mem *wsMaterializer) ([]byte, error) {
+			if mem != nil {
+				mem.segmented = segmented
+			}
+			return run(mem)
+		})
 		if err != nil {
 			return err
 		}
@@ -833,7 +872,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if prewarm {
 		return completeOpenAIWSHTTPBridgePrewarm(ctx, originalModel, writeClientMessage)
 	}
-	if account.Platform != PlatformGrok && isOpenAIResponsesLiteWebSocketPayload(payload) {
+	if liteRequest {
 		if err := applyBody(func(mem *wsMaterializer) ([]byte, error) {
 			next, _, err := normalizeOpenAIResponsesLitePayloadForAccount(body, account, mem)
 			return next, err
@@ -849,6 +888,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 
 	var requestMemory *wsMaterializer
 	defer func() { requestMemory.close() }()
+	var segmentedBody *wsSegmentedUpstreamBody
+	defer func() { segmentedBody.finish() }()
 	buildUpstreamRequest := func(requestBody []byte) (*http.Request, error) {
 		requestMemory.close()
 		requestMemory = newWSMaterializer(ctx)
@@ -864,7 +905,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if buildErr != nil {
 			return nil, buildErr
 		}
-		if account.Platform != PlatformGrok && isOpenAIResponsesLiteWebSocketPayload(payload) {
+		if liteRequest {
 			upstreamReq.Header.Set(responsesLiteHeader, "true")
 		}
 		if err := applyMappedGPT55LiteCompatibility(upstreamReq, account, requestBody, requestMemory); err != nil {
@@ -872,6 +913,18 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		if requestMemory != nil && requestMemory.err != nil {
 			return nil, requestMemory.err
+		}
+		if segmented != nil {
+			if segmentedBody == nil {
+				next, err := newWSSegmentedUpstreamBody(ctx, segmented, requestBody, bodyOwner)
+				if err != nil {
+					return nil, err
+				}
+				segmentedBody = next
+			}
+			if err := segmentedBody.attach(upstreamReq); err != nil {
+				return nil, err
+			}
 		}
 		return upstreamReq, nil
 	}
@@ -936,6 +989,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		if err != nil {
+			if segmented != nil && upstreamReq.Body != nil {
+				_ = upstreamReq.Body.Close()
+			}
 			if turn == 1 {
 				return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
 			}
@@ -954,6 +1010,20 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		_ = resp.Body.Close()
 		if !markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil) {
 			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
+		}
+		if segmented != nil && resp.StatusCode == http.StatusBadRequest {
+			// Rejected-field rewrites and lineage marking need the whole body:
+			// join it once and continue on the ordinary path.
+			full, owner, err := segmented.materialize(ctx, body)
+			if err != nil {
+				return nil, NewOpenAIWSBodyMemoryCloseError(err)
+			}
+			segmentedBody.finish()
+			segmented, segmentedBody = nil, nil
+			bodyOwner.Drop()
+			bodyOwner = owner
+			body = full
+			rejectedFieldRetryState = newOpenAIResponsesRejectedFieldRetryState(body)
 		}
 		if resp.StatusCode == http.StatusBadRequest &&
 			extractUpstreamErrorCode(respBody) == openAIWSFallbackReasonInvalidEncryptedContent {
@@ -1080,7 +1150,16 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 	}
 
-	reasoningEffort := ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(body, mappedModel, originalModel), body, mappedModel)
+	effortBody := body
+	var effortOwner *pkghttputil.WSBodyMemoryOwner
+	if segmented != nil {
+		effortBody, effortOwner, err = segmented.reasoningEffortBody(ctx, body)
+		if err != nil {
+			return nil, NewOpenAIWSBodyMemoryCloseError(err)
+		}
+	}
+	reasoningEffort := ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(effortBody, mappedModel, originalModel), body, mappedModel)
+	effortOwner.Drop()
 	firstOutputTimeout := time.Duration(0)
 	if officialOpenAIResponses {
 		effort := ""
@@ -1144,6 +1223,25 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		localMemoryErr = err
 		releaseStaged()
 		activity.startDrain()
+	}
+	markLineage := func() error {
+		source := body
+		var sourceOwner *pkghttputil.WSBodyMemoryOwner
+		if segmented != nil {
+			var err error
+			source, sourceOwner, err = segmented.materialize(ctx, body)
+			if err != nil {
+				return err
+			}
+		}
+		defer sourceOwner.Drop()
+		lineageMemory := newWSMaterializer(ctx)
+		s.markOpenAIWSInvalidEncryptedContentLineageFromPayload(c, source, "ingress_ws_http_bridge_invalid_encrypted_lineage_mark", account.ID, turn, lineageMemory)
+		lineageMemory.close()
+		if lineageMemory != nil {
+			return lineageMemory.err
+		}
+		return nil
 	}
 
 	pendingSSEEventType := ""
@@ -1384,13 +1482,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 					statusCode = openAIWSErrorHTTPStatusFromRaw(errCodeRaw, errTypeRaw)
 				}
 				if reason, _ := classifyOpenAIWSErrorEventFromRaw(errCodeRaw, errTypeRaw, errMessage); reason == openAIWSFallbackReasonInvalidEncryptedContent {
-					lineageMemory := newWSMaterializer(ctx)
-					s.markOpenAIWSInvalidEncryptedContentLineageFromPayload(c, body, "ingress_ws_http_bridge_invalid_encrypted_lineage_mark", account.ID, turn, lineageMemory)
-					lineageMemory.close()
-					if lineageMemory != nil && lineageMemory.err != nil {
+					if lineageErr := markLineage(); lineageErr != nil {
 						// The attempt has already been sent: reuse the bounded
 						// usage drain instead of abandoning its real terminal.
-						stopForMemory(lineageMemory.err)
+						stopForMemory(lineageErr)
 					}
 				}
 			}
@@ -1480,7 +1575,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			commitStagedMessages := !stageBeforeSemanticOutput ||
 				startsClientOutput ||
 				isOpenAIWSTerminalEvent(eventType)
-			if stageBeforeSemanticOutput && !commitStagedMessages && !isKeepalive {
+			stageMessage := stageBeforeSemanticOutput && !commitStagedMessages && !isKeepalive
+			if stageMessage {
 				if pendingClientMessageBytes+int64(len(clientMessage)) > openAIFirstOutputStageMaxBytes {
 					return nil, s.newOpenAIStreamFailoverError(
 						c,
@@ -1505,15 +1601,22 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 						}
 					}
 					if err != nil {
-						stopForMemory(err)
+						if wsBridgeExperiment.stagePassthrough {
+							// Deliver what is staged plus this message and stop
+							// staging; this gives up silent account failover.
+							stageMessage = false
+						} else {
+							stopForMemory(err)
+						}
 					}
 				} else {
 					pendingClientMessages = append(pendingClientMessages, append([]byte(nil), clientMessage...))
 				}
-				if localMemoryErr == nil {
+				if stageMessage && localMemoryErr == nil {
 					pendingClientMessageBytes += int64(len(clientMessage))
 				}
-			} else {
+			}
+			if !stageMessage {
 				// Keep the client connection alive without committing this attempt
 				// or exposing its staged lifecycle metadata.
 				var messages []json.RawMessage

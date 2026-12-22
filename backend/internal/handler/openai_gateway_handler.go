@@ -2836,7 +2836,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	wsConn.SetReadLimit(clientReadLimit)
 	var quotaHintOnce sync.Once
 	recordQuotaFailure := func(err error) {
-		if service.IsWSConnectionOrUserBudgetExceeded(err) {
+		if service.ShouldHintWSQuotaFallback(err) {
 			quotaHintOnce.Do(func() { h.gatewayService.MarkWSQuotaFallback(c) })
 		}
 	}
@@ -4000,7 +4000,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		if standardMode {
-			hooks.BeforeForward = func(turn int, payload []byte, originalModel string) error {
+			reserveForward := func(turn int, payload []byte, bodyBytes int, originalModel string) error {
 				rec := logicalAdmission.snapshot()
 				if rec.number != attemptBase+turn || rec.key == nil || !rec.checked {
 					return rejectAdmission(503, "billing_service_error", "Generation authorization unavailable", 0, false)
@@ -4013,6 +4013,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					estimateModel = originalModel
 				}
 				estimate := tokenInflightEstimate(estimateModel, payload)
+				estimate.BodyBytes = bodyBytes
 				estimate.ImageOutput = rec.imageOutput
 				resCtx, done, err := reserveInflightBalanceCtx(rec.pricingCtx, h.billingCacheService, h.gatewayService, rec.key, rec.subscription, estimate)
 				if err != nil {
@@ -4022,6 +4023,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				logicalAdmission.save(rec)
 				return nil
 			}
+			hooks.BeforeForward = func(turn int, payload []byte, originalModel string) error {
+				return reserveForward(turn, payload, len(payload), originalModel)
+			}
+			hooks.BeforeForwardSized = reserveForward
 		}
 
 		wsFirstMessage := wsAttemptMessage

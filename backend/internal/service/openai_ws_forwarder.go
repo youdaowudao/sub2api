@@ -307,6 +307,10 @@ type OpenAIWSIngressHooks struct {
 	BeforeRequestWithOwner func(turn int, payload []byte, originalModel string, owner *pkghttputil.WSBodyMemoryOwner) error
 	// BeforeForward reserves the already-authorized logical turn from the actual outgoing input.
 	BeforeForward func(turn int, payload []byte, originalModel string) error
+	// BeforeForwardSized replaces BeforeForward when the bridge never joins the
+	// outgoing body: skeleton has every top-level field with an empty input and
+	// bodyBytes is the joined length.
+	BeforeForwardSized func(turn int, skeleton []byte, bodyBytes int, originalModel string) error
 	// MapRequestModel resolves the current turn's client model to the model
 	// that must be written into the upstream response.create frame.
 	MapRequestModel func(turn int, originalModel string) (string, error)

@@ -64,8 +64,20 @@ func wsRawItemNeedsNormalization(item []byte) bool {
 // wsEncodeRawInput writes the edited envelope and immediately splices the
 // retained or converted input items into one final allocation.
 func wsEncodeRawInput(body map[string]any, items []any, mem *wsMaterializer, htmlEscape bool, splices ...openAIRawInputSplice) ([]byte, error) {
-	if _, err := mem.reserveText(int64(len(items)) * 16); err != nil {
+	envelope, rawItems, err := wsEncodeRawInputParts(body, items, mem, htmlEscape)
+	if err != nil {
 		return nil, err
+	}
+	input := gjson.Get(openAIWSPayloadStringView(envelope), "input")
+	out := replaceOpenAIRawInputWithSplices(envelope, input, rawItems, splices, mem)
+	return out, mem.err
+}
+
+// wsEncodeRawInputParts encodes the envelope with an empty input and each item
+// separately, without joining them.
+func wsEncodeRawInputParts(body map[string]any, items []any, mem *wsMaterializer, htmlEscape bool) ([]byte, []string, error) {
+	if _, err := mem.reserveText(int64(len(items)) * 16); err != nil {
+		return nil, nil, err
 	}
 	rawItems := make([]string, len(items))
 	for i, item := range items {
@@ -81,7 +93,7 @@ func wsEncodeRawInput(body map[string]any, items []any, mem *wsMaterializer, htm
 			encoded, err = mem.encode(item)
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		rawItems[i] = openAIWSPayloadStringView(encoded)
 	}
@@ -94,11 +106,9 @@ func wsEncodeRawInput(body map[string]any, items []any, mem *wsMaterializer, htm
 		envelope, err = mem.encode(body)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	input := gjson.Get(openAIWSPayloadStringView(envelope), "input")
-	out := replaceOpenAIRawInputWithSplices(envelope, input, rawItems, splices, mem)
-	return out, mem.err
+	return envelope, rawItems, mem.err
 }
 
 // wsRawToolOutput keeps standard, unmodified content parts as views of the
