@@ -1,0 +1,1411 @@
+# 入口	方法	路径	处理函数	归谁用	说明
+http	DELETE	/api/v1/admin/accounts/:id	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	DELETE	/api/v1/admin/accounts/:id/ollama-cloud-usage/session	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	DELETE	/api/v1/admin/accounts/:id/temp-unschedulable	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	DELETE	/api/v1/admin/affiliates/users/:user_id	admin.(*AffiliateHandler).ClearUserSettings-fm	主站	管理后台
+http	DELETE	/api/v1/admin/announcements/:id	admin.(*AnnouncementHandler).Delete-fm	主站	管理后台
+http	DELETE	/api/v1/admin/backups/:id	admin.(*BackupHandler).DeleteBackup-fm	主站	管理后台
+http	DELETE	/api/v1/admin/channel-monitor-templates/:id	admin.(*ChannelMonitorRequestTemplateHandler).Delete-fm	主站	管理后台
+http	DELETE	/api/v1/admin/channel-monitors/:id	admin.(*ChannelMonitorHandler).Delete-fm	主站	管理后台
+http	DELETE	/api/v1/admin/channels/:id	admin.(*ChannelHandler).Delete-fm	主站	管理后台
+http	DELETE	/api/v1/admin/data-management/s3/profiles/:profile_id	admin.(*DataManagementHandler).DeleteS3Profile-fm	主站	管理后台
+http	DELETE	/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id	admin.(*DataManagementHandler).DeleteSourceProfile-fm	主站	管理后台
+http	DELETE	/api/v1/admin/error-passthrough-rules/:id	admin.(*ErrorPassthroughHandler).Delete-fm	主站	管理后台
+http	DELETE	/api/v1/admin/groups/:id	admin.(*GroupHandler).Delete-fm	主站	管理后台
+http	DELETE	/api/v1/admin/groups/:id/composite-routes/:route_id	admin.(*GroupHandler).DeleteCompositeRoute-fm	主站	管理后台
+http	DELETE	/api/v1/admin/groups/:id/rate-multipliers	admin.(*GroupHandler).ClearGroupRateMultipliers-fm	主站	管理后台
+http	DELETE	/api/v1/admin/groups/:id/rpm-overrides	admin.(*GroupHandler).ClearGroupRPMOverrides-fm	主站	管理后台
+http	DELETE	/api/v1/admin/ops/alert-rules/:id	admin.(*OpsHandler).DeleteAlertRule-fm	主站	管理后台
+http	DELETE	/api/v1/admin/payment/plans/:id	admin.(*PaymentHandler).DeletePlan-fm	主站	管理后台
+http	DELETE	/api/v1/admin/payment/providers/:id	admin.(*PaymentHandler).DeleteProvider-fm	主站	管理后台
+http	DELETE	/api/v1/admin/plugins/:id	admin.(*PluginHandler).Delete-fm	主站	管理后台
+http	DELETE	/api/v1/admin/promo-codes/:id	admin.(*PromoHandler).Delete-fm	主站	管理后台
+http	DELETE	/api/v1/admin/prompt-audit/events/:id	securityaudit.(*PromptAdminHandler).DeleteEvent-fm	主站	管理后台
+http	DELETE	/api/v1/admin/proxies/:id	admin.(*ProxyHandler).Delete-fm	主站	管理后台
+http	DELETE	/api/v1/admin/redeem-codes/:id	admin.(*RedeemHandler).Delete-fm	主站	管理后台
+http	DELETE	/api/v1/admin/risk-control/hashes	admin.(*ContentModerationHandler).DeleteFlaggedHash-fm	主站	管理后台
+http	DELETE	/api/v1/admin/risk-control/hashes/all	admin.(*ContentModerationHandler).ClearFlaggedHashes-fm	主站	管理后台
+http	DELETE	/api/v1/admin/scheduled-test-plans/:id	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	DELETE	/api/v1/admin/settings/admin-api-key	admin.(*SettingHandler).DeleteAdminAPIKey-fm	主站	管理后台
+http	DELETE	/api/v1/admin/settings/admin-api-keys/:id	admin.(*SettingHandler).RevokeScopedAdminKey-fm	主站	管理后台
+http	DELETE	/api/v1/admin/settings/admin-api-keys/:id/record	admin.(*SettingHandler).DeleteScopedAdminKeyRecord-fm	主站	管理后台
+http	DELETE	/api/v1/admin/settings/user-account-blocks/:user_id/:account_id	admin.(*SettingHandler).DeleteUserAccountBlock-fm	主站	管理后台
+http	DELETE	/api/v1/admin/subscriptions/:id	admin.(*SubscriptionHandler).Revoke-fm	主站	管理后台
+http	DELETE	/api/v1/admin/tls-fingerprint-profiles/:id	admin.(*TLSFingerprintProfileHandler).Delete-fm	主站	管理后台
+http	DELETE	/api/v1/admin/user-attributes/:id	admin.(*UserAttributeHandler).DeleteDefinition-fm	主站	管理后台
+http	DELETE	/api/v1/admin/users/:id	admin.(*UserHandler).Delete-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	DELETE	/api/v1/keys/:id	handler.(*APIKeyHandler).Delete-fm	都能用	阶段2，和本站分组一起开。只管自己的 Key；服务端核对所选分组是本站开放的，倍率换成本站售价；站长停用的 Key，客户不能自己启用、换分组
+http	DELETE	/api/v1/mcp	gin.WrapH.func1	主站	分站不开 MCP
+http	DELETE	/api/v1/user/account-bindings/:provider	handler.(*UserHandler).UnbindIdentity-fm	主站	会登记主站身份，还可能触发首次绑定赠送；分站换邮箱另做
+http	DELETE	/api/v1/user/mcp/grants/:id	handler.(*MCPOAuthHandler).RevokeGrant-fm	主站	分站不开 MCP
+http	DELETE	/api/v1/user/notify-email	handler.(*UserHandler).RemoveNotifyEmail-fm	都能用	阶段4。用站长邮箱发，凭证写明站号
+http	DELETE	/api/v1/user/passkeys/:id	handler.(*PasskeyHandler).Delete-fm	主站	全站只认一个域名，分站先不开
+http	DELETE	/api/v3/contents/generations/tasks/:task_id	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	DELETE	/contents/generations/tasks/:task_id	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	DELETE	/custom-voices/:voice_id	routes.RegisterGatewayRoutes.func41	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	DELETE	/files/:file_id	handler.(*OpenAIGatewayHandler).DeleteVideoFile-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	DELETE	/v1/contents/generations/tasks/:task_id	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	DELETE	/v1/custom-voices/:voice_id	routes.RegisterGatewayRoutes.func25	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	DELETE	/v1/files/:file_id	handler.(*OpenAIGatewayHandler).DeleteVideoFile-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	DELETE	/v1/images/batches/:id	handler.(*BatchImageHandler).DeleteRecord-fm	都能用	阶段2先接 api 地址和计费，提交时冻结两种价格；www 到阶段6随批量生图页面放行
+http	DELETE	/v1/images/batches/:id/outputs	handler.(*BatchImageHandler).DeleteOutputs-fm	都能用	阶段2先接 api 地址和计费，提交时冻结两种价格；www 到阶段6随批量生图页面放行
+http	DELETE	/v1beta/cachedContents/:cacheID	handler.(*GatewayHandler).GeminiCachedContentsDelete-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	DELETE	/v3/contents/generations/tasks/:task_id	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/.well-known/oauth-authorization-server	handler.(*MCPOAuthHandler).AuthorizationMetadata-fm	主站	MCP 授权用；分站不开 MCP
+http	GET	/.well-known/oauth-protected-resource	handler.(*MCPOAuthHandler).ResourceMetadata-fm	主站	MCP 授权用；分站不开 MCP
+http	GET	/.well-known/oauth-protected-resource/api/v1/mcp	handler.(*MCPOAuthHandler).ResourceMetadata-fm	主站	MCP 授权用；分站不开 MCP
+http	GET	/antigravity/models	handler.(*GatewayHandler).AntigravityModels-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/antigravity/v1/models	handler.(*GatewayHandler).AntigravityModels-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/antigravity/v1/usage	handler.(*GatewayHandler).Usage-fm	都能用	阶段2。金额是本站售价
+http	GET	/antigravity/v1beta/models	handler.(*GatewayHandler).GeminiV1BetaListModels-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/antigravity/v1beta/models/:model	handler.(*GatewayHandler).GeminiV1BetaGetModel-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/api/v1/admin/accounts	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id/claude/reset-credits	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id/grok-media-eligibility	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id/models	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id/ollama-cloud-usage	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id/opencode-go-usage	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id/scheduled-test-plans	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id/stats	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id/temp-unschedulable	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id/today-stats	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id/usage	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/:id/whitelist-test-run	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/antigravity/default-model-mapping	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/accounts/data	admin.(*AccountHandler).ExportData-fm	主站	管理后台
+http	GET	/api/v1/admin/accounts/ollama-cloud-usage/settings	admin.(*AccountHandler).GetOllamaCloudUsageSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/accounts/opencode-go-usage/settings	admin.(*AccountHandler).GetOpenCodeGoUsageSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/accounts/upstream-billing-probe/settings	admin.(*AccountHandler).GetUpstreamBillingProbeSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/accounts/upstream-billing-rates	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/affiliates/invites	admin.(*AffiliateHandler).ListInviteRecords-fm	主站	管理后台
+http	GET	/api/v1/admin/affiliates/rebates	admin.(*AffiliateHandler).ListRebateRecords-fm	主站	管理后台
+http	GET	/api/v1/admin/affiliates/transfers	admin.(*AffiliateHandler).ListTransferRecords-fm	主站	管理后台
+http	GET	/api/v1/admin/affiliates/users	admin.(*AffiliateHandler).ListUsers-fm	主站	管理后台
+http	GET	/api/v1/admin/affiliates/users/:user_id/overview	admin.(*AffiliateHandler).GetUserOverview-fm	主站	管理后台
+http	GET	/api/v1/admin/affiliates/users/lookup	admin.(*AffiliateHandler).LookupUsers-fm	主站	管理后台
+http	GET	/api/v1/admin/announcements	admin.(*AnnouncementHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/announcements/:id	admin.(*AnnouncementHandler).GetByID-fm	主站	管理后台
+http	GET	/api/v1/admin/announcements/:id/read-status	admin.(*AnnouncementHandler).ListReadStatus-fm	主站	管理后台
+http	GET	/api/v1/admin/audit-logs	admin.(*AuditLogHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/audit-logs/:id	admin.(*AuditLogHandler).Get-fm	主站	管理后台
+http	GET	/api/v1/admin/audit-logs/ip-related-users	admin.(*AuditLogHandler).ListIPRelatedUsers-fm	主站	管理后台
+http	GET	/api/v1/admin/backups	admin.(*BackupHandler).ListBackups-fm	主站	管理后台
+http	GET	/api/v1/admin/backups/:id	admin.(*BackupHandler).GetBackup-fm	主站	管理后台
+http	GET	/api/v1/admin/backups/:id/download-url	admin.(*BackupHandler).GetDownloadURL-fm	主站	管理后台
+http	GET	/api/v1/admin/backups/image-storage	admin.(*BackupHandler).GetImageStorageConfig-fm	主站	管理后台
+http	GET	/api/v1/admin/backups/reference-media	admin.(*ReferenceMediaAdminHandler).Get-fm	主站	管理后台
+http	GET	/api/v1/admin/backups/s3-config	admin.(*BackupHandler).GetS3Config-fm	主站	管理后台
+http	GET	/api/v1/admin/backups/schedule	admin.(*BackupHandler).GetSchedule-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitor-templates	admin.(*ChannelMonitorRequestTemplateHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitor-templates/:id	admin.(*ChannelMonitorRequestTemplateHandler).Get-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitor-templates/:id/monitors	admin.(*ChannelMonitorRequestTemplateHandler).AssociatedMonitors-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitor-v2/config	handler.(*ChannelMonitorV2Handler).GetConfig-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitor-v2/dimensions	handler.(*ChannelMonitorV2Handler).Dimensions-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitor-v2/errors	handler.(*ChannelMonitorV2Handler).Errors-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitor-v2/matrix	handler.(*ChannelMonitorV2Handler).AdminMatrix-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitor-v2/models	handler.(*ChannelMonitorV2Handler).AdminModels-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitor-v2/snapshot	handler.(*ChannelMonitorV2Handler).AdminSnapshot-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitor-v2/users	handler.(*ChannelMonitorV2Handler).AdminUsers-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitors	admin.(*ChannelMonitorHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitors/:id	admin.(*ChannelMonitorHandler).Get-fm	主站	管理后台
+http	GET	/api/v1/admin/channel-monitors/:id/history	admin.(*ChannelMonitorHandler).History-fm	主站	管理后台
+http	GET	/api/v1/admin/channels	admin.(*ChannelHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/channels/:id	admin.(*ChannelHandler).GetByID-fm	主站	管理后台
+http	GET	/api/v1/admin/channels/model-pricing	admin.(*ChannelHandler).GetModelDefaultPricing-fm	主站	管理后台
+http	GET	/api/v1/admin/channels/pricing/sync-models	admin.(*ChannelHandler).SyncPricingModels-fm	主站	管理后台
+http	GET	/api/v1/admin/checkin/config	admin.(*CheckinHandler).GetConfig-fm	主站	管理后台
+http	GET	/api/v1/admin/checkin/ips	admin.(*CheckinHandler).IPs-fm	主站	管理后台
+http	GET	/api/v1/admin/checkin/overview	admin.(*CheckinHandler).Overview-fm	主站	管理后台
+http	GET	/api/v1/admin/checkin/records	admin.(*CheckinHandler).Records-fm	主站	管理后台
+http	GET	/api/v1/admin/checkin/users	admin.(*CheckinHandler).Users-fm	主站	管理后台
+http	GET	/api/v1/admin/cn-providers/accounts/:id/balance	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/cn-providers/accounts/:id/quota	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/dashboard/api-keys-trend	admin.(*DashboardHandler).GetAPIKeyUsageTrend-fm	主站	管理后台
+http	GET	/api/v1/admin/dashboard/groups	admin.(*DashboardHandler).GetGroupStats-fm	主站	管理后台
+http	GET	/api/v1/admin/dashboard/models	admin.(*DashboardHandler).GetModelStats-fm	主站	管理后台
+http	GET	/api/v1/admin/dashboard/realtime	admin.(*DashboardHandler).GetRealtimeMetrics-fm	主站	管理后台
+http	GET	/api/v1/admin/dashboard/snapshot-v2	admin.(*DashboardHandler).GetSnapshotV2-fm	主站	管理后台
+http	GET	/api/v1/admin/dashboard/stats	admin.(*DashboardHandler).GetStats-fm	主站	管理后台
+http	GET	/api/v1/admin/dashboard/trend	admin.(*DashboardHandler).GetUsageTrend-fm	主站	管理后台
+http	GET	/api/v1/admin/dashboard/user-breakdown	admin.(*DashboardHandler).GetUserBreakdown-fm	主站	管理后台
+http	GET	/api/v1/admin/dashboard/users-ranking	admin.(*DashboardHandler).GetUserSpendingRanking-fm	主站	管理后台
+http	GET	/api/v1/admin/dashboard/users-trend	admin.(*DashboardHandler).GetUserUsageTrend-fm	主站	管理后台
+http	GET	/api/v1/admin/dashboard/ws-ingress-runtime	admin.(*OpsHandler).GetWSIngressRuntime-fm	主站	管理后台
+http	GET	/api/v1/admin/data-management/agent/health	admin.(*DataManagementHandler).GetAgentHealth-fm	主站	管理后台
+http	GET	/api/v1/admin/data-management/backups	admin.(*DataManagementHandler).ListBackupJobs-fm	主站	管理后台
+http	GET	/api/v1/admin/data-management/backups/:job_id	admin.(*DataManagementHandler).GetBackupJob-fm	主站	管理后台
+http	GET	/api/v1/admin/data-management/config	admin.(*DataManagementHandler).GetConfig-fm	主站	管理后台
+http	GET	/api/v1/admin/data-management/s3/profiles	admin.(*DataManagementHandler).ListS3Profiles-fm	主站	管理后台
+http	GET	/api/v1/admin/data-management/sources/:source_type/profiles	admin.(*DataManagementHandler).ListSourceProfiles-fm	主站	管理后台
+http	GET	/api/v1/admin/error-passthrough-rules	admin.(*ErrorPassthroughHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/error-passthrough-rules/:id	admin.(*ErrorPassthroughHandler).GetByID-fm	主站	管理后台
+http	GET	/api/v1/admin/fork/email-signup-filter	admin.(*ForkEmailSignupFilterHandler).Get-fm	主站	管理后台
+http	GET	/api/v1/admin/gemini/oauth/capabilities	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/grok/accounts/:id/quota	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/grok/oauth/capabilities	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/grok/runtime-sanity	admin.(*GrokOAuthHandler).RuntimeSanity-fm	主站	管理后台
+http	GET	/api/v1/admin/groups	admin.(*GroupHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/:id	admin.(*GroupHandler).GetByID-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/:id/api-keys	admin.(*GroupHandler).GetGroupAPIKeys-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/:id/composite-routes	admin.(*GroupHandler).ListCompositeRoutes-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/:id/deletion-preview	admin.(*GroupHandler).GetDeletionPreview-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/:id/model-allowlist-candidates	admin.(*GroupHandler).GetGroupModelAllowlistCandidates-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/:id/rate-multipliers	admin.(*GroupHandler).GetGroupRateMultipliers-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/:id/stats	admin.(*GroupHandler).GetStats-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/:id/subscriptions	admin.(*SubscriptionHandler).ListByGroup-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/:id/test-models	admin.(*GroupHandler).GroupTestModels.func1	主站	管理后台
+http	GET	/api/v1/admin/groups/all	admin.(*GroupHandler).GetAll-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/capacity-summary	admin.(*GroupHandler).GetCapacitySummary-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/live-capability	admin.(*GroupHandler).GetLiveCapability-fm	主站	管理后台
+http	GET	/api/v1/admin/groups/usage-summary	admin.(*GroupHandler).GetUsageSummary-fm	主站	管理后台
+http	GET	/api/v1/admin/openai/accounts/:id/quota	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/ops/account-availability	admin.(*OpsHandler).GetAccountAvailability-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/advanced-settings	admin.(*OpsHandler).GetAdvancedSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/alert-events	admin.(*OpsHandler).ListAlertEvents-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/alert-events/:id	admin.(*OpsHandler).GetAlertEvent-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/alert-rules	admin.(*OpsHandler).ListAlertRules-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/auth-cache-invalidation/health	admin.(*OpsHandler).GetAuthCacheInvalidationHealth-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/concurrency	admin.(*OpsHandler).GetConcurrencyStats-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/dashboard/error-distribution	admin.(*OpsHandler).GetDashboardErrorDistribution-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/dashboard/error-trend	admin.(*OpsHandler).GetDashboardErrorTrend-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/dashboard/latency-histogram	admin.(*OpsHandler).GetDashboardLatencyHistogram-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/dashboard/openai-token-stats	admin.(*OpsHandler).GetDashboardOpenAITokenStats-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/dashboard/overview	admin.(*OpsHandler).GetDashboardOverview-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/dashboard/snapshot-v2	admin.(*OpsHandler).GetDashboardSnapshotV2-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/dashboard/throughput-trend	admin.(*OpsHandler).GetDashboardThroughputTrend-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/email-notification/config	admin.(*OpsHandler).GetEmailNotificationConfig-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/error-records	admin.(*OpsHandler).ListErrorRecords-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/error-records/:representative_id/members	admin.(*OpsHandler).ListErrorRecordMembers-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/errors	admin.(*OpsHandler).GetErrorLogs-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/errors/:id	admin.(*OpsHandler).GetErrorLogByID-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/ingress-rejections	admin.(*OpsHandler).ListIngressRejects-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/ingress-rejections/health	admin.(*OpsHandler).GetIngressRejectHealth-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/realtime-traffic	admin.(*OpsHandler).GetRealtimeTrafficSummary-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/request-errors	admin.(*OpsHandler).ListRequestErrors-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/request-errors/:id	admin.(*OpsHandler).GetRequestError-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/request-errors/:id/upstream-errors	admin.(*OpsHandler).ListRequestErrorUpstreamErrors-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/requests	admin.(*OpsHandler).ListRequestDetails-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/runtime/alert	admin.(*OpsHandler).GetAlertRuntimeSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/runtime/logging	admin.(*OpsHandler).GetRuntimeLogConfig-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/settings/metric-thresholds	admin.(*OpsHandler).GetMetricThresholds-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/system-logs	admin.(*OpsHandler).ListSystemLogs-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/system-logs/health	admin.(*OpsHandler).GetSystemLogIngestionHealth-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/upstream-errors	admin.(*OpsHandler).ListUpstreamErrors-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/upstream-errors/:id	admin.(*OpsHandler).GetUpstreamError-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/user-concurrency	admin.(*OpsHandler).GetUserConcurrencyStats-fm	主站	管理后台
+http	GET	/api/v1/admin/ops/ws/qps	admin.(*OpsHandler).QPSWSHandler-fm	主站	管理后台
+http	GET	/api/v1/admin/payment/config	admin.(*PaymentHandler).GetConfig-fm	主站	管理后台
+http	GET	/api/v1/admin/payment/dashboard	admin.(*PaymentHandler).GetDashboard-fm	主站	管理后台
+http	GET	/api/v1/admin/payment/orders	admin.(*PaymentHandler).ListOrders-fm	主站	管理后台
+http	GET	/api/v1/admin/payment/orders/:id	admin.(*PaymentHandler).GetOrderDetail-fm	主站	管理后台
+http	GET	/api/v1/admin/payment/plans	admin.(*PaymentHandler).ListPlans-fm	主站	管理后台
+http	GET	/api/v1/admin/payment/providers	admin.(*PaymentHandler).ListProviders-fm	主站	管理后台
+http	GET	/api/v1/admin/plugins	admin.(*PluginHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/plugins/:id	admin.(*PluginHandler).Get-fm	主站	管理后台
+http	GET	/api/v1/admin/plugins/:id/config	admin.(*PluginHandler).GetConfig-fm	主站	管理后台
+http	GET	/api/v1/admin/plugins/:id/status	admin.(*PluginHandler).Status-fm	主站	管理后台
+http	GET	/api/v1/admin/promo-codes	admin.(*PromoHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/promo-codes/:id	admin.(*PromoHandler).GetByID-fm	主站	管理后台
+http	GET	/api/v1/admin/promo-codes/:id/usages	admin.(*PromoHandler).GetUsages-fm	主站	管理后台
+http	GET	/api/v1/admin/prompt-audit/config	securityaudit.(*PromptAdminHandler).GetConfig-fm	主站	管理后台
+http	GET	/api/v1/admin/prompt-audit/events	securityaudit.(*PromptAdminHandler).ListEvents-fm	主站	管理后台
+http	GET	/api/v1/admin/prompt-audit/events/:id	securityaudit.(*PromptAdminHandler).GetEvent-fm	主站	管理后台
+http	GET	/api/v1/admin/prompt-audit/runtime	securityaudit.(*PromptAdminHandler).GetRuntime-fm	主站	管理后台
+http	GET	/api/v1/admin/proxies	admin.(*ProxyHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/proxies/:id	admin.(*ProxyHandler).GetByID-fm	主站	管理后台
+http	GET	/api/v1/admin/proxies/:id/accounts	admin.(*ProxyHandler).GetProxyAccounts-fm	主站	管理后台
+http	GET	/api/v1/admin/proxies/:id/stats	admin.(*ProxyHandler).GetStats-fm	主站	管理后台
+http	GET	/api/v1/admin/proxies/all	admin.(*ProxyHandler).GetAll-fm	主站	管理后台
+http	GET	/api/v1/admin/proxies/data	admin.(*ProxyHandler).ExportData-fm	主站	管理后台
+http	GET	/api/v1/admin/redeem-codes	admin.(*RedeemHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/redeem-codes/:id	admin.(*RedeemHandler).GetByID-fm	主站	管理后台
+http	GET	/api/v1/admin/redeem-codes/export	admin.(*RedeemHandler).Export-fm	主站	管理后台
+http	GET	/api/v1/admin/redeem-codes/stats	admin.(*RedeemHandler).GetStats-fm	主站	管理后台
+http	GET	/api/v1/admin/risk-control/config	admin.(*ContentModerationHandler).GetConfig-fm	主站	管理后台
+http	GET	/api/v1/admin/risk-control/logs	admin.(*ContentModerationHandler).ListLogs-fm	主站	管理后台
+http	GET	/api/v1/admin/risk-control/status	admin.(*ContentModerationHandler).GetStatus-fm	主站	管理后台
+http	GET	/api/v1/admin/scheduled-test-plans/:id/results	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/settings	admin.(*SettingHandler).GetSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/admin-api-key	admin.(*SettingHandler).GetAdminAPIKey-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/admin-api-keys	admin.(*SettingHandler).ListScopedAdminKeys-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/beta-policy	admin.(*SettingHandler).GetBetaPolicySettings-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/email-templates	admin.(*SettingHandler).ListEmailTemplates-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/email-templates/:event/:locale	admin.(*SettingHandler).GetEmailTemplate-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/global-access-ip-blacklist	admin.(*SettingHandler).GetGlobalAccessIPBlacklist-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/openai-images-oauth-unavailable-cooldown	admin.(*SettingHandler).GetOpenAIImagesOAuthUnavailableCooldownSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/overload-cooldown	admin.(*SettingHandler).GetOverloadCooldownSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/panel-rate-limit	admin.(*SettingHandler).GetPanelRateLimitSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/rate-limit-429-cooldown	admin.(*SettingHandler).GetRateLimit429CooldownSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/rectifier	admin.(*SettingHandler).GetRectifierSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/registration-email-blacklist	admin.(*SettingHandler).GetRegistrationEmailBlacklist-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/registration-ip-blacklist	admin.(*SettingHandler).GetRegistrationIPBlacklist-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/stream-timeout	admin.(*SettingHandler).GetStreamTimeoutSettings-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/user-account-blocks	admin.(*SettingHandler).ListUserAccountBlocks-fm	主站	管理后台
+http	GET	/api/v1/admin/settings/web-search-emulation	admin.(*SettingHandler).GetWebSearchEmulationConfig-fm	主站	管理后台
+http	GET	/api/v1/admin/subscriptions	admin.(*SubscriptionHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/subscriptions/:id	admin.(*SubscriptionHandler).GetByID-fm	主站	管理后台
+http	GET	/api/v1/admin/subscriptions/:id/progress	admin.(*SubscriptionHandler).GetProgress-fm	主站	管理后台
+http	GET	/api/v1/admin/system/check-updates	admin.(*SystemHandler).CheckUpdates-fm	主站	管理后台
+http	GET	/api/v1/admin/system/rollback-versions	admin.(*SystemHandler).GetRollbackVersions-fm	主站	管理后台
+http	GET	/api/v1/admin/system/version	admin.(*SystemHandler).GetVersion-fm	主站	管理后台
+http	GET	/api/v1/admin/tls-fingerprint-profiles	admin.(*TLSFingerprintProfileHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/tls-fingerprint-profiles/:id	admin.(*TLSFingerprintProfileHandler).GetByID-fm	主站	管理后台
+http	GET	/api/v1/admin/usage	admin.(*UsageHandler).List-fm	主站	管理后台
+http	GET	/api/v1/admin/usage/cache-hit-rate	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/usage/cleanup-tasks	admin.(*UsageHandler).ListCleanupTasks-fm	主站	管理后台
+http	GET	/api/v1/admin/usage/running	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/usage/search-api-keys	admin.(*UsageHandler).SearchAPIKeys-fm	主站	管理后台
+http	GET	/api/v1/admin/usage/search-users	admin.(*UsageHandler).SearchUsers-fm	主站	管理后台
+http	GET	/api/v1/admin/usage/stats	admin.(*UsageHandler).Stats-fm	主站	管理后台
+http	GET	/api/v1/admin/user-attributes	admin.(*UserAttributeHandler).ListDefinitions-fm	主站	管理后台
+http	GET	/api/v1/admin/users	admin.(*UserHandler).List-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	GET	/api/v1/admin/users/:id	admin.(*UserHandler).GetByID-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	GET	/api/v1/admin/users/:id/api-keys	admin.(*UserHandler).GetUserAPIKeys-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	GET	/api/v1/admin/users/:id/attributes	admin.(*UserAttributeHandler).GetUserAttributes-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	GET	/api/v1/admin/users/:id/balance-history	admin.(*UserHandler).GetBalanceHistory-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	GET	/api/v1/admin/users/:id/inviter	admin.(*UserHandler).GetInviter-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	GET	/api/v1/admin/users/:id/platform-quotas	admin.(*UserHandler).GetUserPlatformQuotas-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	GET	/api/v1/admin/users/:id/rpm-status	admin.(*UserHandler).GetUserRPMStatus-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	GET	/api/v1/admin/users/:id/subscriptions	admin.(*SubscriptionHandler).ListByUser-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	GET	/api/v1/admin/users/:id/usage	admin.(*UserHandler).GetUserUsage-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	GET	/api/v1/admin/video-models	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/video-models/repair-accounts	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/admin/video-success	handler.(*ModelPlazaHandler).VideoSuccessSource-fm	主站	管理后台
+http	GET	/api/v1/admin/video-tasks	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	GET	/api/v1/announcements	handler.(*AnnouncementHandler).List-fm	都能用	阶段5。只看本站公告，接好以前分站打不开
+http	GET	/api/v1/auth/me	handler.(*AuthHandler).GetCurrentUser-fm	都能用	阶段1。凭证里的站号要等于正在打开的站
+http	GET	/api/v1/auth/oauth/dingtalk/bind/start	routes.RegisterAuthRoutes.func4	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/dingtalk/callback	handler.(*AuthHandler).DingTalkOAuthCallback-fm	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/dingtalk/start	handler.(*AuthHandler).DingTalkOAuthStart-fm	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/github/callback	handler.(*AuthHandler).GitHubOAuthCallback-fm	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/github/start	handler.(*AuthHandler).GitHubOAuthStart-fm	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/google/callback	handler.(*AuthHandler).GoogleOAuthCallback-fm	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/google/start	handler.(*AuthHandler).GoogleOAuthStart-fm	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/linuxdo/bind/start	routes.RegisterAuthRoutes.func1	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/linuxdo/callback	handler.(*AuthHandler).LinuxDoOAuthCallback-fm	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/linuxdo/start	handler.(*AuthHandler).LinuxDoOAuthStart-fm	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/oidc/bind/start	routes.RegisterAuthRoutes.func3	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/oidc/callback	handler.(*AuthHandler).OIDCOAuthCallback-fm	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/oidc/start	handler.(*AuthHandler).OIDCOAuthStart-fm	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/wechat/bind/start	routes.RegisterAuthRoutes.func2	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/wechat/callback	handler.(*AuthHandler).WeChatOAuthCallback-fm	主站	分站不开第三方登录
+http	GET	/api/v1/auth/oauth/wechat/payment/callback	handler.(*AuthHandler).WeChatPaymentOAuthCallback-fm	主站	微信里付款要跳到主站域名；分站怎么付在阶段3定
+http	GET	/api/v1/auth/oauth/wechat/payment/start	handler.(*AuthHandler).WeChatPaymentOAuthStart-fm	主站	微信里付款要跳到主站域名；分站怎么付在阶段3定
+http	GET	/api/v1/auth/oauth/wechat/start	handler.(*AuthHandler).WeChatOAuthStart-fm	主站	分站不开第三方登录
+http	GET	/api/v1/channel-monitor-v2/dimensions	handler.(*ChannelMonitorV2Handler).Dimensions-fm	都能用	阶段6。里面混着别人的排名和错误，做好分站版以前分站打不开
+http	GET	/api/v1/channel-monitor-v2/errors	handler.(*ChannelMonitorV2Handler).Errors-fm	都能用	阶段6。里面混着别人的排名和错误，做好分站版以前分站打不开
+http	GET	/api/v1/channel-monitor-v2/matrix	handler.(*ChannelMonitorV2Handler).Matrix-fm	都能用	阶段6。里面混着别人的排名和错误，做好分站版以前分站打不开
+http	GET	/api/v1/channel-monitor-v2/models	handler.(*ChannelMonitorV2Handler).Models-fm	都能用	阶段6。里面混着别人的排名和错误，做好分站版以前分站打不开
+http	GET	/api/v1/channel-monitor-v2/snapshot	handler.(*ChannelMonitorV2Handler).Snapshot-fm	都能用	阶段6。里面混着别人的排名和错误，做好分站版以前分站打不开
+http	GET	/api/v1/channel-monitor-v2/users	handler.(*ChannelMonitorV2Handler).Users-fm	都能用	阶段6。里面混着别人的排名和错误，做好分站版以前分站打不开
+http	GET	/api/v1/channel-monitors	handler.(*ChannelMonitorUserHandler).List-fm	都能用	阶段6。里面混着别人的排名和错误，做好分站版以前分站打不开
+http	GET	/api/v1/channel-monitors/:id/status	handler.(*ChannelMonitorUserHandler).GetStatus-fm	都能用	阶段6。里面混着别人的排名和错误，做好分站版以前分站打不开
+http	GET	/api/v1/channels/available	handler.(*AvailableChannelHandler).List-fm	主站	会带出主站价格；分站看阶段6的模型广场
+http	GET	/api/v1/groups/available	routes.RegisterUserRoutes.func1	都能用	阶段2。只给本站开放的分组，倍率换成本站售价
+http	GET	/api/v1/groups/rates	handler.(*APIKeyHandler).GetUserGroupRates-fm	都能用	阶段2。只给本站开放的分组，倍率换成本站售价
+http	GET	/api/v1/keys	handler.(*APIKeyHandler).List-fm	都能用	阶段2，和本站分组一起开。只管自己的 Key；服务端核对所选分组是本站开放的，倍率换成本站售价；站长停用的 Key，客户不能自己启用、换分组
+http	GET	/api/v1/keys/:id	handler.(*APIKeyHandler).GetByID-fm	都能用	阶段2，和本站分组一起开。只管自己的 Key；服务端核对所选分组是本站开放的，倍率换成本站售价；站长停用的 Key，客户不能自己启用、换分组
+http	GET	/api/v1/mcp	gin.WrapH.func1	主站	分站不开 MCP
+http	GET	/api/v1/model-plaza	handler.(*ModelPlazaHandler).Get-fm	都能用	阶段6。先只留本站开放的分组，再换成本站售价；没登录的访客也一样。接好以前分站打不开
+http	GET	/api/v1/pages	handler.(*PageHandler).ListPages-fm	主站	主站自己的自定义页面；分站教程另做
+http	GET	/api/v1/pages/:slug	handler.(*PageHandler).GetPageContent-fm	主站	主站自己的自定义页面；分站教程另做
+http	GET	/api/v1/pages/:slug/images/*filename	handler.(*PageHandler).ServePageImage-fm	主站	主站自己的自定义页面；分站教程另做
+http	GET	/api/v1/payment/checkout-info	handler.(*PaymentHandler).GetCheckoutInfo-fm	都能用	阶段3。只列本站能用的人民币充值方式，不能带出主站的套餐、赠送规则
+http	GET	/api/v1/payment/config	handler.(*PaymentHandler).GetPaymentConfig-fm	都能用	阶段3。只列本站能用的人民币充值方式，不能带出主站的套餐、赠送规则
+http	GET	/api/v1/payment/limits	handler.(*PaymentHandler).GetLimits-fm	都能用	阶段3。只列本站能用的人民币充值方式，不能带出主站的套餐、赠送规则
+http	GET	/api/v1/payment/orders/:id	handler.(*PaymentHandler).GetOrder-fm	都能用	阶段3。分站只许充值这一种，订单要核对站号和本人
+http	GET	/api/v1/payment/orders/my	handler.(*PaymentHandler).GetMyOrders-fm	都能用	阶段3。分站只许充值这一种，订单要核对站号和本人
+http	GET	/api/v1/payment/orders/refund-eligible-providers	handler.(*PaymentHandler).GetRefundEligibleProviders-fm	主站	分站不卖订阅，退款由人工处理
+http	GET	/api/v1/payment/plans	handler.(*PaymentHandler).GetPlans-fm	主站	分站不卖订阅，退款由人工处理
+http	GET	/api/v1/payment/webhook/easypay	handler.(*PaymentWebhookHandler).EasyPayNotify-fm	系统	支付平台回调，打到主站网址；按订单里记的种类和钱包入账。分站客户的到账邮件，阶段4接好站长邮箱以前不发
+http	GET	/api/v1/plugin-entry-ui/:id/:token/*path	admin.(*PluginHandler).ServeBusinessUIAsset-fm	主站	分站不开插件
+http	GET	/api/v1/plugin-ui/:token/*path	admin.(*PluginHandler).ServeUIAsset-fm	主站	分站不开插件
+http	GET	/api/v1/plugins/entries	admin.(*PluginHandler).ListEntries-fm	主站	分站不开插件
+http	GET	/api/v1/redeem/history	handler.(*RedeemHandler).GetHistory-fm	都能用	阶段3。只看自己在本站的记录，包括管理员加减余额那些
+http	GET	/api/v1/settings/email-unsubscribe	handler.(*SettingHandler).UnsubscribeNotificationEmail-fm	都能用	阶段4。链接里要写明站号，只退本站的
+http	GET	/api/v1/settings/public	handler.(*SettingHandler).GetPublicSettings-fm	都能用	阶段1。换成本站的名字、Logo、网址，不能带出主站域名；优惠码、邀请、第三方登录、通行密钥、订阅、插件和还没接好的功能，开关一律返回关。首页网页里直接带的那一份也要这样，缓存按站分开
+http	GET	/api/v1/subscriptions	handler.(*SubscriptionHandler).List-fm	主站	分站不卖订阅
+http	GET	/api/v1/subscriptions/active	handler.(*SubscriptionHandler).GetActive-fm	主站	分站不卖订阅
+http	GET	/api/v1/subscriptions/progress	handler.(*SubscriptionHandler).GetProgress-fm	主站	分站不卖订阅
+http	GET	/api/v1/subscriptions/summary	handler.(*SubscriptionHandler).GetSummary-fm	主站	分站不卖订阅
+http	GET	/api/v1/usage	handler.(*UsageHandler).List-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/usage/:id	handler.(*UsageHandler).GetByID-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/usage/cache-hit-rate	handler.(*UsageHandler).CacheHitRate-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/usage/dashboard/models	handler.(*UsageHandler).DashboardModels-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/usage/dashboard/snapshot-v2	handler.(*UsageHandler).DashboardSnapshotV2-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/usage/dashboard/stats	handler.(*UsageHandler).DashboardStats-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/usage/dashboard/trend	handler.(*UsageHandler).DashboardTrend-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/usage/errors	handler.(*UsageHandler).ListErrors-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/usage/errors/:id	handler.(*UsageHandler).GetErrorDetail-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/usage/stats	handler.(*UsageHandler).Stats-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/user/aff	handler.(*UserHandler).GetAffiliate-fm	主站	分站没有邀请返利；光是打开就会生成邀请码
+http	GET	/api/v1/user/aff/rate	handler.(*UserHandler).GetAffiliateRebateRate-fm	主站	分站没有邀请返利；光是打开就会生成邀请码
+http	GET	/api/v1/user/api-keys/:id/usage/daily	handler.(*UsageHandler).GetMyAPIKeyDailyUsage-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/user/checkin	handler.(*CheckinHandler).GetState-fm	主站	分站没有签到
+http	GET	/api/v1/user/checkin/records	handler.(*CheckinHandler).ListMonth-fm	主站	分站没有签到
+http	GET	/api/v1/user/mcp/authorize	handler.(*MCPOAuthHandler).Preview-fm	主站	分站不开 MCP
+http	GET	/api/v1/user/mcp/config	handler.(*MCPOAuthHandler).ConnectionConfig-fm	主站	分站不开 MCP
+http	GET	/api/v1/user/mcp/grants	handler.(*MCPOAuthHandler).ListGrants-fm	主站	分站不开 MCP
+http	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	全站只认一个域名，分站先不开
+http	GET	/api/v1/user/platform-quotas	handler.(*UserHandler).GetMyPlatformQuotas-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	GET	/api/v1/user/profile	handler.(*UserHandler).GetProfile-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
+http	GET	/api/v1/user/totp/status	handler.(*TotpHandler).GetStatus-fm	都能用	阶段1。凭证写明站号
+http	GET	/api/v1/user/totp/verification-method	handler.(*TotpHandler).GetVerificationMethod-fm	都能用	阶段1。分站先固定用密码确认，不看全站的邮箱验证开关；阶段4接好站长邮箱再加邮箱验证
+http	GET	/api/v1/user/video-models	handler.(*ModelPlazaHandler).GetUserVideoCatalog-fm	都能用	阶段6。要登录；只列这个客户能用、本站又开放的分组，换成本站售价。接好以前分站打不开
+http	GET	/api/v1/user/video-tasks	handler.(*VideoRelayHandler).ListForUser-fm	都能用	阶段6。只看本站自己的任务
+http	GET	/api/v1/user/video-tasks/:request_id/content	handler.(*VideoRelayHandler).DownloadForUser-fm	都能用	阶段6。只看本站自己的任务
+http	GET	/api/v3/contents/generations/tasks/:task_id	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/backend-api/codex/:call_id	handler.(*OpenAIGatewayHandler).LiveSideband-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/backend-api/codex/models	routes.RegisterGatewayRoutes.func5	都能用	阶段2。只列本站这个分组能用的模型
+http	GET	/backend-api/codex/responses	routes.RegisterGatewayRoutes.func35	都能用	阶段2。长连接，每一轮都要重查网站状态、分组、余额并重新定价，接好才放行
+http	GET	/contents/generations/tasks/:task_id	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/custom-voices	routes.RegisterGatewayRoutes.func40.func1	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	GET	/custom-voices/:voice_id	routes.RegisterGatewayRoutes.func41	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	GET	/custom-voices/:voice_id/audio	routes.RegisterGatewayRoutes.func41	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	GET	/health	routes.RegisterCommonRoutes.func1	系统	存活检查
+http	GET	/images/tasks/:task_id	handler.(*AsyncImageHandler).Get-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/models	routes.RegisterGatewayRoutes.func6	都能用	阶段2。只列本站这个分组能用的模型
+http	GET	/models/*model	handler.(*GatewayHandler).Models-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/realtime	routes.RegisterGatewayRoutes.func42	都能用	阶段2。长连接，每一轮都要重查网站状态、分组、余额并重新定价，接好才放行
+http	GET	/responses	routes.RegisterGatewayRoutes.func34	都能用	阶段2。长连接，每一轮都要重查网站状态、分组、余额并重新定价，接好才放行
+http	GET	/setup/status	routes.RegisterCommonRoutes.func3	都能用	阶段1。网页打开时会查一次装好没有，固定答案
+http	GET	/v1/contents/generations/tasks/:task_id	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/v1/custom-voices	routes.RegisterGatewayRoutes.func24.func1	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	GET	/v1/custom-voices/:voice_id	routes.RegisterGatewayRoutes.func25	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	GET	/v1/custom-voices/:voice_id/audio	routes.RegisterGatewayRoutes.func25	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	GET	/v1/images/batches	handler.(*BatchImageHandler).List-fm	都能用	阶段2先接 api 地址和计费，提交时冻结两种价格；www 到阶段6随批量生图页面放行
+http	GET	/v1/images/batches/:id	handler.(*BatchImageHandler).Get-fm	都能用	阶段2先接 api 地址和计费，提交时冻结两种价格；www 到阶段6随批量生图页面放行
+http	GET	/v1/images/batches/:id/download	handler.(*BatchImageHandler).Download-fm	都能用	阶段2先接 api 地址和计费，提交时冻结两种价格；www 到阶段6随批量生图页面放行
+http	GET	/v1/images/batches/:id/items	handler.(*BatchImageHandler).Items-fm	都能用	阶段2先接 api 地址和计费，提交时冻结两种价格；www 到阶段6随批量生图页面放行
+http	GET	/v1/images/batches/:id/items/:custom_id/content	handler.(*BatchImageHandler).ItemContent-fm	都能用	阶段2先接 api 地址和计费，提交时冻结两种价格；www 到阶段6随批量生图页面放行
+http	GET	/v1/images/batches/models	handler.(*BatchImageHandler).Models-fm	都能用	阶段2先接 api 地址和计费，提交时冻结两种价格；www 到阶段6随批量生图页面放行
+http	GET	/v1/images/tasks/:task_id	handler.(*AsyncImageHandler).Get-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/v1/images/tasks/:task_id/content/:index	handler.(*AsyncImageHandler).DownloadLocal-fm	都能用	阶段2。这是短期下载链接，不验 Key；要按任务记的站号核对打开的网站。所有生成这个链接的地方都要用任务所属站的地址，包括 Gemini 异步生图
+http	GET	/v1/live/:call_id	handler.(*OpenAIGatewayHandler).LiveSideband-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/v1/models	routes.RegisterGatewayRoutes.func6	都能用	阶段2。www 也要放行，网页下载 Codex 模型清单在用；只列本站这个分组能用的模型
+http	GET	/v1/models/*model	handler.(*GatewayHandler).Models-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/v1/realtime	routes.RegisterGatewayRoutes.func26	都能用	阶段2。长连接，每一轮都要重查网站状态、分组、余额并重新定价，接好才放行
+http	GET	/v1/responses	routes.RegisterGatewayRoutes.func19	都能用	阶段2。长连接，每一轮都要重查网站状态、分组、余额并重新定价，接好才放行
+http	GET	/v1/sub2api/billing	handler.(*GatewayHandler).KeyBillingInfo-fm	都能用	阶段2。会报出倍率，要换成本站售价
+http	GET	/v1/usage	handler.(*GatewayHandler).Usage-fm	都能用	阶段2。www 也要放行，Key 用量页在用；金额是本站售价
+http	GET	/v1/videos	routes.RegisterGatewayRoutes.func10	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/v1/videos/:request_id	routes.RegisterGatewayRoutes.func11	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/v1/videos/:request_id/content	routes.RegisterGatewayRoutes.func12	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/v1/videos/edits/:request_id	routes.RegisterGatewayRoutes.func11	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/v1/videos/edits/:request_id/content	routes.RegisterGatewayRoutes.func12	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/v1/videos/extensions/:request_id	routes.RegisterGatewayRoutes.func11	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/v1/videos/extensions/:request_id/content	routes.RegisterGatewayRoutes.func12	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/v1/videos/generations/:request_id	routes.RegisterGatewayRoutes.func11	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/v1/videos/generations/:request_id/content	routes.RegisterGatewayRoutes.func12	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/v1beta/cachedContents	handler.(*GatewayHandler).GeminiCachedContentsList-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/v1beta/cachedContents/:cacheID	handler.(*GatewayHandler).GeminiCachedContentsGet-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/v1beta/models	handler.(*GatewayHandler).GeminiV1BetaListModels-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/v1beta/models/:model	handler.(*GatewayHandler).GeminiV1BetaGetModel-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/v3/contents/generations/tasks/:task_id	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/videos	routes.RegisterGatewayRoutes.func10	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	GET	/videos/:request_id	routes.RegisterGatewayRoutes.func11	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/videos/:request_id/content	routes.RegisterGatewayRoutes.func12	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/videos/edits/:request_id	routes.RegisterGatewayRoutes.func11	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/videos/edits/:request_id/content	routes.RegisterGatewayRoutes.func12	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/videos/extensions/:request_id	routes.RegisterGatewayRoutes.func11	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/videos/extensions/:request_id/content	routes.RegisterGatewayRoutes.func12	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/videos/generations/:request_id	routes.RegisterGatewayRoutes.func11	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	GET	/videos/generations/:request_id/content	routes.RegisterGatewayRoutes.func12	都能用	阶段2。只查自己的；Grok、Seedance 的视频是客户来查、查到做完时才扣费，也按提交时冻结的价格算
+http	HEAD	/health	routes.RegisterCommonRoutes.func1	系统	存活检查
+http	OPTIONS	/models	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/models/*model	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/media/uploads	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/media/uploads/:batch_id/complete	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/models	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/models/*model	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos/:request_id	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos/:request_id/content	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos/edits	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos/edits/:request_id	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos/edits/:request_id/content	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos/extensions	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos/extensions/:request_id	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos/extensions/:request_id/content	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos/generations	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos/generations/:request_id	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/v1/videos/generations/:request_id/content	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos/:request_id	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos/:request_id/content	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos/edits	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos/edits/:request_id	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos/edits/:request_id/content	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos/extensions	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos/extensions/:request_id	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos/extensions/:request_id/content	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos/generations	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos/generations/:request_id	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	OPTIONS	/videos/generations/:request_id/content	routes.RegisterGatewayRoutes.func30	都能用	阶段2。浏览器跨域前的询问，不带 Key；沿用接口地址现有的跨域规则
+http	PATCH	/api/v1/admin/accounts/:id/video-settings	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	PATCH	/api/v1/admin/groups/:id	admin.(*GroupHandler).PatchScopedGroupPricing-fm	主站	管理后台
+http	PATCH	/api/v1/admin/settings/admin-api-keys/:id/status	admin.(*SettingHandler).UpdateScopedAdminKeyStatus-fm	主站	管理后台
+http	PATCH	/api/v1/user/passkeys/:id	handler.(*PasskeyHandler).Rename-fm	主站	全站只认一个域名，分站先不开
+http	PATCH	/custom-voices/:voice_id	routes.RegisterGatewayRoutes.func41	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	PATCH	/v1/custom-voices/:voice_id	routes.RegisterGatewayRoutes.func25	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	PATCH	/v1beta/cachedContents/:cacheID	handler.(*GatewayHandler).GeminiCachedContentsPatch-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/alpha/search	handler.(*OpenAIGatewayHandler).AlphaSearch-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/antigravity/v1/messages	handler.(*GatewayHandler).Messages-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/antigravity/v1/messages/count_tokens	handler.(*GatewayHandler).CountTokens-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/antigravity/v1beta/models/*modelAction	handler.(*GatewayHandler).GeminiV1BetaModels-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/api/event_logging/batch	routes.RegisterCommonRoutes.func2	都能用	阶段2。Claude Code 的遥测，固定回成功，不存东西
+http	POST	/api/v1/admin/accounts	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/apply-oauth-credentials	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/claude/reset-credits/redeem	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/clear-error	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/clear-rate-limit	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/duplicate	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/models/sync-upstream	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/ollama-cloud-usage/refresh	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/opencode-go-usage/refresh	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/recover-state	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/refresh	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/refresh-tier	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/reset-quota	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/revert-proxy-fallback	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/schedulable	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/scheduling-timer	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/set-privacy	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/shadow	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/test	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/test/model-preview	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/upstream-billing-probe	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/whitelist-test-run	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/whitelist-test-run/cancel	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/:id/whitelist-test-run/draft	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/batch	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/batch-clear-error	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/batch-delete	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/batch-refresh	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/batch-refresh-tier	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/batch-update-credentials	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/bulk-update	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/check-mixed-channel	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/cookie-auth	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/data	admin.(*AccountHandler).ImportData-fm	主站	管理后台
+http	POST	/api/v1/admin/accounts/exchange-code	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/exchange-setup-token-code	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/generate-auth-url	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/generate-setup-token-url	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/import/codex-session	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/models/sync-upstream-preview	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/setup-token-cookie-auth	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/sync/crs	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/sync/crs/preview	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/today-stats/batch	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/upstream-billing-probe/batch	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/upstream-billing-probe/group-preview	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/usage/batch	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/accounts/video-pricing-preview	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/affiliates/users/:user_id/withdraw	admin.(*AffiliateHandler).WithdrawQuota-fm	主站	管理后台
+http	POST	/api/v1/admin/affiliates/users/batch-rate	admin.(*AffiliateHandler).BatchSetRate-fm	主站	管理后台
+http	POST	/api/v1/admin/announcements	admin.(*AnnouncementHandler).Create-fm	主站	管理后台
+http	POST	/api/v1/admin/antigravity/oauth/auth-url	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/antigravity/oauth/exchange-code	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/antigravity/oauth/refresh-token	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/audit-logs/clear	admin.(*AuditLogHandler).Clear-fm	主站	管理后台
+http	POST	/api/v1/admin/backups	admin.(*BackupHandler).CreateBackup-fm	主站	管理后台
+http	POST	/api/v1/admin/backups/:id/restore	admin.(*BackupHandler).RestoreBackup-fm	主站	管理后台
+http	POST	/api/v1/admin/backups/image-storage/test	admin.(*BackupHandler).TestImageStorageConnection-fm	主站	管理后台
+http	POST	/api/v1/admin/backups/reference-media/test	admin.(*ReferenceMediaAdminHandler).Test-fm	主站	管理后台
+http	POST	/api/v1/admin/backups/s3-config/test	admin.(*BackupHandler).TestS3Connection-fm	主站	管理后台
+http	POST	/api/v1/admin/channel-monitor-templates	admin.(*ChannelMonitorRequestTemplateHandler).Create-fm	主站	管理后台
+http	POST	/api/v1/admin/channel-monitor-templates/:id/apply	admin.(*ChannelMonitorRequestTemplateHandler).Apply-fm	主站	管理后台
+http	POST	/api/v1/admin/channel-monitors	admin.(*ChannelMonitorHandler).Create-fm	主站	管理后台
+http	POST	/api/v1/admin/channel-monitors/:id/duplicate	admin.(*ChannelMonitorHandler).Duplicate-fm	主站	管理后台
+http	POST	/api/v1/admin/channel-monitors/:id/run	admin.(*ChannelMonitorHandler).Run-fm	主站	管理后台
+http	POST	/api/v1/admin/channels	admin.(*ChannelHandler).Create-fm	主站	管理后台
+http	POST	/api/v1/admin/dashboard/aggregation/backfill	admin.(*DashboardHandler).BackfillAggregation-fm	主站	管理后台
+http	POST	/api/v1/admin/dashboard/api-keys-usage	admin.(*DashboardHandler).GetBatchAPIKeysUsage-fm	主站	管理后台
+http	POST	/api/v1/admin/dashboard/users-usage	admin.(*DashboardHandler).GetBatchUsersUsage-fm	主站	管理后台
+http	POST	/api/v1/admin/data-management/backups	admin.(*DataManagementHandler).CreateBackupJob-fm	主站	管理后台
+http	POST	/api/v1/admin/data-management/s3/profiles	admin.(*DataManagementHandler).CreateS3Profile-fm	主站	管理后台
+http	POST	/api/v1/admin/data-management/s3/profiles/:profile_id/activate	admin.(*DataManagementHandler).SetActiveS3Profile-fm	主站	管理后台
+http	POST	/api/v1/admin/data-management/s3/test	admin.(*DataManagementHandler).TestS3-fm	主站	管理后台
+http	POST	/api/v1/admin/data-management/sources/:source_type/profiles	admin.(*DataManagementHandler).CreateSourceProfile-fm	主站	管理后台
+http	POST	/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id/activate	admin.(*DataManagementHandler).SetActiveSourceProfile-fm	主站	管理后台
+http	POST	/api/v1/admin/error-passthrough-rules	admin.(*ErrorPassthroughHandler).Create-fm	主站	管理后台
+http	POST	/api/v1/admin/gemini/oauth/auth-url	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/gemini/oauth/exchange-code	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/grok/accounts/:id/refresh	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/grok/accounts/:id/reset-quota	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/grok/oauth/auth-url	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/grok/oauth/create-from-oauth	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/grok/oauth/exchange-code	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/grok/oauth/password	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/grok/oauth/reconcile	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/grok/oauth/refresh-token	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/grok/oauth/sso-token	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/grok/sso-to-oauth	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/groups	admin.(*GroupHandler).Create-fm	主站	管理后台
+http	POST	/api/v1/admin/groups/:id/composite-routes	admin.(*GroupHandler).CreateCompositeRoute-fm	主站	管理后台
+http	POST	/api/v1/admin/groups/:id/composite-routes/preview	admin.(*GroupHandler).PreviewCompositeRoute-fm	主站	管理后台
+http	POST	/api/v1/admin/groups/:id/duplicate	admin.(*GroupHandler).Duplicate-fm	主站	管理后台
+http	POST	/api/v1/admin/groups/:id/test	admin.(*GroupHandler).GroupTest.func1	主站	管理后台
+http	POST	/api/v1/admin/openai/accounts/:id/quota/refresh	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/openai/accounts/:id/referrals/invite	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/openai/accounts/:id/referrals/refresh	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/openai/accounts/:id/refresh	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/openai/accounts/:id/reset-quota	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/openai/create-from-codex-pat	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/openai/create-from-oauth	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/openai/exchange-code	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/openai/generate-auth-url	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/openai/refresh-token	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/ops/alert-rules	admin.(*OpsHandler).CreateAlertRule-fm	主站	管理后台
+http	POST	/api/v1/admin/ops/alert-silences	admin.(*OpsHandler).CreateAlertSilence-fm	主站	管理后台
+http	POST	/api/v1/admin/ops/runtime/logging/reset	admin.(*OpsHandler).ResetRuntimeLogConfig-fm	主站	管理后台
+http	POST	/api/v1/admin/ops/system-logs/cleanup	admin.(*OpsHandler).CleanupSystemLogs-fm	主站	管理后台
+http	POST	/api/v1/admin/payment/orders/:id/cancel	admin.(*PaymentHandler).CancelOrder-fm	主站	管理后台
+http	POST	/api/v1/admin/payment/orders/:id/refund	admin.(*PaymentHandler).ProcessRefund-fm	主站	管理后台
+http	POST	/api/v1/admin/payment/orders/:id/refund/query	admin.(*PaymentHandler).QueryAndFinalizeRefund-fm	主站	管理后台
+http	POST	/api/v1/admin/payment/orders/:id/retry	admin.(*PaymentHandler).RetryFulfillment-fm	主站	管理后台
+http	POST	/api/v1/admin/payment/plans	admin.(*PaymentHandler).CreatePlan-fm	主站	管理后台
+http	POST	/api/v1/admin/payment/providers	admin.(*PaymentHandler).CreateProvider-fm	主站	管理后台
+http	POST	/api/v1/admin/plugins/:id/disable	admin.(*PluginHandler).Disable-fm	主站	管理后台
+http	POST	/api/v1/admin/plugins/:id/enable	admin.(*PluginHandler).Enable-fm	主站	管理后台
+http	POST	/api/v1/admin/plugins/:id/test	admin.(*PluginHandler).Test-fm	主站	管理后台
+http	POST	/api/v1/admin/plugins/:id/ui-session	admin.(*PluginHandler).CreateUISession-fm	主站	管理后台
+http	POST	/api/v1/admin/plugins/upload	admin.(*PluginHandler).Upload-fm	主站	管理后台
+http	POST	/api/v1/admin/promo-codes	admin.(*PromoHandler).Create-fm	主站	管理后台
+http	POST	/api/v1/admin/prompt-audit/endpoints/probe	securityaudit.(*PromptAdminHandler).ProbeEndpoint-fm	主站	管理后台
+http	POST	/api/v1/admin/prompt-audit/events/batch-delete	securityaudit.(*PromptAdminHandler).BatchDelete-fm	主站	管理后台
+http	POST	/api/v1/admin/prompt-audit/events/delete-by-filter	securityaudit.(*PromptAdminHandler).DeleteByFilter-fm	主站	管理后台
+http	POST	/api/v1/admin/prompt-audit/events/delete-preview	securityaudit.(*PromptAdminHandler).DeletePreview-fm	主站	管理后台
+http	POST	/api/v1/admin/proxies	admin.(*ProxyHandler).Create-fm	主站	管理后台
+http	POST	/api/v1/admin/proxies/:id/quality-check	admin.(*ProxyHandler).CheckQuality-fm	主站	管理后台
+http	POST	/api/v1/admin/proxies/:id/test	admin.(*ProxyHandler).Test-fm	主站	管理后台
+http	POST	/api/v1/admin/proxies/batch	admin.(*ProxyHandler).BatchCreate-fm	主站	管理后台
+http	POST	/api/v1/admin/proxies/batch-delete	admin.(*ProxyHandler).BatchDelete-fm	主站	管理后台
+http	POST	/api/v1/admin/proxies/data	admin.(*ProxyHandler).ImportData-fm	主站	管理后台
+http	POST	/api/v1/admin/redeem-codes/:id/expire	admin.(*RedeemHandler).Expire-fm	主站	管理后台
+http	POST	/api/v1/admin/redeem-codes/batch-delete	admin.(*RedeemHandler).BatchDelete-fm	主站	管理后台
+http	POST	/api/v1/admin/redeem-codes/batch-update	admin.(*RedeemHandler).BatchUpdate-fm	主站	管理后台
+http	POST	/api/v1/admin/redeem-codes/create-and-redeem	admin.(*RedeemHandler).CreateAndRedeem-fm	主站	管理后台
+http	POST	/api/v1/admin/redeem-codes/generate	admin.(*RedeemHandler).Generate-fm	主站	管理后台
+http	POST	/api/v1/admin/risk-control/api-keys/test	admin.(*ContentModerationHandler).TestAPIKeys-fm	主站	管理后台
+http	POST	/api/v1/admin/risk-control/users/:user_id/unban	admin.(*ContentModerationHandler).UnbanUser-fm	主站	管理后台
+http	POST	/api/v1/admin/scheduled-test-plans	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/admin/settings/admin-api-key/regenerate	admin.(*SettingHandler).RegenerateAdminAPIKey-fm	主站	管理后台
+http	POST	/api/v1/admin/settings/admin-api-keys	admin.(*SettingHandler).CreateScopedAdminKey-fm	主站	管理后台
+http	POST	/api/v1/admin/settings/admin-api-keys/:id/rotate	admin.(*SettingHandler).RotateScopedAdminKey-fm	主站	管理后台
+http	POST	/api/v1/admin/settings/email-template-preview	admin.(*SettingHandler).PreviewEmailTemplate-fm	主站	管理后台
+http	POST	/api/v1/admin/settings/email-templates/:event/:locale/restore-official	admin.(*SettingHandler).RestoreOfficialEmailTemplate-fm	主站	管理后台
+http	POST	/api/v1/admin/settings/registration-ip-blacklist/append	admin.(*SettingHandler).AppendRegistrationIPBlacklist-fm	主站	管理后台
+http	POST	/api/v1/admin/settings/send-test-email	admin.(*SettingHandler).SendTestEmail-fm	主站	管理后台
+http	POST	/api/v1/admin/settings/test-smtp	admin.(*SettingHandler).TestSMTPConnection-fm	主站	管理后台
+http	POST	/api/v1/admin/settings/user-account-blocks	admin.(*SettingHandler).CreateUserAccountBlock-fm	主站	管理后台
+http	POST	/api/v1/admin/settings/web-search-emulation/reset-usage	admin.(*SettingHandler).ResetWebSearchUsage-fm	主站	管理后台
+http	POST	/api/v1/admin/settings/web-search-emulation/test	admin.(*SettingHandler).TestWebSearchEmulation-fm	主站	管理后台
+http	POST	/api/v1/admin/subscriptions/:id/extend	admin.(*SubscriptionHandler).Extend-fm	主站	管理后台
+http	POST	/api/v1/admin/subscriptions/:id/reset-quota	admin.(*SubscriptionHandler).ResetQuota-fm	主站	管理后台
+http	POST	/api/v1/admin/subscriptions/:id/restore	admin.(*SubscriptionHandler).Restore-fm	主站	管理后台
+http	POST	/api/v1/admin/subscriptions/:id/revoke	admin.(*SubscriptionHandler).Revoke-fm	主站	管理后台
+http	POST	/api/v1/admin/subscriptions/assign	admin.(*SubscriptionHandler).Assign-fm	主站	管理后台
+http	POST	/api/v1/admin/subscriptions/bulk-action	admin.(*SubscriptionHandler).BulkAction-fm	主站	管理后台
+http	POST	/api/v1/admin/subscriptions/bulk-assign	admin.(*SubscriptionHandler).BulkAssign-fm	主站	管理后台
+http	POST	/api/v1/admin/system/restart	admin.(*SystemHandler).RestartService-fm	主站	管理后台
+http	POST	/api/v1/admin/system/rollback	admin.(*SystemHandler).Rollback-fm	主站	管理后台
+http	POST	/api/v1/admin/system/update	admin.(*SystemHandler).PerformUpdate-fm	主站	管理后台
+http	POST	/api/v1/admin/tls-fingerprint-profiles	admin.(*TLSFingerprintProfileHandler).Create-fm	主站	管理后台
+http	POST	/api/v1/admin/usage/cleanup-tasks	admin.(*UsageHandler).CreateCleanupTask-fm	主站	管理后台
+http	POST	/api/v1/admin/usage/cleanup-tasks/:id/cancel	admin.(*UsageHandler).CancelCleanupTask-fm	主站	管理后台
+http	POST	/api/v1/admin/user-attributes	admin.(*UserAttributeHandler).CreateDefinition-fm	主站	管理后台
+http	POST	/api/v1/admin/user-attributes/batch	admin.(*UserAttributeHandler).GetBatchUserAttributes-fm	主站	管理后台
+http	POST	/api/v1/admin/users	admin.(*UserHandler).Create-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	POST	/api/v1/admin/users/:id/auth-identities	admin.(*UserHandler).BindAuthIdentity-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	POST	/api/v1/admin/users/:id/balance	admin.(*UserHandler).UpdateBalance-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	POST	/api/v1/admin/users/:id/platform-quotas/reset	admin.(*UserHandler).ResetUserPlatformQuotaWindow-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	POST	/api/v1/admin/users/:id/replace-group	admin.(*UserHandler).ReplaceGroup-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	POST	/api/v1/admin/users/batch-concurrency	admin.(*UserHandler).BatchUpdateConcurrency-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	POST	/api/v1/admin/users/batch-disable	admin.(*UserHandler).BatchDisable-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	POST	/api/v1/admin/users/batch-limits	admin.(*UserHandler).BatchUpdateLimits-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	POST	/api/v1/admin/users/blacklist-matches	admin.(*UserHandler).FindBlacklistedEmailUsers-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	POST	/api/v1/admin/video-success/refresh	handler.(*ModelPlazaHandler).VideoSuccessSource-fm	主站	管理后台
+http	POST	/api/v1/admin/video-tasks/:task_id/check-upstream-charge	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	POST	/api/v1/announcements/:id/read	handler.(*AnnouncementHandler).MarkRead-fm	都能用	阶段5。只看本站公告，接好以前分站打不开
+http	POST	/api/v1/auth/forgot-password	handler.(*AuthHandler).ForgotPassword-fm	都能用	阶段4。用站长邮箱发，凭证写明站号；接好以前分站打不开
+http	POST	/api/v1/auth/login	handler.(*AuthHandler).Login-fm	都能用	阶段1。按打开的域名分开查人；从分站进来的不许走主站的登录、注册函数
+http	POST	/api/v1/auth/login/2fa	handler.(*AuthHandler).Login2FA-fm	都能用	阶段1。只认本站密码登录发的临时凭证，先对站号再查验证码；第三方登录绑定那条路在分站不许走
+http	POST	/api/v1/auth/logout	handler.(*AuthHandler).Logout-fm	都能用	阶段1。凭证里的站号要等于正在打开的站
+http	POST	/api/v1/auth/oauth/bind-token	handler.(*AuthHandler).PrepareOAuthBindAccessTokenCookie-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/dingtalk/bind-login	handler.(*AuthHandler).BindDingTalkOAuthLogin-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/dingtalk/complete-registration	handler.(*AuthHandler).CompleteDingTalkOAuthRegistration-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/dingtalk/create-account	handler.(*AuthHandler).CreateDingTalkOAuthAccount-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/dingtalk/start	handler.(*AuthHandler).DingTalkOAuthStart-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/github/complete-registration	handler.(*AuthHandler).CompleteGitHubOAuthRegistration-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/github/start	handler.(*AuthHandler).GitHubOAuthStart-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/google/complete-registration	handler.(*AuthHandler).CompleteGoogleOAuthRegistration-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/google/start	handler.(*AuthHandler).GoogleOAuthStart-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/linuxdo/bind-login	handler.(*AuthHandler).BindLinuxDoOAuthLogin-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/linuxdo/complete-registration	handler.(*AuthHandler).CompleteLinuxDoOAuthRegistration-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/linuxdo/create-account	handler.(*AuthHandler).CreateLinuxDoOAuthAccount-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/linuxdo/start	handler.(*AuthHandler).LinuxDoOAuthStart-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/oidc/bind-login	handler.(*AuthHandler).BindOIDCOAuthLogin-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/oidc/complete-registration	handler.(*AuthHandler).CompleteOIDCOAuthRegistration-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/oidc/create-account	handler.(*AuthHandler).CreateOIDCOAuthAccount-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/oidc/start	handler.(*AuthHandler).OIDCOAuthStart-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/pending/bind-login	handler.(*AuthHandler).BindPendingOAuthLogin-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/pending/create-account	handler.(*AuthHandler).CreatePendingOAuthAccount-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/pending/exchange	handler.(*AuthHandler).ExchangePendingOAuthCompletion-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/pending/send-verify-code	handler.(*AuthHandler).SendPendingOAuthVerifyCode-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/wechat/bind-login	handler.(*AuthHandler).BindWeChatOAuthLogin-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/wechat/complete-registration	handler.(*AuthHandler).CompleteWeChatOAuthRegistration-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/wechat/create-account	handler.(*AuthHandler).CreateWeChatOAuthAccount-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/oauth/wechat/start	handler.(*AuthHandler).WeChatOAuthStart-fm	主站	分站不开第三方登录
+http	POST	/api/v1/auth/passkey/login/begin	handler.(*PasskeyHandler).BeginLogin-fm	主站	全站只认一个域名，分站先不开
+http	POST	/api/v1/auth/passkey/login/finish	handler.(*PasskeyHandler).FinishLogin-fm	主站	全站只认一个域名，分站先不开
+http	POST	/api/v1/auth/refresh	handler.(*AuthHandler).RefreshToken-fm	都能用	阶段1。凭证里的站号要等于正在打开的站
+http	POST	/api/v1/auth/register	handler.(*AuthHandler).Register-fm	都能用	阶段1。按打开的域名分开查人；从分站进来的不许走主站的登录、注册函数
+http	POST	/api/v1/auth/reset-password	handler.(*AuthHandler).ResetPassword-fm	都能用	阶段4。用站长邮箱发，凭证写明站号；接好以前分站打不开
+http	POST	/api/v1/auth/revoke-all-sessions	handler.(*AuthHandler).RevokeAllSessions-fm	都能用	阶段1。凭证里的站号要等于正在打开的站
+http	POST	/api/v1/auth/send-verify-code	handler.(*AuthHandler).SendVerifyCode-fm	都能用	阶段4。用站长邮箱发，凭证写明站号；接好以前分站打不开
+http	POST	/api/v1/auth/validate-invitation-code	handler.(*AuthHandler).ValidateInvitationCode-fm	主站	邀请码是主站的；分站没有邀请返利
+http	POST	/api/v1/auth/validate-promo-code	handler.(*AuthHandler).ValidatePromoCode-fm	主站	分站没有优惠码
+http	POST	/api/v1/keys	handler.(*APIKeyHandler).Create-fm	都能用	阶段2，和本站分组一起开。只管自己的 Key；服务端核对所选分组是本站开放的，倍率换成本站售价；站长停用的 Key，客户不能自己启用、换分组
+http	POST	/api/v1/mcp	gin.WrapH.func1	主站	分站不开 MCP
+http	POST	/api/v1/mcp/oauth/register	handler.(*MCPOAuthHandler).Register-fm	主站	分站不开 MCP
+http	POST	/api/v1/mcp/oauth/revoke	handler.(*MCPOAuthHandler).RevokeToken-fm	主站	分站不开 MCP
+http	POST	/api/v1/mcp/oauth/token	handler.(*MCPOAuthHandler).Token-fm	主站	分站不开 MCP
+http	POST	/api/v1/payment/orders	handler.(*PaymentHandler).CreateOrder-fm	都能用	阶段3。用本站登录的客户下单，下单时写入站号；只许人民币充值，1 比 1 到账；不套主站的充值优惠和费率，收款费按分站规则算
+http	POST	/api/v1/payment/orders/:id/cancel	handler.(*PaymentHandler).CancelOrder-fm	都能用	阶段3。分站只许充值这一种，订单要核对站号和本人
+http	POST	/api/v1/payment/orders/:id/refund-request	handler.(*PaymentHandler).RequestRefund-fm	主站	分站不卖订阅，退款由人工处理
+http	POST	/api/v1/payment/orders/verify	handler.(*PaymentHandler).VerifyOrder-fm	都能用	阶段3。分站只许充值这一种，订单要核对站号和本人
+http	POST	/api/v1/payment/public/orders/resolve	handler.(*PaymentHandler).ResolveOrderPublicByResumeToken-fm	都能用	阶段3。会主动去支付平台查、还会补单。凭证里要带站号；凭证、网站、订单先核对都对得上再去查，别站的订单当作不存在
+http	POST	/api/v1/payment/public/orders/verify	handler.(*PaymentHandler).VerifyOrderPublic-fm	都能用	阶段3。公开查单，别站的订单当作不存在
+http	POST	/api/v1/payment/webhook/airwallex	handler.(*PaymentWebhookHandler).AirwallexWebhook-fm	系统	支付平台回调，打到主站网址；按订单里记的种类和钱包入账。分站客户的到账邮件，阶段4接好站长邮箱以前不发
+http	POST	/api/v1/payment/webhook/alipay	handler.(*PaymentWebhookHandler).AlipayNotify-fm	系统	支付平台回调，打到主站网址；按订单里记的种类和钱包入账。分站客户的到账邮件，阶段4接好站长邮箱以前不发
+http	POST	/api/v1/payment/webhook/easypay	handler.(*PaymentWebhookHandler).EasyPayNotify-fm	系统	支付平台回调，打到主站网址；按订单里记的种类和钱包入账。分站客户的到账邮件，阶段4接好站长邮箱以前不发
+http	POST	/api/v1/payment/webhook/stripe	handler.(*PaymentWebhookHandler).StripeWebhook-fm	系统	支付平台回调，打到主站网址；按订单里记的种类和钱包入账。分站客户的到账邮件，阶段4接好站长邮箱以前不发
+http	POST	/api/v1/payment/webhook/wxpay	handler.(*PaymentWebhookHandler).WxpayNotify-fm	系统	支付平台回调，打到主站网址；按订单里记的种类和钱包入账。分站客户的到账邮件，阶段4接好站长邮箱以前不发
+http	POST	/api/v1/plugins/:id/actions/:method	admin.(*PluginHandler).Action-fm	主站	分站不开插件
+http	POST	/api/v1/plugins/:id/calls/:method	admin.(*PluginHandler).Call-fm	主站	分站不开插件
+http	POST	/api/v1/plugins/:id/entries/:entry/session	admin.(*PluginHandler).CreateEntrySession-fm	主站	分站不开插件
+http	POST	/api/v1/redeem	handler.(*RedeemHandler).Redeem-fm	都能用	阶段3。本站站长的码、主站按面值卖的码能兑；主站赠送、打折、订阅的码不能兑，种类要另外记，不能见到余额码就放行
+http	POST	/api/v1/usage/dashboard/api-keys-usage	handler.(*UsageHandler).DashboardAPIKeysUsage-fm	都能用	阶段2。只看自己的，金额是本站售价
+http	POST	/api/v1/user/account-bindings/email	handler.(*UserHandler).BindEmailIdentity-fm	主站	会登记主站身份，还可能触发首次绑定赠送；分站换邮箱另做
+http	POST	/api/v1/user/account-bindings/email/send-code	handler.(*UserHandler).SendEmailBindingCode-fm	主站	会登记主站身份，还可能触发首次绑定赠送；分站换邮箱另做
+http	POST	/api/v1/user/aff/transfer	handler.(*UserHandler).TransferAffiliateQuota-fm	主站	分站没有邀请返利；光是打开就会生成邀请码
+http	POST	/api/v1/user/auth-identities/bind/start	handler.(*UserHandler).StartIdentityBinding-fm	主站	分站不开第三方登录
+http	POST	/api/v1/user/checkin	handler.(*CheckinHandler).Submit-fm	主站	分站没有签到
+http	POST	/api/v1/user/checkin/email-code	handler.(*CheckinHandler).SendEmailCode-fm	主站	分站没有签到
+http	POST	/api/v1/user/mcp/authorize	handler.(*MCPOAuthHandler).Decide-fm	主站	分站不开 MCP
+http	POST	/api/v1/user/notify-email/send-code	handler.(*UserHandler).SendNotifyEmailCode-fm	都能用	阶段4。用站长邮箱发，凭证写明站号
+http	POST	/api/v1/user/notify-email/verify	handler.(*UserHandler).VerifyNotifyEmail-fm	都能用	阶段4。用站长邮箱发，凭证写明站号
+http	POST	/api/v1/user/passkeys/register/begin	handler.(*PasskeyHandler).BeginRegistration-fm	主站	全站只认一个域名，分站先不开
+http	POST	/api/v1/user/passkeys/register/finish	handler.(*PasskeyHandler).FinishRegistration-fm	主站	全站只认一个域名，分站先不开
+http	POST	/api/v1/user/totp/disable	handler.(*TotpHandler).Disable-fm	都能用	阶段1。分站先固定用密码确认，不看全站的邮箱验证开关；阶段4接好站长邮箱再加邮箱验证
+http	POST	/api/v1/user/totp/enable	handler.(*TotpHandler).Enable-fm	都能用	阶段1。凭证写明站号
+http	POST	/api/v1/user/totp/send-code	handler.(*TotpHandler).SendVerifyCode-fm	都能用	阶段4。用站长邮箱发验证码
+http	POST	/api/v1/user/totp/setup	handler.(*TotpHandler).InitiateSetup-fm	都能用	阶段1。分站先固定用密码确认，不看全站的邮箱验证开关；阶段4接好站长邮箱再加邮箱验证
+http	POST	/api/v1/user/totp/step-up	handler.(*TotpHandler).StepUp-fm	都能用	阶段1。凭证写明站号
+http	POST	/api/v3/contents/generations/tasks	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/audio/speech	handler.(*OpenAIGatewayHandler).Speech-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/backend-api/codex/alpha/search	handler.(*OpenAIGatewayHandler).AlphaSearch-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/backend-api/codex/realtime/calls	handler.(*OpenAIGatewayHandler).Live-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/backend-api/codex/responses	routes.RegisterGatewayRoutes.func32	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/backend-api/codex/responses/*subpath	routes.RegisterGatewayRoutes.func15.func1	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/chat/completions	routes.RegisterGatewayRoutes.func36	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/contents/generations/tasks	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/custom-voices	routes.RegisterGatewayRoutes.func40.func1	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	POST	/embeddings	routes.RegisterGatewayRoutes.func37	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/files	handler.(*OpenAIGatewayHandler).UploadVideoFile-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/images/edits	routes.RegisterGatewayRoutes.func8	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/images/edits/async	routes.RegisterGatewayRoutes.func39	都能用	阶段2。验 Key 的站号；异步生图存在本机的图，短期下载链接用任务所属站的地址；存在对象存储的照旧用它自己的独立域名
+http	POST	/images/generations	routes.RegisterGatewayRoutes.func8	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/images/generations/async	routes.RegisterGatewayRoutes.func38	都能用	阶段2。验 Key 的站号；异步生图存在本机的图，短期下载链接用任务所属站的地址；存在对象存储的照旧用它自己的独立域名
+http	POST	/messages/count_tokens	routes.RegisterGatewayRoutes.func4	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/responses	routes.RegisterGatewayRoutes.func32	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/responses/*subpath	routes.RegisterGatewayRoutes.func15.func1	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/stt	routes.RegisterGatewayRoutes.func40.func1	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/tts	routes.RegisterGatewayRoutes.func40.func1	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/alpha/search	handler.(*OpenAIGatewayHandler).AlphaSearch-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/audio/speech	handler.(*OpenAIGatewayHandler).Speech-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/chat/completions	routes.RegisterGatewayRoutes.func20	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/contents/generations/tasks	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/v1/custom-voices	routes.RegisterGatewayRoutes.func24.func1	主站	音色存在大家共用的上游账号里，现在分不清是谁的；能分清以前分站不开
+http	POST	/v1/embeddings	routes.RegisterGatewayRoutes.func21	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/files	handler.(*OpenAIGatewayHandler).UploadVideoFile-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/images/batches	handler.(*BatchImageHandler).Submit-fm	都能用	阶段2先接 api 地址和计费，提交时冻结两种价格；www 到阶段6随批量生图页面放行
+http	POST	/v1/images/batches/:id/cancel	handler.(*BatchImageHandler).Cancel-fm	都能用	阶段2先接 api 地址和计费，提交时冻结两种价格；www 到阶段6随批量生图页面放行
+http	POST	/v1/images/edits	routes.RegisterGatewayRoutes.func8	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/images/edits/async	routes.RegisterGatewayRoutes.func23	都能用	阶段2。验 Key 的站号；异步生图存在本机的图，短期下载链接用任务所属站的地址；存在对象存储的照旧用它自己的独立域名
+http	POST	/v1/images/generations	routes.RegisterGatewayRoutes.func8	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/images/generations/async	routes.RegisterGatewayRoutes.func22	都能用	阶段2。验 Key 的站号；异步生图存在本机的图，短期下载链接用任务所属站的地址；存在对象存储的照旧用它自己的独立域名
+http	POST	/v1/live	handler.(*OpenAIGatewayHandler).Live-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/media/uploads	handler.(*ReferenceMediaHandler).Create-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/media/uploads/:batch_id/complete	handler.(*ReferenceMediaHandler).Complete-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/messages	routes.RegisterGatewayRoutes.func16	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/messages/count_tokens	routes.RegisterGatewayRoutes.func4	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/responses	routes.RegisterGatewayRoutes.func17	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/responses/*subpath	routes.RegisterGatewayRoutes.func15.func1	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/stt	routes.RegisterGatewayRoutes.func24.func1	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/systemone	handler.(*GatewayHandler).SystemOne-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/tts	routes.RegisterGatewayRoutes.func24.func1	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/videos	routes.RegisterGatewayRoutes.func9	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/v1/videos/edits	routes.RegisterGatewayRoutes.func13	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/v1/videos/extensions	routes.RegisterGatewayRoutes.func14	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/v1/videos/generations	routes.RegisterGatewayRoutes.func9	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/v1/web_search	routes.RegisterGatewayRoutes.func27	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1/x_search	routes.RegisterGatewayRoutes.func28	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1beta/cachedContents	handler.(*GatewayHandler).GeminiCachedContentsCreate-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/v1beta/interactions	handler.(*GatewayHandler).GeminiV1BetaInteractions-fm	都能用	阶段2。验 Key 的站号；续接上一次对话，要先确认原来那次是本站这个 Key 发起的才转发（现在查不到也照转）。记录过期后怎么续，阶段2再定
+http	POST	/v1beta/models/*modelAction	routes.RegisterGatewayRoutes.func31	都能用	阶段2。验 Key 的站号；异步生图存在本机的图，短期下载链接用任务所属站的地址；存在对象存储的照旧用它自己的独立域名
+http	POST	/v3/contents/generations/tasks	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/videos	routes.RegisterGatewayRoutes.func9	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/videos/edits	routes.RegisterGatewayRoutes.func13	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/videos/extensions	routes.RegisterGatewayRoutes.func14	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/videos/generations	routes.RegisterGatewayRoutes.func9	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
+http	POST	/web_search	routes.RegisterGatewayRoutes.func43	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	POST	/x_search	routes.RegisterGatewayRoutes.func44	都能用	阶段2。客户用 Key 调用，验 Key 的站号
+http	PUT	/api/v1/admin/accounts/:id	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	PUT	/api/v1/admin/accounts/:id/grok-media-eligibility	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	PUT	/api/v1/admin/accounts/:id/ollama-cloud-usage/auto-refresh	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	PUT	/api/v1/admin/accounts/:id/ollama-cloud-usage/session	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	PUT	/api/v1/admin/accounts/:id/opencode-go-usage/auto-refresh	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	PUT	/api/v1/admin/accounts/:id/upstream-billing-probe	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	PUT	/api/v1/admin/accounts/ollama-cloud-usage/settings	admin.(*AccountHandler).UpdateOllamaCloudUsageSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/accounts/opencode-go-usage/settings	admin.(*AccountHandler).UpdateOpenCodeGoUsageSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/accounts/upstream-billing-probe/settings	admin.(*AccountHandler).UpdateUpstreamBillingProbeSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/affiliates/users/:user_id	admin.(*AffiliateHandler).UpdateUserSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/announcements/:id	admin.(*AnnouncementHandler).Update-fm	主站	管理后台
+http	PUT	/api/v1/admin/api-keys/:id	admin.(*AdminAPIKeyHandler).UpdateGroup-fm	主站	管理后台
+http	PUT	/api/v1/admin/backups/image-storage	admin.(*BackupHandler).UpdateImageStorageConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/backups/reference-media	admin.(*ReferenceMediaAdminHandler).Save-fm	主站	管理后台
+http	PUT	/api/v1/admin/backups/s3-config	admin.(*BackupHandler).UpdateS3Config-fm	主站	管理后台
+http	PUT	/api/v1/admin/backups/schedule	admin.(*BackupHandler).UpdateSchedule-fm	主站	管理后台
+http	PUT	/api/v1/admin/channel-monitor-templates/:id	admin.(*ChannelMonitorRequestTemplateHandler).Update-fm	主站	管理后台
+http	PUT	/api/v1/admin/channel-monitor-v2/config	handler.(*ChannelMonitorV2Handler).UpdateConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/channel-monitors/:id	admin.(*ChannelMonitorHandler).Update-fm	主站	管理后台
+http	PUT	/api/v1/admin/channels/:id	admin.(*ChannelHandler).Update-fm	主站	管理后台
+http	PUT	/api/v1/admin/checkin/config	admin.(*CheckinHandler).SaveConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/data-management/config	admin.(*DataManagementHandler).UpdateConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/data-management/s3/profiles/:profile_id	admin.(*DataManagementHandler).UpdateS3Profile-fm	主站	管理后台
+http	PUT	/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id	admin.(*DataManagementHandler).UpdateSourceProfile-fm	主站	管理后台
+http	PUT	/api/v1/admin/error-passthrough-rules/:id	admin.(*ErrorPassthroughHandler).Update-fm	主站	管理后台
+http	PUT	/api/v1/admin/fork/email-signup-filter	admin.(*ForkEmailSignupFilterHandler).Update-fm	主站	管理后台
+http	PUT	/api/v1/admin/groups/:id	admin.(*GroupHandler).Update-fm	主站	管理后台
+http	PUT	/api/v1/admin/groups/:id/composite-routes/:route_id	admin.(*GroupHandler).UpdateCompositeRoute-fm	主站	管理后台
+http	PUT	/api/v1/admin/groups/:id/rate-multipliers	admin.(*GroupHandler).BatchSetGroupRateMultipliers-fm	主站	管理后台
+http	PUT	/api/v1/admin/groups/:id/rpm-overrides	admin.(*GroupHandler).BatchSetGroupRPMOverrides-fm	主站	管理后台
+http	PUT	/api/v1/admin/groups/sort-order	admin.(*GroupHandler).UpdateSortOrder-fm	主站	管理后台
+http	PUT	/api/v1/admin/ops/advanced-settings	admin.(*OpsHandler).UpdateAdvancedSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/ops/alert-events/:id/status	admin.(*OpsHandler).UpdateAlertEventStatus-fm	主站	管理后台
+http	PUT	/api/v1/admin/ops/alert-rules/:id	admin.(*OpsHandler).UpdateAlertRule-fm	主站	管理后台
+http	PUT	/api/v1/admin/ops/email-notification/config	admin.(*OpsHandler).UpdateEmailNotificationConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/ops/errors/:id/resolve	admin.(*OpsHandler).UpdateErrorResolution-fm	主站	管理后台
+http	PUT	/api/v1/admin/ops/request-errors/:id/resolve	admin.(*OpsHandler).ResolveRequestError-fm	主站	管理后台
+http	PUT	/api/v1/admin/ops/runtime/alert	admin.(*OpsHandler).UpdateAlertRuntimeSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/ops/runtime/logging	admin.(*OpsHandler).UpdateRuntimeLogConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/ops/settings/metric-thresholds	admin.(*OpsHandler).UpdateMetricThresholds-fm	主站	管理后台
+http	PUT	/api/v1/admin/ops/upstream-errors/:id/resolve	admin.(*OpsHandler).ResolveUpstreamError-fm	主站	管理后台
+http	PUT	/api/v1/admin/payment/config	admin.(*PaymentHandler).UpdateConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/payment/plans/:id	admin.(*PaymentHandler).UpdatePlan-fm	主站	管理后台
+http	PUT	/api/v1/admin/payment/providers/:id	admin.(*PaymentHandler).UpdateProvider-fm	主站	管理后台
+http	PUT	/api/v1/admin/plugins/:id/config	admin.(*PluginHandler).SaveConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/promo-codes/:id	admin.(*PromoHandler).Update-fm	主站	管理后台
+http	PUT	/api/v1/admin/prompt-audit/config	securityaudit.(*PromptAdminHandler).UpdateConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/proxies/:id	admin.(*ProxyHandler).Update-fm	主站	管理后台
+http	PUT	/api/v1/admin/risk-control/config	admin.(*ContentModerationHandler).UpdateConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/scheduled-test-plans/:id	routes.accountRouteGroup.mount.func2	主站	管理后台
+http	PUT	/api/v1/admin/settings	admin.(*SettingHandler).UpdateSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/admin-api-keys/:id	admin.(*SettingHandler).UpdateScopedAdminKey-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/auto-upstream-cooldown	admin.(*SettingHandler).UpdateAutoUpstreamCooldown-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/beta-policy	admin.(*SettingHandler).UpdateBetaPolicySettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/email-templates/:event/:locale	admin.(*SettingHandler).UpdateEmailTemplate-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/global-access-ip-blacklist	admin.(*SettingHandler).UpdateGlobalAccessIPBlacklist-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/openai-403-policy	admin.(*SettingHandler).UpdateKey403Policy-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/openai-images-oauth-unavailable-cooldown	admin.(*SettingHandler).UpdateOpenAIImagesOAuthUnavailableCooldownSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/overload-cooldown	admin.(*SettingHandler).UpdateOverloadCooldownSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/panel-rate-limit	admin.(*SettingHandler).UpdatePanelRateLimitSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/rate-limit-429-cooldown	admin.(*SettingHandler).UpdateRateLimit429CooldownSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/rectifier	admin.(*SettingHandler).UpdateRectifierSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/registration-email-blacklist	admin.(*SettingHandler).UpdateRegistrationEmailBlacklist-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/registration-ip-blacklist	admin.(*SettingHandler).UpdateRegistrationIPBlacklist-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/stream-timeout	admin.(*SettingHandler).UpdateStreamTimeoutSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/video-price-warning	admin.(*SettingHandler).UpdateVideoPriceWarning-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/web-search-emulation	admin.(*SettingHandler).UpdateWebSearchEmulationConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/ws-ingress	admin.(*SettingHandler).UpdateWSIngressSettings-fm	主站	管理后台
+http	PUT	/api/v1/admin/tls-fingerprint-profiles/:id	admin.(*TLSFingerprintProfileHandler).Update-fm	主站	管理后台
+http	PUT	/api/v1/admin/user-attributes/:id	admin.(*UserAttributeHandler).UpdateDefinition-fm	主站	管理后台
+http	PUT	/api/v1/admin/user-attributes/reorder	admin.(*UserAttributeHandler).ReorderDefinitions-fm	主站	管理后台
+http	PUT	/api/v1/admin/users/:id	admin.(*UserHandler).Update-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	PUT	/api/v1/admin/users/:id/attributes	admin.(*UserAttributeHandler).UpdateUserAttributes-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	PUT	/api/v1/admin/users/:id/inviter	admin.(*UserHandler).SetInviter-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	PUT	/api/v1/admin/users/:id/platform-quotas	admin.(*UserHandler).UpdateUserPlatformQuotas-fm	主站	管理后台；只列、只改主站用户，批量里遇到分站客户就整批拒绝
+http	PUT	/api/v1/admin/video-success	handler.(*ModelPlazaHandler).VideoSuccessSource-fm	主站	管理后台
+http	PUT	/api/v1/keys/:id	handler.(*APIKeyHandler).Update-fm	都能用	阶段2，和本站分组一起开。只管自己的 Key；服务端核对所选分组是本站开放的，倍率换成本站售价；站长停用的 Key，客户不能自己启用、换分组
+http	PUT	/api/v1/user	handler.(*UserHandler).UpdateProfile-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
+http	PUT	/api/v1/user/notify-email/toggle	handler.(*UserHandler).ToggleNotifyEmail-fm	都能用	阶段4。用站长邮箱发，凭证写明站号
+http	PUT	/api/v1/user/password	handler.(*UserHandler).ChangePassword-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
+mcp	DELETE	/api/v1/admin/accounts/:id	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/accounts/:id/ollama-cloud-usage/session	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/accounts/:id/temp-unschedulable	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/affiliates/users/:user_id	admin.(*AffiliateHandler).ClearUserSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/announcements/:id	admin.(*AnnouncementHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/backups/:id	admin.(*BackupHandler).DeleteBackup-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/channel-monitor-templates/:id	admin.(*ChannelMonitorRequestTemplateHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/channel-monitors/:id	admin.(*ChannelMonitorHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/channels/:id	admin.(*ChannelHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/data-management/s3/profiles/:profile_id	admin.(*DataManagementHandler).DeleteS3Profile-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id	admin.(*DataManagementHandler).DeleteSourceProfile-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/error-passthrough-rules/:id	admin.(*ErrorPassthroughHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/groups/:id	admin.(*GroupHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/groups/:id/composite-routes/:route_id	admin.(*GroupHandler).DeleteCompositeRoute-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/groups/:id/rate-multipliers	admin.(*GroupHandler).ClearGroupRateMultipliers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/groups/:id/rpm-overrides	admin.(*GroupHandler).ClearGroupRPMOverrides-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/ops/alert-rules/:id	admin.(*OpsHandler).DeleteAlertRule-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/plugins/:id	admin.(*PluginHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/promo-codes/:id	admin.(*PromoHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/prompt-audit/events/:id	securityaudit.(*PromptAdminHandler).DeleteEvent-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/proxies/:id	admin.(*ProxyHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/redeem-codes/:id	admin.(*RedeemHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/risk-control/hashes	admin.(*ContentModerationHandler).DeleteFlaggedHash-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/risk-control/hashes/all	admin.(*ContentModerationHandler).ClearFlaggedHashes-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/scheduled-test-plans/:id	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/settings/admin-api-key	admin.(*SettingHandler).DeleteAdminAPIKey-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/settings/admin-api-keys/:id	admin.(*SettingHandler).RevokeScopedAdminKey-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/settings/admin-api-keys/:id/record	admin.(*SettingHandler).DeleteScopedAdminKeyRecord-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/settings/user-account-blocks/:user_id/:account_id	admin.(*SettingHandler).DeleteUserAccountBlock-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/subscriptions/:id	admin.(*SubscriptionHandler).Revoke-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/tls-fingerprint-profiles/:id	admin.(*TLSFingerprintProfileHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/user-attributes/:id	admin.(*UserAttributeHandler).DeleteDefinition-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/admin/users/:id	admin.(*UserHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/keys/:id	handler.(*APIKeyHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/user/account-bindings/:provider	handler.(*UserHandler).UnbindIdentity-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/user/mcp/grants/:id	handler.(*MCPOAuthHandler).RevokeGrant-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/user/notify-email	handler.(*UserHandler).RemoveNotifyEmail-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	DELETE	/api/v1/user/passkeys/:id	handler.(*PasskeyHandler).Delete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id/claude/reset-credits	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id/grok-media-eligibility	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id/models	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id/ollama-cloud-usage	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id/opencode-go-usage	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id/scheduled-test-plans	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id/stats	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id/temp-unschedulable	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id/today-stats	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id/usage	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/:id/whitelist-test-run	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/antigravity/default-model-mapping	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/data	admin.(*AccountHandler).ExportData-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/ollama-cloud-usage/settings	admin.(*AccountHandler).GetOllamaCloudUsageSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/opencode-go-usage/settings	admin.(*AccountHandler).GetOpenCodeGoUsageSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/upstream-billing-probe/settings	admin.(*AccountHandler).GetUpstreamBillingProbeSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/accounts/upstream-billing-rates	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/affiliates/invites	admin.(*AffiliateHandler).ListInviteRecords-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/affiliates/rebates	admin.(*AffiliateHandler).ListRebateRecords-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/affiliates/transfers	admin.(*AffiliateHandler).ListTransferRecords-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/affiliates/users	admin.(*AffiliateHandler).ListUsers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/affiliates/users/:user_id/overview	admin.(*AffiliateHandler).GetUserOverview-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/affiliates/users/lookup	admin.(*AffiliateHandler).LookupUsers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/announcements	admin.(*AnnouncementHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/announcements/:id	admin.(*AnnouncementHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/announcements/:id/read-status	admin.(*AnnouncementHandler).ListReadStatus-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/audit-logs	admin.(*AuditLogHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/audit-logs/:id	admin.(*AuditLogHandler).Get-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/audit-logs/ip-related-users	admin.(*AuditLogHandler).ListIPRelatedUsers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/backups	admin.(*BackupHandler).ListBackups-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/backups/:id	admin.(*BackupHandler).GetBackup-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/backups/:id/download-url	admin.(*BackupHandler).GetDownloadURL-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/backups/image-storage	admin.(*BackupHandler).GetImageStorageConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/backups/reference-media	admin.(*ReferenceMediaAdminHandler).Get-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/backups/s3-config	admin.(*BackupHandler).GetS3Config-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/backups/schedule	admin.(*BackupHandler).GetSchedule-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitor-templates	admin.(*ChannelMonitorRequestTemplateHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitor-templates/:id	admin.(*ChannelMonitorRequestTemplateHandler).Get-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitor-templates/:id/monitors	admin.(*ChannelMonitorRequestTemplateHandler).AssociatedMonitors-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitor-v2/config	handler.(*ChannelMonitorV2Handler).GetConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitor-v2/dimensions	handler.(*ChannelMonitorV2Handler).Dimensions-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitor-v2/errors	handler.(*ChannelMonitorV2Handler).Errors-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitor-v2/matrix	handler.(*ChannelMonitorV2Handler).AdminMatrix-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitor-v2/models	handler.(*ChannelMonitorV2Handler).AdminModels-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitor-v2/snapshot	handler.(*ChannelMonitorV2Handler).AdminSnapshot-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitor-v2/users	handler.(*ChannelMonitorV2Handler).AdminUsers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitors	admin.(*ChannelMonitorHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitors/:id	admin.(*ChannelMonitorHandler).Get-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channel-monitors/:id/history	admin.(*ChannelMonitorHandler).History-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channels	admin.(*ChannelHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channels/:id	admin.(*ChannelHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channels/model-pricing	admin.(*ChannelHandler).GetModelDefaultPricing-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/channels/pricing/sync-models	admin.(*ChannelHandler).SyncPricingModels-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/checkin/config	admin.(*CheckinHandler).GetConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/checkin/ips	admin.(*CheckinHandler).IPs-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/checkin/overview	admin.(*CheckinHandler).Overview-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/checkin/records	admin.(*CheckinHandler).Records-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/checkin/users	admin.(*CheckinHandler).Users-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/cn-providers/accounts/:id/balance	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/cn-providers/accounts/:id/quota	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/dashboard/api-keys-trend	admin.(*DashboardHandler).GetAPIKeyUsageTrend-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/dashboard/groups	admin.(*DashboardHandler).GetGroupStats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/dashboard/models	admin.(*DashboardHandler).GetModelStats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/dashboard/realtime	admin.(*DashboardHandler).GetRealtimeMetrics-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/dashboard/snapshot-v2	admin.(*DashboardHandler).GetSnapshotV2-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/dashboard/stats	admin.(*DashboardHandler).GetStats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/dashboard/trend	admin.(*DashboardHandler).GetUsageTrend-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/dashboard/user-breakdown	admin.(*DashboardHandler).GetUserBreakdown-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/dashboard/users-ranking	admin.(*DashboardHandler).GetUserSpendingRanking-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/dashboard/users-trend	admin.(*DashboardHandler).GetUserUsageTrend-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/dashboard/ws-ingress-runtime	admin.(*OpsHandler).GetWSIngressRuntime-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/data-management/agent/health	admin.(*DataManagementHandler).GetAgentHealth-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/data-management/backups	admin.(*DataManagementHandler).ListBackupJobs-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/data-management/backups/:job_id	admin.(*DataManagementHandler).GetBackupJob-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/data-management/config	admin.(*DataManagementHandler).GetConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/data-management/s3/profiles	admin.(*DataManagementHandler).ListS3Profiles-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/data-management/sources/:source_type/profiles	admin.(*DataManagementHandler).ListSourceProfiles-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/error-passthrough-rules	admin.(*ErrorPassthroughHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/error-passthrough-rules/:id	admin.(*ErrorPassthroughHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/fork/email-signup-filter	admin.(*ForkEmailSignupFilterHandler).Get-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/gemini/oauth/capabilities	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/grok/accounts/:id/quota	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/grok/oauth/capabilities	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/grok/runtime-sanity	admin.(*GrokOAuthHandler).RuntimeSanity-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups	admin.(*GroupHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/:id	admin.(*GroupHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/:id/api-keys	admin.(*GroupHandler).GetGroupAPIKeys-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/:id/composite-routes	admin.(*GroupHandler).ListCompositeRoutes-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/:id/deletion-preview	admin.(*GroupHandler).GetDeletionPreview-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/:id/model-allowlist-candidates	admin.(*GroupHandler).GetGroupModelAllowlistCandidates-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/:id/rate-multipliers	admin.(*GroupHandler).GetGroupRateMultipliers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/:id/stats	admin.(*GroupHandler).GetStats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/:id/subscriptions	admin.(*SubscriptionHandler).ListByGroup-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/:id/test-models	admin.(*GroupHandler).GroupTestModels.func1	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/all	admin.(*GroupHandler).GetAll-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/capacity-summary	admin.(*GroupHandler).GetCapacitySummary-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/live-capability	admin.(*GroupHandler).GetLiveCapability-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/groups/usage-summary	admin.(*GroupHandler).GetUsageSummary-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/openai/accounts/:id/quota	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/account-availability	admin.(*OpsHandler).GetAccountAvailability-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/advanced-settings	admin.(*OpsHandler).GetAdvancedSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/alert-events	admin.(*OpsHandler).ListAlertEvents-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/alert-events/:id	admin.(*OpsHandler).GetAlertEvent-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/alert-rules	admin.(*OpsHandler).ListAlertRules-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/auth-cache-invalidation/health	admin.(*OpsHandler).GetAuthCacheInvalidationHealth-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/concurrency	admin.(*OpsHandler).GetConcurrencyStats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/dashboard/error-distribution	admin.(*OpsHandler).GetDashboardErrorDistribution-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/dashboard/error-trend	admin.(*OpsHandler).GetDashboardErrorTrend-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/dashboard/latency-histogram	admin.(*OpsHandler).GetDashboardLatencyHistogram-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/dashboard/openai-token-stats	admin.(*OpsHandler).GetDashboardOpenAITokenStats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/dashboard/overview	admin.(*OpsHandler).GetDashboardOverview-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/dashboard/snapshot-v2	admin.(*OpsHandler).GetDashboardSnapshotV2-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/dashboard/throughput-trend	admin.(*OpsHandler).GetDashboardThroughputTrend-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/email-notification/config	admin.(*OpsHandler).GetEmailNotificationConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/error-records	admin.(*OpsHandler).ListErrorRecords-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/error-records/:representative_id/members	admin.(*OpsHandler).ListErrorRecordMembers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/errors	admin.(*OpsHandler).GetErrorLogs-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/errors/:id	admin.(*OpsHandler).GetErrorLogByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/ingress-rejections	admin.(*OpsHandler).ListIngressRejects-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/ingress-rejections/health	admin.(*OpsHandler).GetIngressRejectHealth-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/realtime-traffic	admin.(*OpsHandler).GetRealtimeTrafficSummary-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/request-errors	admin.(*OpsHandler).ListRequestErrors-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/request-errors/:id	admin.(*OpsHandler).GetRequestError-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/request-errors/:id/upstream-errors	admin.(*OpsHandler).ListRequestErrorUpstreamErrors-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/requests	admin.(*OpsHandler).ListRequestDetails-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/runtime/alert	admin.(*OpsHandler).GetAlertRuntimeSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/runtime/logging	admin.(*OpsHandler).GetRuntimeLogConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/settings/metric-thresholds	admin.(*OpsHandler).GetMetricThresholds-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/system-logs	admin.(*OpsHandler).ListSystemLogs-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/system-logs/health	admin.(*OpsHandler).GetSystemLogIngestionHealth-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/upstream-errors	admin.(*OpsHandler).ListUpstreamErrors-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/upstream-errors/:id	admin.(*OpsHandler).GetUpstreamError-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/user-concurrency	admin.(*OpsHandler).GetUserConcurrencyStats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/ops/ws/qps	admin.(*OpsHandler).QPSWSHandler-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/plugins	admin.(*PluginHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/plugins/:id	admin.(*PluginHandler).Get-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/plugins/:id/config	admin.(*PluginHandler).GetConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/plugins/:id/status	admin.(*PluginHandler).Status-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/promo-codes	admin.(*PromoHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/promo-codes/:id	admin.(*PromoHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/promo-codes/:id/usages	admin.(*PromoHandler).GetUsages-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/prompt-audit/config	securityaudit.(*PromptAdminHandler).GetConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/prompt-audit/events	securityaudit.(*PromptAdminHandler).ListEvents-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/prompt-audit/events/:id	securityaudit.(*PromptAdminHandler).GetEvent-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/prompt-audit/runtime	securityaudit.(*PromptAdminHandler).GetRuntime-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/proxies	admin.(*ProxyHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/proxies/:id	admin.(*ProxyHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/proxies/:id/accounts	admin.(*ProxyHandler).GetProxyAccounts-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/proxies/:id/stats	admin.(*ProxyHandler).GetStats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/proxies/all	admin.(*ProxyHandler).GetAll-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/proxies/data	admin.(*ProxyHandler).ExportData-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/redeem-codes	admin.(*RedeemHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/redeem-codes/:id	admin.(*RedeemHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/redeem-codes/export	admin.(*RedeemHandler).Export-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/redeem-codes/stats	admin.(*RedeemHandler).GetStats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/risk-control/config	admin.(*ContentModerationHandler).GetConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/risk-control/logs	admin.(*ContentModerationHandler).ListLogs-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/risk-control/status	admin.(*ContentModerationHandler).GetStatus-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/scheduled-test-plans/:id/results	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings	admin.(*SettingHandler).GetSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/admin-api-key	admin.(*SettingHandler).GetAdminAPIKey-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/admin-api-keys	admin.(*SettingHandler).ListScopedAdminKeys-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/beta-policy	admin.(*SettingHandler).GetBetaPolicySettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/email-templates	admin.(*SettingHandler).ListEmailTemplates-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/email-templates/:event/:locale	admin.(*SettingHandler).GetEmailTemplate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/global-access-ip-blacklist	admin.(*SettingHandler).GetGlobalAccessIPBlacklist-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/openai-images-oauth-unavailable-cooldown	admin.(*SettingHandler).GetOpenAIImagesOAuthUnavailableCooldownSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/overload-cooldown	admin.(*SettingHandler).GetOverloadCooldownSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/panel-rate-limit	admin.(*SettingHandler).GetPanelRateLimitSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/rate-limit-429-cooldown	admin.(*SettingHandler).GetRateLimit429CooldownSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/rectifier	admin.(*SettingHandler).GetRectifierSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/registration-email-blacklist	admin.(*SettingHandler).GetRegistrationEmailBlacklist-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/registration-ip-blacklist	admin.(*SettingHandler).GetRegistrationIPBlacklist-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/stream-timeout	admin.(*SettingHandler).GetStreamTimeoutSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/user-account-blocks	admin.(*SettingHandler).ListUserAccountBlocks-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/settings/web-search-emulation	admin.(*SettingHandler).GetWebSearchEmulationConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/subscriptions	admin.(*SubscriptionHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/subscriptions/:id	admin.(*SubscriptionHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/subscriptions/:id/progress	admin.(*SubscriptionHandler).GetProgress-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/system/check-updates	admin.(*SystemHandler).CheckUpdates-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/system/rollback-versions	admin.(*SystemHandler).GetRollbackVersions-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/system/version	admin.(*SystemHandler).GetVersion-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/tls-fingerprint-profiles	admin.(*TLSFingerprintProfileHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/tls-fingerprint-profiles/:id	admin.(*TLSFingerprintProfileHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/usage	admin.(*UsageHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/usage/cache-hit-rate	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/usage/cleanup-tasks	admin.(*UsageHandler).ListCleanupTasks-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/usage/running	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/usage/search-api-keys	admin.(*UsageHandler).SearchAPIKeys-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/usage/search-users	admin.(*UsageHandler).SearchUsers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/usage/stats	admin.(*UsageHandler).Stats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/user-attributes	admin.(*UserAttributeHandler).ListDefinitions-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/users	admin.(*UserHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/users/:id	admin.(*UserHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/users/:id/api-keys	admin.(*UserHandler).GetUserAPIKeys-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/users/:id/attributes	admin.(*UserAttributeHandler).GetUserAttributes-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/users/:id/balance-history	admin.(*UserHandler).GetBalanceHistory-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/users/:id/inviter	admin.(*UserHandler).GetInviter-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/users/:id/platform-quotas	admin.(*UserHandler).GetUserPlatformQuotas-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/users/:id/rpm-status	admin.(*UserHandler).GetUserRPMStatus-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/users/:id/subscriptions	admin.(*SubscriptionHandler).ListByUser-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/users/:id/usage	admin.(*UserHandler).GetUserUsage-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/video-models	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/video-models/repair-accounts	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/video-success	handler.(*ModelPlazaHandler).VideoSuccessSource-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/video-tasks	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/announcements	handler.(*AnnouncementHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/channel-monitor-v2/dimensions	handler.(*ChannelMonitorV2Handler).Dimensions-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/channel-monitor-v2/errors	handler.(*ChannelMonitorV2Handler).Errors-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/channel-monitor-v2/matrix	handler.(*ChannelMonitorV2Handler).Matrix-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/channel-monitor-v2/models	handler.(*ChannelMonitorV2Handler).Models-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/channel-monitor-v2/snapshot	handler.(*ChannelMonitorV2Handler).Snapshot-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/channel-monitor-v2/users	handler.(*ChannelMonitorV2Handler).Users-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/channel-monitors	handler.(*ChannelMonitorUserHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/channel-monitors/:id/status	handler.(*ChannelMonitorUserHandler).GetStatus-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/channels/available	handler.(*AvailableChannelHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/groups/available	routes.RegisterUserRoutes.func1	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/groups/rates	handler.(*APIKeyHandler).GetUserGroupRates-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/keys	handler.(*APIKeyHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/keys/:id	handler.(*APIKeyHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/plugin-ui/:token/*path	admin.(*PluginHandler).ServeUIAsset-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/redeem/history	handler.(*RedeemHandler).GetHistory-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/subscriptions	handler.(*SubscriptionHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/subscriptions/active	handler.(*SubscriptionHandler).GetActive-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/subscriptions/progress	handler.(*SubscriptionHandler).GetProgress-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/subscriptions/summary	handler.(*SubscriptionHandler).GetSummary-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/usage	handler.(*UsageHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/usage/:id	handler.(*UsageHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/usage/cache-hit-rate	handler.(*UsageHandler).CacheHitRate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/usage/dashboard/models	handler.(*UsageHandler).DashboardModels-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/usage/dashboard/snapshot-v2	handler.(*UsageHandler).DashboardSnapshotV2-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/usage/dashboard/stats	handler.(*UsageHandler).DashboardStats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/usage/dashboard/trend	handler.(*UsageHandler).DashboardTrend-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/usage/errors	handler.(*UsageHandler).ListErrors-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/usage/errors/:id	handler.(*UsageHandler).GetErrorDetail-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/usage/stats	handler.(*UsageHandler).Stats-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/aff	handler.(*UserHandler).GetAffiliate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/aff/rate	handler.(*UserHandler).GetAffiliateRebateRate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/api-keys/:id/usage/daily	handler.(*UsageHandler).GetMyAPIKeyDailyUsage-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/checkin	handler.(*CheckinHandler).GetState-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/checkin/records	handler.(*CheckinHandler).ListMonth-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/mcp/authorize	handler.(*MCPOAuthHandler).Preview-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/mcp/config	handler.(*MCPOAuthHandler).ConnectionConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/mcp/grants	handler.(*MCPOAuthHandler).ListGrants-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/platform-quotas	handler.(*UserHandler).GetMyPlatformQuotas-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/profile	handler.(*UserHandler).GetProfile-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/totp/status	handler.(*TotpHandler).GetStatus-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/totp/verification-method	handler.(*TotpHandler).GetVerificationMethod-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/video-models	handler.(*ModelPlazaHandler).GetUserVideoCatalog-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/video-tasks	handler.(*VideoRelayHandler).ListForUser-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/video-tasks/:request_id/content	handler.(*VideoRelayHandler).DownloadForUser-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PATCH	/api/v1/admin/accounts/:id/video-settings	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	PATCH	/api/v1/admin/groups/:id	admin.(*GroupHandler).PatchScopedGroupPricing-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PATCH	/api/v1/admin/settings/admin-api-keys/:id/status	admin.(*SettingHandler).UpdateScopedAdminKeyStatus-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PATCH	/api/v1/user/passkeys/:id	handler.(*PasskeyHandler).Rename-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/apply-oauth-credentials	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/claude/reset-credits/redeem	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/clear-error	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/clear-rate-limit	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/duplicate	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/models/sync-upstream	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/ollama-cloud-usage/refresh	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/opencode-go-usage/refresh	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/recover-state	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/refresh	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/refresh-tier	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/reset-quota	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/revert-proxy-fallback	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/schedulable	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/scheduling-timer	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/set-privacy	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/shadow	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/test	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/test/model-preview	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/upstream-billing-probe	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/whitelist-test-run	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/whitelist-test-run/cancel	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/:id/whitelist-test-run/draft	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/batch	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/batch-clear-error	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/batch-delete	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/batch-refresh	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/batch-refresh-tier	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/batch-update-credentials	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/bulk-update	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/check-mixed-channel	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/cookie-auth	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/data	admin.(*AccountHandler).ImportData-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/exchange-code	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/exchange-setup-token-code	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/generate-auth-url	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/generate-setup-token-url	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/import/codex-session	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/models/sync-upstream-preview	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/setup-token-cookie-auth	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/sync/crs	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/sync/crs/preview	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/today-stats/batch	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/upstream-billing-probe/batch	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/upstream-billing-probe/group-preview	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/usage/batch	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/accounts/video-pricing-preview	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/affiliates/users/:user_id/withdraw	admin.(*AffiliateHandler).WithdrawQuota-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/affiliates/users/batch-rate	admin.(*AffiliateHandler).BatchSetRate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/announcements	admin.(*AnnouncementHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/antigravity/oauth/auth-url	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/antigravity/oauth/exchange-code	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/antigravity/oauth/refresh-token	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/audit-logs/clear	admin.(*AuditLogHandler).Clear-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/backups	admin.(*BackupHandler).CreateBackup-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/backups/:id/restore	admin.(*BackupHandler).RestoreBackup-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/backups/image-storage/test	admin.(*BackupHandler).TestImageStorageConnection-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/backups/reference-media/test	admin.(*ReferenceMediaAdminHandler).Test-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/backups/s3-config/test	admin.(*BackupHandler).TestS3Connection-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/channel-monitor-templates	admin.(*ChannelMonitorRequestTemplateHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/channel-monitor-templates/:id/apply	admin.(*ChannelMonitorRequestTemplateHandler).Apply-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/channel-monitors	admin.(*ChannelMonitorHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/channel-monitors/:id/duplicate	admin.(*ChannelMonitorHandler).Duplicate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/channel-monitors/:id/run	admin.(*ChannelMonitorHandler).Run-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/channels	admin.(*ChannelHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/dashboard/aggregation/backfill	admin.(*DashboardHandler).BackfillAggregation-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/dashboard/api-keys-usage	admin.(*DashboardHandler).GetBatchAPIKeysUsage-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/dashboard/users-usage	admin.(*DashboardHandler).GetBatchUsersUsage-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/data-management/backups	admin.(*DataManagementHandler).CreateBackupJob-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/data-management/s3/profiles	admin.(*DataManagementHandler).CreateS3Profile-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/data-management/s3/profiles/:profile_id/activate	admin.(*DataManagementHandler).SetActiveS3Profile-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/data-management/s3/test	admin.(*DataManagementHandler).TestS3-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/data-management/sources/:source_type/profiles	admin.(*DataManagementHandler).CreateSourceProfile-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id/activate	admin.(*DataManagementHandler).SetActiveSourceProfile-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/error-passthrough-rules	admin.(*ErrorPassthroughHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/gemini/oauth/auth-url	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/gemini/oauth/exchange-code	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/grok/accounts/:id/refresh	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/grok/accounts/:id/reset-quota	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/grok/oauth/auth-url	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/grok/oauth/create-from-oauth	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/grok/oauth/exchange-code	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/grok/oauth/password	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/grok/oauth/reconcile	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/grok/oauth/refresh-token	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/grok/oauth/sso-token	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/grok/sso-to-oauth	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/groups	admin.(*GroupHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/groups/:id/composite-routes	admin.(*GroupHandler).CreateCompositeRoute-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/groups/:id/composite-routes/preview	admin.(*GroupHandler).PreviewCompositeRoute-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/groups/:id/duplicate	admin.(*GroupHandler).Duplicate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/groups/:id/test	admin.(*GroupHandler).GroupTest.func1	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/openai/accounts/:id/quota/refresh	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/openai/accounts/:id/referrals/invite	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/openai/accounts/:id/referrals/refresh	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/openai/accounts/:id/refresh	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/openai/accounts/:id/reset-quota	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/openai/create-from-codex-pat	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/openai/create-from-oauth	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/openai/exchange-code	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/openai/generate-auth-url	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/openai/refresh-token	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/ops/alert-rules	admin.(*OpsHandler).CreateAlertRule-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/ops/alert-silences	admin.(*OpsHandler).CreateAlertSilence-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/ops/runtime/logging/reset	admin.(*OpsHandler).ResetRuntimeLogConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/ops/system-logs/cleanup	admin.(*OpsHandler).CleanupSystemLogs-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/plugins/:id/disable	admin.(*PluginHandler).Disable-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/plugins/:id/enable	admin.(*PluginHandler).Enable-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/plugins/:id/test	admin.(*PluginHandler).Test-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/plugins/:id/ui-session	admin.(*PluginHandler).CreateUISession-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/plugins/upload	admin.(*PluginHandler).Upload-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/promo-codes	admin.(*PromoHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/prompt-audit/endpoints/probe	securityaudit.(*PromptAdminHandler).ProbeEndpoint-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/prompt-audit/events/batch-delete	securityaudit.(*PromptAdminHandler).BatchDelete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/prompt-audit/events/delete-by-filter	securityaudit.(*PromptAdminHandler).DeleteByFilter-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/prompt-audit/events/delete-preview	securityaudit.(*PromptAdminHandler).DeletePreview-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/proxies	admin.(*ProxyHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/proxies/:id/quality-check	admin.(*ProxyHandler).CheckQuality-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/proxies/:id/test	admin.(*ProxyHandler).Test-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/proxies/batch	admin.(*ProxyHandler).BatchCreate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/proxies/batch-delete	admin.(*ProxyHandler).BatchDelete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/proxies/data	admin.(*ProxyHandler).ImportData-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/redeem-codes/:id/expire	admin.(*RedeemHandler).Expire-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/redeem-codes/batch-delete	admin.(*RedeemHandler).BatchDelete-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/redeem-codes/batch-update	admin.(*RedeemHandler).BatchUpdate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/redeem-codes/create-and-redeem	admin.(*RedeemHandler).CreateAndRedeem-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/redeem-codes/generate	admin.(*RedeemHandler).Generate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/risk-control/api-keys/test	admin.(*ContentModerationHandler).TestAPIKeys-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/risk-control/users/:user_id/unban	admin.(*ContentModerationHandler).UnbanUser-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/scheduled-test-plans	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/settings/admin-api-key/regenerate	admin.(*SettingHandler).RegenerateAdminAPIKey-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/settings/admin-api-keys	admin.(*SettingHandler).CreateScopedAdminKey-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/settings/admin-api-keys/:id/rotate	admin.(*SettingHandler).RotateScopedAdminKey-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/settings/email-template-preview	admin.(*SettingHandler).PreviewEmailTemplate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/settings/email-templates/:event/:locale/restore-official	admin.(*SettingHandler).RestoreOfficialEmailTemplate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/settings/registration-ip-blacklist/append	admin.(*SettingHandler).AppendRegistrationIPBlacklist-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/settings/send-test-email	admin.(*SettingHandler).SendTestEmail-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/settings/test-smtp	admin.(*SettingHandler).TestSMTPConnection-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/settings/user-account-blocks	admin.(*SettingHandler).CreateUserAccountBlock-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/settings/web-search-emulation/reset-usage	admin.(*SettingHandler).ResetWebSearchUsage-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/settings/web-search-emulation/test	admin.(*SettingHandler).TestWebSearchEmulation-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/subscriptions/:id/extend	admin.(*SubscriptionHandler).Extend-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/subscriptions/:id/reset-quota	admin.(*SubscriptionHandler).ResetQuota-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/subscriptions/:id/restore	admin.(*SubscriptionHandler).Restore-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/subscriptions/:id/revoke	admin.(*SubscriptionHandler).Revoke-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/subscriptions/assign	admin.(*SubscriptionHandler).Assign-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/subscriptions/bulk-action	admin.(*SubscriptionHandler).BulkAction-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/subscriptions/bulk-assign	admin.(*SubscriptionHandler).BulkAssign-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/system/restart	admin.(*SystemHandler).RestartService-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/system/rollback	admin.(*SystemHandler).Rollback-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/system/update	admin.(*SystemHandler).PerformUpdate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/tls-fingerprint-profiles	admin.(*TLSFingerprintProfileHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/usage/cleanup-tasks	admin.(*UsageHandler).CreateCleanupTask-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/usage/cleanup-tasks/:id/cancel	admin.(*UsageHandler).CancelCleanupTask-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/user-attributes	admin.(*UserAttributeHandler).CreateDefinition-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/user-attributes/batch	admin.(*UserAttributeHandler).GetBatchUserAttributes-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/users	admin.(*UserHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/users/:id/auth-identities	admin.(*UserHandler).BindAuthIdentity-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/users/:id/balance	admin.(*UserHandler).UpdateBalance-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/users/:id/platform-quotas/reset	admin.(*UserHandler).ResetUserPlatformQuotaWindow-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/users/:id/replace-group	admin.(*UserHandler).ReplaceGroup-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/users/batch-concurrency	admin.(*UserHandler).BatchUpdateConcurrency-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/users/batch-disable	admin.(*UserHandler).BatchDisable-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/users/batch-limits	admin.(*UserHandler).BatchUpdateLimits-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/users/blacklist-matches	admin.(*UserHandler).FindBlacklistedEmailUsers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/video-success/refresh	handler.(*ModelPlazaHandler).VideoSuccessSource-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/video-tasks/:task_id/check-upstream-charge	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/announcements/:id/read	handler.(*AnnouncementHandler).MarkRead-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/keys	handler.(*APIKeyHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/redeem	handler.(*RedeemHandler).Redeem-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/usage/dashboard/api-keys-usage	handler.(*UsageHandler).DashboardAPIKeysUsage-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/account-bindings/email	handler.(*UserHandler).BindEmailIdentity-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/account-bindings/email/send-code	handler.(*UserHandler).SendEmailBindingCode-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/aff/transfer	handler.(*UserHandler).TransferAffiliateQuota-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/auth-identities/bind/start	handler.(*UserHandler).StartIdentityBinding-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/checkin	handler.(*CheckinHandler).Submit-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/checkin/email-code	handler.(*CheckinHandler).SendEmailCode-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/mcp/authorize	handler.(*MCPOAuthHandler).Decide-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/notify-email/send-code	handler.(*UserHandler).SendNotifyEmailCode-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/notify-email/verify	handler.(*UserHandler).VerifyNotifyEmail-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/passkeys/register/begin	handler.(*PasskeyHandler).BeginRegistration-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/passkeys/register/finish	handler.(*PasskeyHandler).FinishRegistration-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/totp/disable	handler.(*TotpHandler).Disable-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/totp/enable	handler.(*TotpHandler).Enable-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/totp/send-code	handler.(*TotpHandler).SendVerifyCode-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/totp/setup	handler.(*TotpHandler).InitiateSetup-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/totp/step-up	handler.(*TotpHandler).StepUp-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/accounts/:id	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/accounts/:id/grok-media-eligibility	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/accounts/:id/ollama-cloud-usage/auto-refresh	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/accounts/:id/ollama-cloud-usage/session	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/accounts/:id/opencode-go-usage/auto-refresh	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/accounts/:id/upstream-billing-probe	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/accounts/ollama-cloud-usage/settings	admin.(*AccountHandler).UpdateOllamaCloudUsageSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/accounts/opencode-go-usage/settings	admin.(*AccountHandler).UpdateOpenCodeGoUsageSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/accounts/upstream-billing-probe/settings	admin.(*AccountHandler).UpdateUpstreamBillingProbeSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/affiliates/users/:user_id	admin.(*AffiliateHandler).UpdateUserSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/announcements/:id	admin.(*AnnouncementHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/api-keys/:id	admin.(*AdminAPIKeyHandler).UpdateGroup-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/backups/image-storage	admin.(*BackupHandler).UpdateImageStorageConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/backups/reference-media	admin.(*ReferenceMediaAdminHandler).Save-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/backups/s3-config	admin.(*BackupHandler).UpdateS3Config-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/backups/schedule	admin.(*BackupHandler).UpdateSchedule-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/channel-monitor-templates/:id	admin.(*ChannelMonitorRequestTemplateHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/channel-monitor-v2/config	handler.(*ChannelMonitorV2Handler).UpdateConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/channel-monitors/:id	admin.(*ChannelMonitorHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/channels/:id	admin.(*ChannelHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/checkin/config	admin.(*CheckinHandler).SaveConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/data-management/config	admin.(*DataManagementHandler).UpdateConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/data-management/s3/profiles/:profile_id	admin.(*DataManagementHandler).UpdateS3Profile-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/data-management/sources/:source_type/profiles/:profile_id	admin.(*DataManagementHandler).UpdateSourceProfile-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/error-passthrough-rules/:id	admin.(*ErrorPassthroughHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/fork/email-signup-filter	admin.(*ForkEmailSignupFilterHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/groups/:id	admin.(*GroupHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/groups/:id/composite-routes/:route_id	admin.(*GroupHandler).UpdateCompositeRoute-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/groups/:id/rate-multipliers	admin.(*GroupHandler).BatchSetGroupRateMultipliers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/groups/:id/rpm-overrides	admin.(*GroupHandler).BatchSetGroupRPMOverrides-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/groups/sort-order	admin.(*GroupHandler).UpdateSortOrder-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/ops/advanced-settings	admin.(*OpsHandler).UpdateAdvancedSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/ops/alert-events/:id/status	admin.(*OpsHandler).UpdateAlertEventStatus-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/ops/alert-rules/:id	admin.(*OpsHandler).UpdateAlertRule-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/ops/email-notification/config	admin.(*OpsHandler).UpdateEmailNotificationConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/ops/errors/:id/resolve	admin.(*OpsHandler).UpdateErrorResolution-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/ops/request-errors/:id/resolve	admin.(*OpsHandler).ResolveRequestError-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/ops/runtime/alert	admin.(*OpsHandler).UpdateAlertRuntimeSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/ops/runtime/logging	admin.(*OpsHandler).UpdateRuntimeLogConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/ops/settings/metric-thresholds	admin.(*OpsHandler).UpdateMetricThresholds-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/ops/upstream-errors/:id/resolve	admin.(*OpsHandler).ResolveUpstreamError-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/plugins/:id/config	admin.(*PluginHandler).SaveConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/promo-codes/:id	admin.(*PromoHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/prompt-audit/config	securityaudit.(*PromptAdminHandler).UpdateConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/proxies/:id	admin.(*ProxyHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/risk-control/config	admin.(*ContentModerationHandler).UpdateConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/scheduled-test-plans/:id	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings	admin.(*SettingHandler).UpdateSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/admin-api-keys/:id	admin.(*SettingHandler).UpdateScopedAdminKey-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/auto-upstream-cooldown	admin.(*SettingHandler).UpdateAutoUpstreamCooldown-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/beta-policy	admin.(*SettingHandler).UpdateBetaPolicySettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/email-templates/:event/:locale	admin.(*SettingHandler).UpdateEmailTemplate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/global-access-ip-blacklist	admin.(*SettingHandler).UpdateGlobalAccessIPBlacklist-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/openai-403-policy	admin.(*SettingHandler).UpdateKey403Policy-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/openai-images-oauth-unavailable-cooldown	admin.(*SettingHandler).UpdateOpenAIImagesOAuthUnavailableCooldownSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/overload-cooldown	admin.(*SettingHandler).UpdateOverloadCooldownSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/panel-rate-limit	admin.(*SettingHandler).UpdatePanelRateLimitSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/rate-limit-429-cooldown	admin.(*SettingHandler).UpdateRateLimit429CooldownSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/rectifier	admin.(*SettingHandler).UpdateRectifierSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/registration-email-blacklist	admin.(*SettingHandler).UpdateRegistrationEmailBlacklist-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/registration-ip-blacklist	admin.(*SettingHandler).UpdateRegistrationIPBlacklist-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/stream-timeout	admin.(*SettingHandler).UpdateStreamTimeoutSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/video-price-warning	admin.(*SettingHandler).UpdateVideoPriceWarning-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/web-search-emulation	admin.(*SettingHandler).UpdateWebSearchEmulationConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/ws-ingress	admin.(*SettingHandler).UpdateWSIngressSettings-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/tls-fingerprint-profiles/:id	admin.(*TLSFingerprintProfileHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/user-attributes/:id	admin.(*UserAttributeHandler).UpdateDefinition-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/user-attributes/reorder	admin.(*UserAttributeHandler).ReorderDefinitions-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/users/:id	admin.(*UserHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/users/:id/attributes	admin.(*UserAttributeHandler).UpdateUserAttributes-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/users/:id/inviter	admin.(*UserHandler).SetInviter-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/users/:id/platform-quotas	admin.(*UserHandler).UpdateUserPlatformQuotas-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/video-success	handler.(*ModelPlazaHandler).VideoSuccessSource-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/keys/:id	handler.(*APIKeyHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/user	handler.(*UserHandler).UpdateProfile-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/user/notify-email/toggle	handler.(*UserHandler).ToggleNotifyEmail-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/user/password	handler.(*UserHandler).ChangePassword-fm	主站	分站不开 MCP；和网页同一个接口
+setup	GET	/setup/status	setup.getStatus	系统	只在首次安装时出现，装好就没有了
+setup	POST	/setup/install	setup.install	系统	只在首次安装时出现，装好就没有了
+setup	POST	/setup/test-db	setup.testDatabase	系统	只在首次安装时出现，装好就没有了
+setup	POST	/setup/test-redis	setup.testRedis	系统	只在首次安装时出现，装好就没有了
