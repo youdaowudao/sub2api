@@ -1370,13 +1370,15 @@ func TestProxyOpenAIWSHTTPBridgeTurnKeepaliveWriteFailure(t *testing.T) {
 				require.Equal(t, 3, result.Usage.InputTokens)
 				require.Equal(t, 2, result.Usage.OutputTokens)
 			} else {
-				require.Nil(t, result)
 				require.ErrorIs(t, err, tc.writeErr)
-				var turnErr *openAIWSIngressTurnError
-				require.ErrorAs(t, err, &turnErr)
-				require.Equal(t, "write_client", turnErr.stage)
-				require.False(t, turnErr.wroteDownstream)
+				var closeErr *OpenAIWSClientCloseError
+				require.ErrorAs(t, err, &closeErr)
+				require.Equal(t, coderws.StatusNormalClosure, closeErr.StatusCode())
 				require.False(t, isOpenAIWSIngressTurnRetryable(err))
+				require.NotNil(t, result)
+				require.True(t, result.WSBridgeMeteredError)
+				require.Equal(t, 3, result.Usage.InputTokens)
+				require.Equal(t, 2, result.Usage.OutputTokens)
 			}
 		})
 	}

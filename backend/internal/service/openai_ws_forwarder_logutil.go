@@ -543,6 +543,18 @@ func logOpenAIWSBindResponseAccountWarn(groupID, accountID int64, responseID str
 	)
 }
 
+// logOpenAIWSBridgeClientWriteFailed records the write error for a turn whose
+// reported usage can be settled after the client has gone.
+func logOpenAIWSBridgeClientWriteFailed(ctx context.Context, accountID int64, turn int, err error) {
+	logger.FromContext(ctx).Warn(
+		"openai.ws_bridge_client_write_failed",
+		zap.Int64("account_id", accountID),
+		zap.Int("turn", turn),
+		zap.Bool("timeout", errors.Is(err, context.DeadlineExceeded)),
+		zap.String("error", truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen)),
+	)
+}
+
 func summarizeOpenAIWSReadCloseError(err error) (status string, reason string) {
 	if err == nil {
 		return "-", "-"
