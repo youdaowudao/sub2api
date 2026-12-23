@@ -48,6 +48,8 @@ type wsMeasureText struct {
 
 type wsMeasureItem struct {
 	text      wsMeasureText
+	photos    []wsMeasureText
+	note      string
 	assistant int
 	image     bool
 	tool      bool
@@ -56,6 +58,21 @@ type wsMeasureItem struct {
 }
 
 func wsMeasureAppendItem(dst []byte, item wsMeasureItem) []byte {
+	if len(item.photos) != 0 {
+		dst = append(dst, `{"content":[{"text":`...)
+		dst = strconv.AppendQuote(dst, item.note)
+		dst = append(dst, `,"type":"input_text"}`...)
+		for _, photo := range item.photos {
+			dst = append(dst, `,{"image_url":"data:image/png;base64,`...)
+			start := len(dst)
+			dst = dst[:start+photo.size]
+			for i := start; i < len(dst); i++ {
+				dst[i] = photo.letter
+			}
+			dst = append(dst, `","type":"input_image"}`...)
+		}
+		return append(dst, `],"role":"user","type":"message"}`...)
+	}
 	if item.call {
 		return fmt.Appendf(dst, `{"type":"custom_tool_call","name":"fixture","call_id":"call_fixture_%02d","input":"read"}`, item.callID)
 	}
@@ -85,7 +102,10 @@ func wsMeasureAppendItem(dst []byte, item wsMeasureItem) []byte {
 func wsMeasureFrame(items []wsMeasureItem, previous string) []byte {
 	capacity := 512 + len(items)*256
 	for _, item := range items {
-		capacity += item.text.size
+		capacity += item.text.size + len(item.note)
+		for _, photo := range item.photos {
+			capacity += photo.size + 128
+		}
 	}
 	out := make([]byte, 0, capacity)
 	out = append(out, `{"type":"response.create","model":"gpt-5.1","stream":true`...)
@@ -93,7 +113,7 @@ func wsMeasureFrame(items []wsMeasureItem, previous string) []byte {
 		out = fmt.Appendf(out, `,"previous_response_id":%q`, previous)
 	}
 	for _, item := range items {
-		if item.image || item.tool || item.call {
+		if item.image || item.tool || item.call || len(item.photos) != 0 {
 			out = append(out, `,"tools":[{"type":"custom","name":"fixture"}]`...)
 			break
 		}
@@ -137,11 +157,30 @@ func wsMeasureExpectedBody(items []wsMeasureItem) (int64, [32]byte) {
 	h := sha256.New()
 	var length int64
 	write := func(part string) { n, _ := io.WriteString(h, part); length += int64(n) }
+	writeText := func(text wsMeasureText) {
+		block := strings.Repeat(string(text.letter), min(text.size, 32<<10))
+		for left := text.size; left > 0; {
+			n := min(left, len(block))
+			write(block[:n])
+			left -= n
+		}
+	}
 	write(`{"input":[`)
 	hasTools := false
 	for i, item := range items {
 		if i != 0 {
 			write(",")
+		}
+		if len(item.photos) != 0 {
+			hasTools = true
+			write(fmt.Sprintf(`{"content":[{"text":%q,"type":"input_text"}`, item.note))
+			for _, photo := range item.photos {
+				write(`,{"image_url":"data:image/png;base64,`)
+				writeText(photo)
+				write(`","type":"input_image"}`)
+			}
+			write(`],"role":"user","type":"message"}`)
+			continue
 		}
 		if item.call {
 			hasTools = true
@@ -159,12 +198,7 @@ func wsMeasureExpectedBody(items []wsMeasureItem) (int64, [32]byte) {
 		} else {
 			write(fmt.Sprintf(`{"id":"msg_measure_%02d","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"`, item.assistant))
 		}
-		block := strings.Repeat(string(item.text.letter), min(item.text.size, 32<<10))
-		for left := item.text.size; left > 0; {
-			n := min(left, len(block))
-			write(block[:n])
-			left -= n
-		}
+		writeText(item.text)
 		if item.tool {
 			write(`"}],"type":"function_call_output"}`)
 		} else if item.image {
@@ -744,6 +778,7 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 		require.Equal(t, index, obs.turn)
 		want := make([]wsMeasureText, 0, len(expected))
 		for _, item := range expected {
+			want = append(want, item.photos...)
 			if item.text.size >= 32 {
 				want = append(want, item.text)
 			}
@@ -815,6 +850,8 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 			imageCount, boundaryFrameBytes = 4, 1<<20
 		case "165":
 			boundaryFrameBytes = 165 << 20
+		case "grouped-control", "grouped-namespace":
+			boundaryFrameBytes = 165 << 20
 		case "256", "256-s1024":
 			imageCount, boundaryFrameBytes = 24, int(readLimit)
 		case "over-limit":
@@ -836,18 +873,42 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 		}
 		require.Zero(t, upstream.attempts.Load(), "empty prewarm is completed locally")
 
-		history := make([]wsMeasureItem, 0, imageCount+1)
-		for i := 0; i < imageCount; i++ {
-			history = append(history, wsMeasureItem{text: wsMeasureText{letter: byte('A' + i)}, image: true})
+		var history []wsMeasureItem
+		if boundary == "grouped-control" || boundary == "grouped-namespace" {
+			photos := make([]wsMeasureText, imageCount)
+			for i := range photos {
+				photos[i].letter = byte('A' + i)
+			}
+			// Four messages, each with four pictures and a text part. Change
+			// only one same-length text part between the two cases.
+			for start := 0; start < len(photos); start += 4 {
+				history = append(history, wsMeasureItem{photos: photos[start : start+4], note: "reference code"})
+			}
+			if boundary == "grouped-namespace" {
+				history[0].note = "namespace code"
+			}
+			imageBytes := boundaryFrameBytes - len(wsMeasureFrame(history, previous))
+			require.Positive(t, imageBytes)
+			history[0].note += strings.Repeat(" ", imageBytes%4)
+			blocks := imageBytes / 4
+			for i := range photos {
+				photos[i].size = blocks / len(photos) * 4
+			}
+			photos[len(photos)-1].size += blocks % len(photos) * 4
+		} else {
+			for i := 0; i < imageCount; i++ {
+				history = append(history, wsMeasureItem{text: wsMeasureText{letter: byte('A' + i)}, image: true})
+			}
+			imageBytes := boundaryFrameBytes - len(wsMeasureFrame(history, previous))
+			require.Positive(t, imageBytes)
+			for i := range history {
+				history[i].text.size = imageBytes / imageCount
+			}
+			history[len(history)-1].text.size += imageBytes % imageCount
 		}
-		imageBytes := boundaryFrameBytes - len(wsMeasureFrame(history, previous))
-		require.Positive(t, imageBytes)
-		for i := range history {
-			history[i].text.size = imageBytes / imageCount
-		}
-		history[len(history)-1].text.size += imageBytes % imageCount
 		if outcome := turn(conn, history, history, previous, 1, false); outcome != nil {
 			require.NotEqual(t, "smoke", boundary, "small positive control")
+			require.NotEqual(t, "grouped-control", boundary, "matched-size no-keyword control")
 			return
 		}
 		t.Logf("WS_MEMORY bridge result case=%s first_turn=forwarded", boundary)

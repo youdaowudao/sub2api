@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  ws-bridge-grouped:
+    if: ${{ github.ref_name == 'ws-bridge-large-body' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -22,8 +23,7 @@ jobs:
       - name: Verify Go version
         run: |
           go version | grep -q 'go1.27.5'
-      - name: Bounded WS bridge large frame retest
-        if: ${{ github.ref_name == 'ws-bridge-large-body' }}
+      - name: Bounded grouped WS bridge retest
         working-directory: backend
         run: |
           set -eu
@@ -31,7 +31,7 @@ jobs:
           trap 'test ! -e "$measure_bin" || unlink "$measure_bin"' EXIT
           go test -c -tags=unit -o "$measure_bin" ./internal/handler
           failed=0
-          for measure_case in smoke 165 256 256-s1024 over-limit; do
+          for measure_case in grouped-control grouped-namespace; do
             echo "::group::WS bridge $measure_case"
             if sudo systemd-run --wait --pipe --collect \
               --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
@@ -48,6 +48,20 @@ jobs:
             echo "::endgroup::"
           done
           exit "$failed"
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go version
+        run: |
+          go version | grep -q 'go1.27.5'
       - name: Unit tests
         working-directory: backend
         env:
