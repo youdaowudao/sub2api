@@ -613,10 +613,10 @@ func normalizeContentModerationText(text string) string {
 				continue
 			}
 			normalized.Grow(len(text))
-			normalized.WriteString(text[:end])
+			_, _ = normalized.WriteString(text[:end])
 		}
-		normalized.WriteByte(' ')
-		normalized.WriteString(field)
+		_ = normalized.WriteByte(' ')
+		_, _ = normalized.WriteString(field)
 	}
 	if normalized.Cap() == 0 {
 		return text

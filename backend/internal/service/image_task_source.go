@@ -266,7 +266,7 @@ func (s *ImageTaskService) readLocalImageTaskSource(ctx context.Context, source 
 	if err != nil {
 		return nil, source.unavailable()
 	}
-	defer download.Reader.Close()
+	defer func() { _ = download.Reader.Close() }()
 	return readImageTaskSourceBytes(ctx, source, download.Reader, download.SizeBytes, limit)
 }
 
@@ -284,7 +284,7 @@ func readImageTaskObject(ctx context.Context, client *http.Client, source ImageT
 		}
 		return nil, source.unavailable()
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
 		if resp.Header.Get("Content-Range") != "" || resp.Uncompressed ||
