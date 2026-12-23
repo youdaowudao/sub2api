@@ -4209,7 +4209,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			} else if account.ProxyID != nil {
 				proxyFailedFields = append(proxyFailedFields, zap.Int64p("proxy_id", account.ProxyID))
 			}
-			if hasClientCloseErr && closeErr.StatusCode() == coderws.StatusMessageTooBig {
+			if service.IsOpenAIWSUpstreamMessageTooBig(err) {
+				observation.Update(func(v *requestobservation.Snapshot) {
+					v.FailureKind = "message_size"
+					v.FailurePhase = "ws_upstream"
+					v.ReadLimit = nil
+				})
+			} else if hasClientCloseErr && closeErr.StatusCode() == coderws.StatusMessageTooBig {
 				h.gatewayService.RecordWSIngressSizeClose()
 				pkghttputil.RecordBodyObservationFailure(ctx, err, "ws_read", clientReadLimit)
 			} else {
