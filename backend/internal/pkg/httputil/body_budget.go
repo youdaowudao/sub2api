@@ -142,6 +142,15 @@ func (r *bodyMemoryReservation) changeUsed(n int64) {
 
 type bodyMemoryReservationKey struct{}
 
+func (b *BodyMemoryBudget) Enabled() bool {
+	return b != nil && b.enabled
+}
+
+func RequestBodyMemoryEnabled(ctx context.Context) bool {
+	r, _ := ctx.Value(bodyMemoryReservationKey{}).(*bodyMemoryReservation)
+	return r != nil && r.budget.Enabled()
+}
+
 // WithRequestBodyMemoryBudget retains final body reservations until the HTTP
 // handler returns, including while a buffered request waits for a user slot.
 // Read/decode/normalize helpers release temporary allocations when no longer

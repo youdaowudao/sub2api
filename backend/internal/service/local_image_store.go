@@ -38,6 +38,7 @@ var (
 	localImageFile           = regexp.MustCompile(`^(0|[1-9][0-9]*)\.[a-z0-9]+$`)
 	localImageTemp           = regexp.MustCompile(`^\.image-[0-9]+$`)
 	errLocalImageUnavailable = errors.New("local image storage is unavailable")
+	errLocalImageMissing     = errors.New("stored image is missing")
 	localImageDomainProfile  = idna.New(idna.MapForLookup(), idna.CheckHyphens(false))
 )
 
@@ -277,10 +278,14 @@ func (s *LocalImageStore) empty() bool {
 
 func privateImageDirectory(path string) (os.FileInfo, error) {
 	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+	if err != nil || !isPrivateImageDirectory(info) {
 		return nil, errors.New("local image directory must be private (0700)")
 	}
 	return info, nil
+}
+
+func isPrivateImageDirectory(info os.FileInfo) bool {
+	return info.IsDir() && info.Mode().Perm() == 0o700
 }
 
 func (s *LocalImageStore) checkRoot() error {
@@ -577,23 +582,35 @@ type LocalImageDownload struct {
 
 func (d *LocalImageDownload) Expired() bool { return time.Now().Unix() >= d.ExpiresAt }
 
+func validLocalImageReference(id string, index int, ref LocalImageReference) bool {
+	extension := extensionForContentType(ref.ContentType)
+	return localImageTaskID.MatchString(id) && ref.SizeBytes > 0 && extension != "" &&
+		ref.Key == id+"/"+strconv.Itoa(index)+extension
+}
+
 func (s *LocalImageStore) openResult(id string, index int, ref LocalImageReference, expiresAt int64) (*LocalImageDownload, error) {
-	if s == nil || s.checkRoot() != nil || !localImageTaskID.MatchString(id) ||
-		ref.SizeBytes <= 0 || ref.Key != id+"/"+strconv.Itoa(index)+extensionForContentType(ref.ContentType) {
+	if s == nil || s.checkRoot() != nil || !validLocalImageReference(id, index, ref) {
 		return nil, errLocalImageUnavailable
 	}
-	if _, ok := imagecontent.ForMIME(ref.ContentType); !ok {
-		return nil, errLocalImageUnavailable
+	taskDirectory, err := os.Lstat(filepath.Join(s.root, id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errLocalImageMissing
 	}
-	if _, err := privateImageDirectory(filepath.Join(s.root, id)); err != nil {
+	if err != nil || !isPrivateImageDirectory(taskDirectory) {
 		return nil, errLocalImageUnavailable
 	}
 	path := filepath.Join(s.root, ref.Key)
 	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errLocalImageMissing
+	}
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() != ref.SizeBytes {
 		return nil, errLocalImageUnavailable
 	}
 	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errLocalImageMissing
+	}
 	if err != nil {
 		return nil, errLocalImageUnavailable
 	}

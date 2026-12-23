@@ -359,7 +359,7 @@ func (h *GatewayHandler) geminiV1BetaModelsForActor(c *gin.Context, actor gatewa
 	}
 }
 
-func (h *GatewayHandler) prepareGeminiRequest(c *gin.Context, actor gatewayTextActor, async bool) *preparedGeminiRequest {
+func (h *GatewayHandler) prepareGeminiRequest(c *gin.Context, actor gatewayTextActor, async bool, restoreBody ...func([]byte) ([]byte, bool)) *preparedGeminiRequest {
 	apiKey, authSubject := actor.key, actor.subject
 	groupID, group := actor.groupID, actor.group
 	reqLog := requestLogger(
@@ -427,14 +427,39 @@ func (h *GatewayHandler) prepareGeminiRequest(c *gin.Context, actor gatewayTextA
 	}
 
 	var svg bool
+	hasSources := len(restoreBody) > 0 && restoreBody[0] != nil
 	if async {
+		var release func()
+		if hasSources {
+			release, err = reserveImageTaskReferenceWorkspace(c.Request.Context(), int64(len(body)), 2)
+			if err != nil {
+				writeImageTaskReferenceFailure(c, err)
+				return nil
+			}
+		}
 		svg, err = service.ValidateGeminiImageTaskRequest(body)
+		if release != nil {
+			release()
+		}
 		if err != nil {
 			googleError(c, http.StatusBadRequest, err.Error())
 			return nil
 		}
 	}
 
+	if hasSources {
+		var ok bool
+		body, ok = restoreBody[0](body)
+		if !ok {
+			return nil
+		}
+		release, err := reserveImageTaskReferenceWorkspace(c.Request.Context(), int64(len(body)), 4)
+		if err != nil {
+			writeImageTaskReferenceFailure(c, err)
+			return nil
+		}
+		defer release()
+	}
 	setOpsRequestContext(c, modelName, stream)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(stream, false)))
 	pricingCtx, pricingAt := service.WithGatewayTokenRequestPricing(c.Request.Context())
@@ -470,7 +495,13 @@ func (h *GatewayHandler) prepareGeminiRequest(c *gin.Context, actor gatewayTextA
 			return nil
 		}
 	} else {
-		if decision := h.checkSecurityAudit(c, reqLog, apiKey, authSubject, service.ContentModerationProtocolGemini, reqModel, body); decision != nil && !decision.AllowNextStage {
+		auditMemory, restore := trackImageTaskAuditWorkspace(c, hasSources)
+		defer restore()
+		decision := h.checkSecurityAudit(c, reqLog, apiKey, authSubject, service.ContentModerationProtocolGemini, reqModel, body)
+		if rejectImageTaskAuditOverload(c, auditMemory, decision) {
+			return nil
+		}
+		if decision != nil && !decision.AllowNextStage {
 			googleSecurityAuditError(c, decision)
 			return nil
 		}

@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagetaskref"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -144,6 +145,7 @@ func TestGeminiImageTaskGatewayDisconnectFailoverAndUsage(t *testing.T) {
 				c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: key.UserID, Concurrency: 8})
 				ctx := context.WithValue(c.Request.Context(), ctxkey.Group, group)
 				ctx = service.WithResolvedTargetPlatform(ctx, service.PlatformGemini)
+				ctx = pkghttputil.WithDecodedRequestBodyLimit(ctx, 1<<20)
 				c.Request = c.Request.WithContext(ctx)
 				c.Next()
 			})
@@ -151,11 +153,17 @@ func TestGeminiImageTaskGatewayDisconnectFailoverAndUsage(t *testing.T) {
 			router.GET("/v1/images/tasks/:task_id", h.Get)
 			router.GET("/v1/images/tasks/:task_id/content/:index", h.DownloadLocal)
 
-			submit := func(ctx context.Context) string {
+			mask := localAsyncPNG(t, 9)
+			submit := func(ctx context.Context, sourceID ...string) string {
 				t.Helper()
 				body := `{"contents":[{"role":"user","parts":[{"text":"draw a leaf"}]}],"generationConfig":{"responseModalities":["IMAGE"],"imageConfig":{"imageSize":"8K"}}}`
+				contentType := "application/json"
+				if len(sourceID) > 0 {
+					contentType = imagetaskref.JSON
+					body = fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"taskImage":{"task_id":%q,"index":0},"imageMetadata":{"referenceType":"BASE_IMAGE"}},{"inlineData":{"mimeType":"image/png","data":%q},"imageMetadata":{"referenceType":"MASK"}},{"text":"edit the leaf"}]}],"generationConfig":{"responseModalities":["IMAGE"],"imageConfig":{"imageSize":"8K"}}}`, sourceID[0], base64.StdEncoding.EncodeToString(mask))
+				}
 				req := httptest.NewRequest(http.MethodPost, "/v1beta/models/nano-banana-3:generateContent/async", strings.NewReader(body)).WithContext(ctx)
-				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Content-Type", contentType)
 				w := httptest.NewRecorder()
 				router.ServeHTTP(w, req)
 				require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
@@ -229,12 +237,20 @@ func TestGeminiImageTaskGatewayDisconnectFailoverAndUsage(t *testing.T) {
 			router.ServeHTTP(download, httptest.NewRequest(http.MethodGet, completed.Get("result.data.0.url").String(), nil))
 			require.Equal(t, http.StatusOK, download.Code)
 			require.Equal(t, image, download.Body.Bytes())
-			third := poll(submit(context.Background()))
-			require.Equal(t, "completed", third.Get("status").String())
+			require.Greater(t, completed.Get("reference_expires_at").Int(), time.Now().Unix())
+			third := poll(submit(context.Background(), completed.Get("task_id").String()))
+			require.Equal(t, "completed", third.Get("status").String(), third.Raw)
+			require.NotEqual(t, completed.Get("task_id").String(), third.Get("task_id").String())
 			calls := upstream.snapshot()
 			require.Len(t, calls, 2)
 			require.EqualValues(t, 2, calls[0].AccountID, "Code Assist must not consume the native non-streaming task")
 			require.Equal(t, "/v1beta/models/nano-banana-3:generateContent", calls[0].Path)
+			edit := gjson.ParseBytes(calls[1].Body)
+			require.Equal(t, "BASE_IMAGE", edit.Get("contents.0.parts.0.imageMetadata.referenceType").String())
+			require.Equal(t, base64.StdEncoding.EncodeToString(image), edit.Get("contents.0.parts.0.inlineData.data").String())
+			require.Equal(t, "MASK", edit.Get("contents.0.parts.1.imageMetadata.referenceType").String())
+			require.Equal(t, base64.StdEncoding.EncodeToString(mask), edit.Get("contents.0.parts.1.inlineData.data").String())
+			require.NotContains(t, string(calls[1].Body), "taskImage")
 			logs := usage.snapshot()
 			require.Len(t, logs, 2)
 			require.NotEqual(t, logs[0].RequestID, logs[1].RequestID)

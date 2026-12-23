@@ -6,7 +6,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"hash/maphash"
 	"io"
-	"mime"
 	"mime/multipart"
 	"strconv"
 	"strings"
@@ -547,11 +546,7 @@ func isRepeatableMultipartField(name string) bool {
 //
 // parts 返回成功解析出的 part 数，供调用方判断请求体是否同时含 multipart 内容。
 func multipartConflictingField(contentType string, body []byte) (field string, conflict bool, parts int) {
-	_, params, err := mime.ParseMediaType(strings.TrimSpace(contentType))
-	if err != nil {
-		return "", false, 0
-	}
-	boundary := strings.TrimSpace(params["boundary"])
+	boundary := multipartBoundary(contentType)
 	if boundary == "" {
 		return "", false, 0
 	}

@@ -104,7 +104,8 @@ func WithDecodedRequestBodyLimit(ctx context.Context, limit int64) context.Conte
 	return context.WithValue(ctx, decodedRequestBodyLimitKey{}, limit)
 }
 
-func requestBodySizeLimit(ctx context.Context) int64 {
+// RequestBodySizeLimit returns the narrowest body limit installed by a route.
+func RequestBodySizeLimit(ctx context.Context) int64 {
 	limit := VideoRelayBodyLimit(ctx)
 	if decoded, _ := ctx.Value(decodedRequestBodyLimitKey{}).(int64); decoded > 0 && (limit <= 0 || decoded < limit) {
 		limit = decoded
@@ -126,7 +127,7 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		return requestBodyBuffer{}, err
 	}
 	if preread, ok := req.Body.(*PrereadBody); ok {
-		if limit := requestBodySizeLimit(req.Context()); limit > 0 && int64(len(preread.Bytes())) > limit {
+		if limit := RequestBodySizeLimit(req.Context()); limit > 0 && int64(len(preread.Bytes())) > limit {
 			return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
 		}
 		return requestBodyBuffer{data: preread.Bytes()}, nil
@@ -165,7 +166,7 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 			}
 		})
 	}
-	if limit := requestBodySizeLimit(req.Context()); limit > 0 && int64(len(raw.data)) > limit {
+	if limit := RequestBodySizeLimit(req.Context()); limit > 0 && int64(len(raw.data)) > limit {
 		raw.release(req.Context())
 		return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
 	}
@@ -319,7 +320,7 @@ func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw [
 		return requestBodyBuffer{}, errors.New("unsupported Content-Encoding")
 	}
 	limit := int64(maxDecompressedBodySize)
-	if routeLimit := requestBodySizeLimit(ctx); routeLimit > 0 && routeLimit < limit {
+	if routeLimit := RequestBodySizeLimit(ctx); routeLimit > 0 && routeLimit < limit {
 		limit = routeLimit
 	}
 	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, limit+1), requestBodyReadInitCap, -1)

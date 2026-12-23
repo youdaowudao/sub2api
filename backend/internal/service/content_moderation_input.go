@@ -599,7 +599,29 @@ func (collector moderationTextCollector) addModerationText(parts *[]string, text
 }
 
 func normalizeContentModerationText(text string) string {
-	return strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
+	text = strings.TrimSpace(text)
+	var normalized strings.Builder
+	end := 0
+	for field := range strings.FieldsSeq(text) {
+		if end == 0 {
+			end = len(field)
+			continue
+		}
+		if normalized.Cap() == 0 {
+			if end < len(text) && text[end] == ' ' && strings.HasPrefix(text[end+1:], field) {
+				end += 1 + len(field)
+				continue
+			}
+			normalized.Grow(len(text))
+			normalized.WriteString(text[:end])
+		}
+		normalized.WriteByte(' ')
+		normalized.WriteString(field)
+	}
+	if normalized.Cap() == 0 {
+		return text
+	}
+	return normalized.String()
 }
 
 // InferContentModerationProtocol maps an inbound gateway endpoint (and optional

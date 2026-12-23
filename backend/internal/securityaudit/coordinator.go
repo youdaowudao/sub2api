@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -68,7 +69,7 @@ func (c *Coordinator) checkBlocking(ctx context.Context, req Request) Decision {
 			prompt = unavailablePromptDecision(ErrorCodeUnavailable)
 			return
 		}
-		result, err := c.prompt.Evaluate(ctx, req.Clone())
+		result, err := c.evaluateBlockingPrompt(ctx, req)
 		if err != nil {
 			var guardErr *GuardError
 			if errors.As(err, &guardErr) && guardErr.Code == ErrorCodeInvalidResponse {
@@ -86,6 +87,20 @@ func (c *Coordinator) checkBlocking(ctx context.Context, req Request) Decision {
 	}()
 	wg.Wait()
 	return prioritize(legacy, prompt)
+}
+
+func (c *Coordinator) evaluateBlockingPrompt(ctx context.Context, req Request) (*PromptDecision, error) {
+	if httputil.ImageRequestAuditMemoryEnabled(ctx) {
+		if engine, ok := c.prompt.(*PromptService); ok {
+			return engine.evaluate(ctx, req, true)
+		}
+		release, err := httputil.ReserveImageRequestAuditMemory(ctx, req.Body)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	return c.prompt.Evaluate(ctx, req.Clone())
 }
 
 func (c *Coordinator) checkLegacy(ctx context.Context, req Request) (*LegacyDecision, error) {

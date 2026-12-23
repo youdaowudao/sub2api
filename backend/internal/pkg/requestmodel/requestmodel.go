@@ -24,6 +24,7 @@ import (
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagetaskref"
 	"github.com/tidwall/gjson"
 )
 
@@ -173,11 +174,10 @@ func sessionModelCandidates(rawSessions []string) []string {
 // multipartModelCandidates 返回 multipart 表单中全部 "model" 字段值与全部
 // "session" 字段原始值，按出现顺序保留重复，覆盖取首个或末个字段的两类 handler。
 func multipartModelCandidates(contentType string, body []byte) (models, sessions []string) {
-	mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(contentType))
-	if err != nil || !strings.EqualFold(mediaType, "multipart/form-data") {
+	if !isMultipartContentType(contentType) {
 		return nil, nil
 	}
-	boundary := strings.TrimSpace(params["boundary"])
+	boundary := multipartBoundary(contentType)
 	if boundary == "" {
 		return nil, nil
 	}
@@ -208,10 +208,34 @@ func multipartModelCandidates(contentType string, body []byte) (models, sessions
 	}
 }
 
-// isMultipartContentType 判断请求是否声明为 multipart/form-data。
+// MultipartModelField returns the top-level form field, without a session fallback.
+func MultipartModelField(contentType string, body []byte) string {
+	models, _ := multipartModelCandidates(contentType, body)
+	if len(models) == 0 {
+		return ""
+	}
+	return models[len(models)-1]
+}
+
+func multipartBoundary(contentType string) string {
+	if imagetaskref.MediaType(contentType) == imagetaskref.Multipart {
+		return imagetaskref.MultipartBoundary(contentType)
+	}
+	_, params, err := mime.ParseMediaType(strings.TrimSpace(contentType))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(params["boundary"])
+}
+
+// isMultipartContentType recognizes ordinary forms and the async edit form.
 func isMultipartContentType(contentType string) bool {
 	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(contentType))
-	return err == nil && strings.EqualFold(mediaType, "multipart/form-data")
+	return err == nil && isMultipartMediaType(mediaType)
+}
+
+func isMultipartMediaType(mediaType string) bool {
+	return strings.EqualFold(mediaType, "multipart/form-data") || mediaType == imagetaskref.Multipart
 }
 
 // ResetRequestBody 把已读取（可能已被改写）的请求体回填到请求上，

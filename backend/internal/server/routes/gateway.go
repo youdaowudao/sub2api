@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagetaskref"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -38,6 +39,7 @@ func RegisterGatewayRoutes(
 	if bodyMemoryBudget == nil {
 		bodyMemoryBudget = pkghttputil.NewBodyMemoryBudget(cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	}
+	r.Use(imageTaskReferenceAdmission(cfg.Gateway.MaxBodySize, bodyMemoryBudget.Enabled()))
 	relayMax := service.VideoRelayCreateBodyLimit(cfg)
 	relayBodyLimit := middleware.RequestBodyLimit(relayMax)
 	relayBeforePreread := func(c *gin.Context) {
@@ -849,7 +851,21 @@ func compositeTargetPlatformMiddlewareForGroup(
 		// Live 入口按 session.model 分发并改写（与白名单准入、Live handler 的
 		// 解析保持一致），避免顶层 model 别名与 session 模型不一致时改错对象。
 		routePath := c.FullPath()
-		model := requestmodel.FromBodyForRoute(routePath, c.GetHeader("Content-Type"), body)
+		contentType := c.GetHeader("Content-Type")
+		var releaseScan func()
+		if imagetaskref.MediaType(contentType) == imagetaskref.Multipart {
+			var scope context.Context
+			scope, releaseScan = pkghttputil.WithRequestBodyMemoryScope(c.Request.Context())
+			if err := pkghttputil.ReserveRequestBodyMemory(scope, 3*int64(len(body))); err != nil {
+				releaseScan()
+				middleware.RejectRequestBodyMemoryOverload(c, err)
+				return
+			}
+		}
+		model := requestmodel.FromBodyForRoute(routePath, contentType, body)
+		if releaseScan != nil {
+			releaseScan()
+		}
 		if model == "" && c.Request.Method == http.MethodPost && isCompositeImagesSubmitRoute(routePath) {
 			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), service.CompositeRouteDecision{
 				Matched:        true,
