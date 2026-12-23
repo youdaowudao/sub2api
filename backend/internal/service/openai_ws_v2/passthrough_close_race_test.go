@@ -153,11 +153,20 @@ func TestRelayWriteFailureKeepsOriginalErrorWithoutPeer1009(t *testing.T) {
 
 type prefilledWriteFailedConn struct {
 	FrameConn
-	err error
+	err          error
+	closeStarted chan struct{}
+	closeOnce    sync.Once
 }
 
 func (c *prefilledWriteFailedConn) WriteFrame(context.Context, coderws.MessageType, []byte) error {
 	return c.err
+}
+
+func (c *prefilledWriteFailedConn) Close() error {
+	if c.closeStarted != nil {
+		c.closeOnce.Do(func() { close(c.closeStarted) })
+	}
+	return c.FrameConn.Close()
 }
 
 func TestRelayFirstWriteFailureDoesNotConsumeRegularData(t *testing.T) {
@@ -197,4 +206,76 @@ func TestRelayWriteFailureWithoutPeerReadIsBounded(t *testing.T) {
 	require.Equal(t, "write_upstream", exit.Stage)
 	require.ErrorContains(t, exit.Err, "write failed: connection refused")
 	require.Less(t, time.Since(started), time.Second)
+}
+
+func TestRelayWriteFailureWaitHonorsIngressCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reader := newCancelJoinProbeFrameConn()
+	var releaseOnce sync.Once
+	releaseReader := func() { releaseOnce.Do(func() { close(reader.allowReturn) }) }
+	defer releaseReader()
+	upstream := &prefilledWriteFailedConn{
+		FrameConn: reader, err: errors.New("ordinary write failure"), closeStarted: make(chan struct{}),
+	}
+	client := newPassthroughTestFrameConn(nil, false)
+	writeFailed := make(chan struct{})
+	beforeCancel := make(chan RelayExit, 1)
+	resultCh := make(chan *RelayExit, 1)
+	go func() {
+		_, exit := Relay(ctx, client, upstream, []byte(`{"type":"response.create","model":"gpt-5.1"}`), RelayOptions{
+			UpstreamDrainTimeout: 1200 * time.Millisecond,
+			OnTrace: func(trace RelayTraceEvent) {
+				if trace.Stage == "write_first_message_failed" {
+					close(writeFailed)
+				}
+			},
+			BeforeRelayCancel: func(exit RelayExit) { beforeCancel <- exit },
+		})
+		resultCh <- exit
+	}()
+	select {
+	case <-reader.readStarted:
+	case <-time.After(time.Second):
+		t.Fatal("upstream reader did not start")
+	}
+	select {
+	case <-writeFailed:
+	case <-time.After(time.Second):
+		t.Fatal("upstream write did not fail")
+	}
+	// The reader cannot report its exit until allowReturn is released. Keep
+	// the peer-close search in progress before canceling the outer ingress.
+	select {
+	case <-beforeCancel:
+		t.Fatal("peer close search ended before cancellation")
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case exit := <-beforeCancel:
+		require.ErrorIs(t, exit.Err, upstream.err)
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("peer close wait ignored ingress cancellation while reader was still settling")
+	}
+	select {
+	case <-upstream.closeStarted:
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("upstream transport close did not start after ingress cancellation")
+	}
+	// Cancellation ends the new wait, but the original ownership rules still
+	// join the upstream reader before the relay itself can return.
+	select {
+	case <-resultCh:
+		t.Fatal("relay returned before the upstream reader exited")
+	default:
+	}
+	releaseReader()
+	select {
+	case exit := <-resultCh:
+		require.NotNil(t, exit)
+		require.ErrorIs(t, exit.Err, upstream.err)
+	case <-time.After(time.Second):
+		t.Fatal("relay failed to finish after its reader exited")
+	}
 }

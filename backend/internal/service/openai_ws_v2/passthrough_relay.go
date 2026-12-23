@@ -409,7 +409,7 @@ func Relay(
 		}
 		if ctx.Err() == nil && coderws.CloseStatus(firstExit.err) != coderws.StatusMessageTooBig {
 			waitedForPeerClose = true
-			secondExit, hasSecondExit = waitRelayExit(exitCh, drainTimeout)
+			secondExit, hasSecondExit = waitRelayExit(exitCh, drainTimeout, ctx.Done())
 			if hasSecondExit && secondExit.stage == "read_upstream" && coderws.CloseStatus(secondExit.err) == coderws.StatusMessageTooBig {
 				firstExit, secondExit = secondExit, firstExit
 			}
@@ -1470,13 +1470,19 @@ func minDuration(a, b time.Duration) time.Duration {
 	return b
 }
 
-func waitRelayExit(exitCh <-chan relayExitSignal, timeout time.Duration) (relayExitSignal, bool) {
+func waitRelayExit(exitCh <-chan relayExitSignal, timeout time.Duration, cancel ...<-chan struct{}) (relayExitSignal, bool) {
 	if timeout <= 0 {
 		timeout = 200 * time.Millisecond
+	}
+	var canceled <-chan struct{}
+	if len(cancel) > 0 {
+		canceled = cancel[0]
 	}
 	select {
 	case sig := <-exitCh:
 		return sig, true
+	case <-canceled:
+		return relayExitSignal{}, false
 	case <-time.After(timeout):
 		// If the reader already reported an exit, retain that evidence even
 		// when the deadline and the channel become ready together.
