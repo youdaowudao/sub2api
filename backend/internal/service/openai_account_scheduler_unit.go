@@ -19,3 +19,12 @@ func EnableOpenAIAdvancedSchedulerStickyWeightedForTest(t testing.TB) {
 		expiresAt:             math.MaxInt64,
 	})
 }
+
+// OpenAIAccountRuntimeStatsForTest reads the samples used by account selection.
+func (s *OpenAIGatewayService) OpenAIAccountRuntimeStatsForTest(accountID int64) (errorRate float64, hasTTFT bool) {
+	if s.openaiAccountStats == nil {
+		return 0, false
+	}
+	errorRate, _, hasTTFT = s.openaiAccountStats.snapshot(accountID)
+	return errorRate, hasTTFT
+}

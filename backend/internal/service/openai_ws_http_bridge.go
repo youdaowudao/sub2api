@@ -1055,6 +1055,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		pendingClientMessages = make([]json.RawMessage, 0, 4)
 	}
 	var localMemoryErr error
+	stagingUnavailable := false
 	releaseStaged := func() {
 		pendingMemory.drop()
 		pendingClientMessages = nil
@@ -1089,6 +1090,14 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		firstOutputTimeout = s.openAIFirstOutputTimeout(effort)
 	}
+	// Retain the first active write error while draining upstream for settlement.
+	var undeliveredErr error
+	withClientWriteError := func(err error) error {
+		if undeliveredErr == nil {
+			return err
+		}
+		return errors.Join(err, undeliveredErr)
+	}
 	resultWithUsage := func(isError bool) *OpenAIForwardResult {
 		imageCount := imageCounter.Count()
 		result := &OpenAIForwardResult{
@@ -1104,6 +1113,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			ReasoningEffort:               reasoningEffort,
 			Stream:                        reqStream,
 			OpenAIWSMode:                  true,
+			WSBridgeClientWriteFailed:     undeliveredErr != nil,
 			UpstreamTerminalEvent:         upstreamTerminalEvent,
 			ResponseHeaders:               cloneHeader(resp.Header),
 			Duration:                      time.Since(turnStart),
@@ -1117,15 +1127,24 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			result.ImageOutputSizes = imageCounter.Sizes()
 			result.BillingModel = imageBillingModel
 		}
-		if isError && imageCount == 0 && GetOpsCyberPolicy(c) == nil {
+		if isError && imageCount == 0 && (undeliveredErr != nil || GetOpsCyberPolicy(c) == nil) {
+			unavailable := ""
 			switch {
 			case !openAIUsageHasTokens(&result.Usage):
-				logOpenAIWSModeInfo("ingress_ws_http_bridge_error_usage_unavailable account_id=%d turn=%d reason=no_metered_usage", account.ID, turn)
+				unavailable = "no_metered_usage"
 			case meteredResponseID == "" || meteredResponseIDConflict:
-				logOpenAIWSModeInfo("ingress_ws_http_bridge_error_usage_unavailable account_id=%d turn=%d reason=unconfirmed_response_id", account.ID, turn)
+				unavailable = "unconfirmed_response_id"
 			default:
 				result.RequestID = meteredResponseID
 				result.WSBridgeMeteredError = true
+			}
+			if unavailable != "" {
+				if undeliveredErr == nil {
+					logOpenAIWSModeInfo("ingress_ws_http_bridge_error_usage_unavailable account_id=%d turn=%d reason=%s", account.ID, turn, unavailable)
+				} else {
+					logOpenAIWSModeInfo("ingress_ws_http_bridge_error_usage_unavailable account_id=%d turn=%d reason=%s client_write=%s",
+						account.ID, turn, unavailable, truncateOpenAIWSLogValue(undeliveredErr.Error(), openAIWSLogValueMaxLen))
+				}
 			}
 		}
 		return result
@@ -1139,7 +1158,24 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		resp.Body = newResponsesClientToolStreamBody(resp.Body, clientToolMapping, maxLineSize, s.cfg)
 	}
 	activity = newOpenAIWSBridgeActivity(ctx, resp.Body, s.cfg, maxLineSize, account.Platform, turnStart, firstOutputTimeout)
-	writeActive := func(message []byte) error { return activity.write(message, writeClientMessage) }
+	// Once the upstream has ended or timed out there is nothing left to read, so
+	// a failed closing notice keeps the upstream outcome instead of undeliveredErr.
+	upstreamEnded := false
+	writeActive := func(message []byte) error {
+		started := time.Now()
+		err := activity.write(message, writeClientMessage)
+		if stagingUnavailable {
+			activity.excludeWriteTime(started)
+			if err != nil {
+				// A failed delivery, a timeout included, still drains for usage.
+				activity.startDrain()
+			}
+		} else if err != nil && !activity.closed && !upstreamEnded && activity.observeControl() == nil && !activity.disconnected {
+			undeliveredErr = fmt.Errorf("write client websocket event: %w", err)
+			activity.startUndeliveredDrain()
+		}
+		return err
+	}
 	stopForMemory := func(err error) {
 		localMemoryErr = err
 		releaseStaged()
@@ -1186,14 +1222,19 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 	disconnectedResult := func(cause error) (*OpenAIForwardResult, error) {
 		if localMemoryErr != nil {
-			return resultWithUsage(true), NewOpenAIWSBodyMemoryCloseError(localMemoryErr)
+			return resultWithUsage(true), withClientWriteError(NewOpenAIWSBodyMemoryCloseError(localMemoryErr))
 		}
-		return resultWithUsage(true), NewOpenAIWSClientCloseError(coderws.StatusNormalClosure, "client disconnected", errors.Join(context.Canceled, cause))
+		result := resultWithUsage(true)
+		if undeliveredErr != nil && result.WSBridgeMeteredError {
+			// Closing normally skips the proxy failure log that used to record this.
+			logOpenAIWSBridgeClientWriteFailed(ctx, account.ID, turn, undeliveredErr)
+		}
+		return result, NewOpenAIWSClientCloseError(coderws.StatusNormalClosure, "client disconnected", errors.Join(context.Canceled, undeliveredErr, cause))
 	}
 	finishDisconnected := func(cause error) (*OpenAIForwardResult, error) {
 		activity.close()
 		if controlErr := activity.observeControl(); controlErr != nil {
-			return resultWithUsage(true), controlErr
+			return resultWithUsage(true), withClientWriteError(controlErr)
 		}
 		if bareErrorPending {
 			if err := finalizeBareError(); err != nil {
@@ -1201,7 +1242,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 		}
 		if controlErr := activity.observeControl(); controlErr != nil {
-			return resultWithUsage(true), controlErr
+			return resultWithUsage(true), withClientWriteError(controlErr)
 		}
 		return disconnectedResult(cause)
 	}
@@ -1209,10 +1250,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		// Stop the upstream before attempting a final bounded client write.
 		activity.close()
 		if reason == openAIWSBridgeStreamControl {
-			return resultWithUsage(true), cause
+			return resultWithUsage(true), withClientWriteError(cause)
 		}
 		if controlErr := activity.observeControl(); controlErr != nil {
-			return resultWithUsage(true), controlErr
+			return resultWithUsage(true), withClientWriteError(controlErr)
 		}
 		if activity.disconnected {
 			return finishDisconnected(errors.New("upstream usage incomplete after stream deadline"))
@@ -1254,16 +1295,14 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if event.keepalive {
 			if err := writeActive([]byte(`{"type":"keepalive"}`)); err != nil {
 				if controlErr := activity.observeControl(); controlErr != nil {
-					return resultWithUsage(true), controlErr
-				}
-				if !activity.disconnected {
-					return resultWithUsage(true), wrapOpenAIWSIngressTurnError("write_client", fmt.Errorf("write client websocket keepalive: %w", err), wroteDownstream)
+					return resultWithUsage(true), withClientWriteError(controlErr)
 				}
 			}
 			continue
 		}
 		if event.eof {
 			scanErr = event.err
+			upstreamEnded = true
 			break
 		}
 		line := event.line
@@ -1410,7 +1449,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			// A disconnected client needs this attempt drained for usage, not replayed,
 			// even when only non-semantic heartbeats were delivered.
 			if controlErr := activity.observeControl(); controlErr != nil {
-				return resultWithUsage(true), controlErr
+				return resultWithUsage(true), withClientWriteError(controlErr)
 			}
 			if !activity.disconnected && !wroteDownstream && shouldFailover && (turn == 1 || statusCode == http.StatusTooManyRequests) {
 				if account.Platform == PlatformGrok {
@@ -1480,7 +1519,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			commitStagedMessages := !stageBeforeSemanticOutput ||
 				startsClientOutput ||
 				isOpenAIWSTerminalEvent(eventType)
-			if stageBeforeSemanticOutput && !commitStagedMessages && !isKeepalive {
+			stageMessage := stageBeforeSemanticOutput && !commitStagedMessages && !isKeepalive
+			if stageMessage {
 				if pendingClientMessageBytes+int64(len(clientMessage)) > openAIFirstOutputStageMaxBytes {
 					return nil, s.newOpenAIStreamFailoverError(
 						c,
@@ -1501,21 +1541,36 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 						if err == nil {
 							pendingMemory.items = append(pendingMemory.items, copyBody)
 							pendingMemory.owners = append(pendingMemory.owners, owner)
-							pendingClientMessages = pendingMemory.items
 						}
+						// grow has already released the previous list, even when
+						// the copy itself is refused.
+						pendingClientMessages = pendingMemory.items
 					}
 					if err != nil {
-						stopForMemory(err)
+						// Staging only keeps a silent account switch possible. The
+						// attempt is already running and will be billed, so deliver
+						// it in order instead of draining it unseen.
+						stageMessage = false
+						stagingUnavailable = true
+						logOpenAIWSModeInfo(
+							"ingress_ws_http_bridge_stage_skipped account_id=%d turn=%d event_type=%s staged_bytes=%d message_bytes=%d reason=memory_budget",
+							account.ID,
+							turn,
+							truncateOpenAIWSLogValue(eventType, openAIWSLogValueMaxLen),
+							pendingClientMessageBytes,
+							len(clientMessage),
+						)
 					}
 				} else {
 					pendingClientMessages = append(pendingClientMessages, append([]byte(nil), clientMessage...))
 				}
-				if localMemoryErr == nil {
+				if stageMessage {
 					pendingClientMessageBytes += int64(len(clientMessage))
 				}
-			} else {
-				// Keep the client connection alive without committing this attempt
-				// or exposing its staged lifecycle metadata.
+			}
+			if !stageMessage {
+				// A keepalive passes without committing this attempt or exposing
+				// staged metadata; anything else first delivers what was staged.
 				var messages []json.RawMessage
 				if !isKeepalive {
 					messages = pendingClientMessages
@@ -1528,24 +1583,18 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 					}
 					if err := writeActive(message); err != nil {
 						if controlErr := activity.observeControl(); controlErr != nil {
-							return resultWithUsage(true), controlErr
+							return resultWithUsage(true), withClientWriteError(controlErr)
 						}
-						if activity.disconnected {
-							closeStatus, closeReason := summarizeOpenAIWSReadCloseError(err)
-							logOpenAIWSModeInfo(
-								"ingress_ws_http_bridge_client_disconnected_drain account_id=%d turn=%d close_status=%s close_reason=%s",
-								account.ID,
-								turn,
-								closeStatus,
-								truncateOpenAIWSLogValue(closeReason, openAIWSHeaderValueMaxLen),
-							)
-							break
-						}
-						return nil, wrapOpenAIWSIngressTurnError(
-							"write_client",
-							fmt.Errorf("write client websocket event: %w", err),
-							wroteDownstream,
+						// writeActive has already given up the client.
+						closeStatus, closeReason := summarizeOpenAIWSReadCloseError(err)
+						logOpenAIWSModeInfo(
+							"ingress_ws_http_bridge_client_disconnected_drain account_id=%d turn=%d close_status=%s close_reason=%s",
+							account.ID,
+							turn,
+							closeStatus,
+							truncateOpenAIWSLogValue(closeReason, openAIWSHeaderValueMaxLen),
 						)
+						break
 					}
 					if !isKeepalive {
 						wroteDownstream = true
@@ -1562,9 +1611,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 
 		if upstreamEventErr != nil {
 			if localMemoryErr != nil {
-				return resultWithUsage(true), NewOpenAIWSBodyMemoryCloseError(localMemoryErr)
+				return resultWithUsage(true), withClientWriteError(NewOpenAIWSBodyMemoryCloseError(localMemoryErr))
 			}
-			return resultWithUsage(true), upstreamEventErr
+			return resultWithUsage(true), withClientWriteError(upstreamEventErr)
 		}
 		if isOpenAIWSTerminalEvent(eventType) && !bareErrorPending {
 			if eventType == "response.failed" {
@@ -1599,13 +1648,18 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				activity.disconnected,
 			)
 			if localMemoryErr != nil {
-				return resultWithUsage(true), NewOpenAIWSBodyMemoryCloseError(localMemoryErr)
+				return resultWithUsage(true), withClientWriteError(NewOpenAIWSBodyMemoryCloseError(localMemoryErr))
+			}
+			if activity.disconnected && (stagingUnavailable || undeliveredErr != nil) {
+				// The client did not get the whole reply and takes no further turn.
+				// Keep the metered result, so billing stays mandatory.
+				return disconnectedResult(nil)
 			}
 			return resultWithUsage(false), nil
 		}
 	}
 	if controlErr := activity.observeControl(); controlErr != nil {
-		return resultWithUsage(true), controlErr
+		return resultWithUsage(true), withClientWriteError(controlErr)
 	}
 	if activity.disconnected {
 		return finishDisconnected(scanErr)

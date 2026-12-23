@@ -135,6 +135,22 @@ func (a *openAIWSBridgeActivity) stopFirstOutput() {
 	a.firstDeadline = time.Time{}
 }
 
+// excludeWriteTime keeps the time a client write was blocked, from started until
+// now, out of the upstream deadlines: upstream data may have waited behind it.
+// Only silence from before the write still counts.
+func (a *openAIWSBridgeActivity) excludeWriteTime(started time.Time) {
+	// Load before taking the time: a read seen after this point makes the swap
+	// fail, and its newer timestamp stands.
+	lastRead := a.lastReadAt.Load()
+	now := time.Now()
+	silent := max(0, started.UnixNano()-lastRead)
+	a.lastReadAt.CompareAndSwap(lastRead, now.UnixNano()-silent)
+	if a.firstTimer != nil {
+		a.firstDeadline = a.firstDeadline.Add(now.Sub(started))
+		a.firstTimer.Reset(time.Until(a.firstDeadline))
+	}
+}
+
 func (a *openAIWSBridgeActivity) startDrain() {
 	if a.disconnected {
 		return
@@ -149,6 +165,14 @@ func (a *openAIWSBridgeActivity) startDrain() {
 		a.drainDeadline = time.Now().Add(a.drainInterval)
 		a.drainTimer = time.NewTimer(a.drainInterval)
 	}
+}
+
+// startUndeliveredDrain gives up the client after a failed write and keeps reading
+// for usage. Events written just before it may have been slow, so the upstream
+// silence is measured from here.
+func (a *openAIWSBridgeActivity) startUndeliveredDrain() {
+	a.lastReadAt.Store(time.Now().UnixNano())
+	a.startDrain()
 }
 
 // The first actual cancellation remains authoritative. A later observed

@@ -365,6 +365,9 @@ func newNativeMemoryHarness(t *testing.T, total, ws, connection, user, readLimit
 func (h *nativeMemoryHarness) dial(t *testing.T, user int, thread string, expectedStatus int) *coderws.Conn {
 	t.Helper()
 	conn, resp, err := coderws.Dial(h.ctx, "ws"+strings.TrimPrefix(h.server.URL, "http")+"/v1/responses", &coderws.DialOptions{CompressionMode: coderws.CompressionDisabled, HTTPHeader: http.Header{"Thread-Id": {thread}, "X-Fixture-User": {strconv.Itoa(user)}}})
+	if conn != nil {
+		t.Cleanup(func() { _ = conn.CloseNow() })
+	}
 	require.NotNil(t, resp)
 	require.Equal(t, expectedStatus, resp.StatusCode)
 	if expectedStatus != http.StatusSwitchingProtocols {
@@ -375,7 +378,6 @@ func (h *nativeMemoryHarness) dial(t *testing.T, user int, thread string, expect
 		return nil
 	}
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.CloseNow() })
 	return conn
 }
 
@@ -631,14 +633,51 @@ func TestWSNativeMemoryRetainedTurnStillCountsAgainstAggregateLimits(t *testing.
 				err = h.readClose(t, second)
 			}
 			require.Equal(t, coderws.StatusTryAgainLater, coderws.CloseStatus(err), "selected aggregate budget must reject the second frame: %v", err)
+			rejected := h.budget.Snapshot().WSDenied
+			require.Greater(t, rejected, denied)
+			// A client may reconnect as soon as it sees the close frame, before
+			// the rejected handler returns. The hint must already answer; a
+			// refused handshake reservation would add another denial.
+			h.dial(t, tc.secondUser, "aggregate-second", http.StatusUpgradeRequired)
+			require.Equal(t, rejected, h.budget.Snapshot().WSDenied)
 			h.close(t, second)
+			h.waitDone(t) // both the rejected and the hinted handler returned
 			require.Equal(t, before, h.upstream.turns.Load())
-			require.Greater(t, h.budget.Snapshot().WSDenied, denied)
 			h.complete(t, first, active)
 			h.close(t, first)
 			require.Zero(t, h.budget.Snapshot().Used)
+			h.close(t, h.dial(t, tc.secondUser, "aggregate-second", 101))
+			require.Zero(t, h.budget.Snapshot().Used)
 		})
 	}
+}
+
+// Only the pool shared with HTTP is exhausted: every WS limit still has room.
+func TestWSNativeMemorySharedTotalRejectionHintsHTTPOnce(t *testing.T) {
+	h := newNativeMemoryHarness(t, 16<<20, 16<<20, 16<<20, 16<<20, 8<<20, 15<<20)
+	conn := h.dial(t, 1701, "shared-total", 101)
+	httpCtx, releaseHTTP := pkghttputil.WithRequestBodyMemoryBudget(h.ctx, h.budget)
+	defer releaseHTTP()
+	before := h.budget.Snapshot()
+	require.NoError(t, pkghttputil.ReserveRequestBodyMemory(httpCtx, before.Limit-before.Used-(64<<10)))
+	err := conn.Write(h.ctx, coderws.MessageText, nativeMemoryFrame("", 8, 256<<10, false))
+	if err == nil {
+		err = h.readClose(t, conn)
+	}
+	require.Equal(t, coderws.StatusTryAgainLater, coderws.CloseStatus(err), "the shared total must reject the first frame: %v", err)
+	h.close(t, conn)
+	denied := h.budget.Snapshot().WSDenied
+	require.Greater(t, denied, before.WSDenied)
+	require.Zero(t, h.upstream.turns.Load())
+	releaseHTTP()
+	require.Zero(t, h.budget.Snapshot().Used)
+
+	h.close(t, h.dial(t, 1701, "other-thread", 101))
+	h.dial(t, 1701, "shared-total", http.StatusUpgradeRequired)
+	h.waitDone(t)
+	require.Equal(t, denied, h.budget.Snapshot().WSDenied, "the hint is not another memory rejection")
+	h.close(t, h.dial(t, 1701, "shared-total", 101))
+	require.Zero(t, h.budget.Snapshot().Used)
 }
 
 func TestWSNativeMemoryRetainedTurnStillCountsAgainstSharedHTTPBudget(t *testing.T) {

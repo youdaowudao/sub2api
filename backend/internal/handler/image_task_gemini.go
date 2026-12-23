@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagetaskref"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -35,7 +36,9 @@ func (h *AsyncImageHandler) SubmitGemini(c *gin.Context, gateway *GatewayHandler
 		imageTaskJSONError(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
-	if contentType, _, err := mime.ParseMediaType(c.GetHeader("Content-Type")); err != nil || contentType != "application/json" {
+	contentType, _, typeErr := mime.ParseMediaType(c.GetHeader("Content-Type"))
+	hasSources := contentType == imagetaskref.JSON
+	if typeErr != nil || (contentType != "application/json" && !hasSources) {
 		imageTaskJSONError(c, http.StatusUnsupportedMediaType, "invalid_request_error", "Gemini image tasks require application/json")
 		return
 	}
@@ -56,7 +59,14 @@ func (h *AsyncImageHandler) SubmitGemini(c *gin.Context, gateway *GatewayHandler
 		}
 	}()
 	actor := customerTextActor(key, subject)
-	prepared := gateway.prepareGeminiRequest(c, actor, true)
+	owner := service.ImageTaskOwner{UserID: key.UserID, APIKeyID: key.ID}
+	var restore func([]byte) ([]byte, bool)
+	if hasSources {
+		restore = func(body []byte) ([]byte, bool) {
+			return h.restoreImageTaskBody(c, body, owner, service.PlatformGemini)
+		}
+	}
+	prepared := gateway.prepareGeminiRequest(c, actor, true, restore)
 	if prepared == nil {
 		return
 	}
@@ -65,7 +75,7 @@ func (h *AsyncImageHandler) SubmitGemini(c *gin.Context, gateway *GatewayHandler
 		imageTaskError(c, err)
 		return
 	}
-	handedOff = h.startTask(c, prepared.body, service.ImageTaskOwner{UserID: key.UserID, APIKeyID: key.ID}, binding,
+	handedOff = h.startTask(c, prepared.body, owner, binding, hasSources,
 		func(id string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc) {
 			h.runGemini(id, taskCtx, recorder, cancel, binding, gateway, actor, prepared)
 		})

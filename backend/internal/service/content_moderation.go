@@ -22,6 +22,7 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 )
@@ -321,6 +322,7 @@ type ContentModerationModelFilter struct {
 
 type ContentModerationCheckInput struct {
 	riskControlLogOnly bool // Captured at admission and retained by asynchronous tasks.
+	releaseAuditMemory func()
 	RequestID          string
 	UserID             int64
 	UserEmail          string
@@ -650,6 +652,16 @@ func (s *ContentModerationService) Stop() {
 	if s.stopCh != nil {
 		s.stopOnce.Do(func() { close(s.stopCh) })
 		s.workers.Wait()
+		s.asyncQueueMu.Lock()
+		for pending := len(s.asyncQueue); pending > 0; pending-- {
+			task := <-s.asyncQueue
+			if task.input.releaseAuditMemory != nil {
+				task.input.releaseAuditMemory()
+			} else {
+				s.asyncQueue <- task
+			}
+		}
+		s.asyncQueueMu.Unlock()
 	}
 	s.waitRuntimeRefresh()
 }
@@ -993,9 +1005,19 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		return allow, nil
 	}
 	var content ContentModerationInput
+	var releaseAuditMemory func()
+	defer func() {
+		if releaseAuditMemory != nil {
+			releaseAuditMemory()
+		}
+	}()
 	contentPrepared := false
 	if cfg.Mode == ContentModerationModePreBlock {
 		if cfg.KeywordBlockingMode != ContentModerationKeywordModeAPIOnly && len(cfg.BlockedKeywords) > 0 {
+			releaseAuditMemory, err = httputil.ReserveImageRequestAuditMemory(ctx, input.Body)
+			if err != nil {
+				return nil, err
+			}
 			var keywordText string
 			content, keywordText = extractContentModerationInputFast(input.Protocol, input.Body, true, true)
 			contentPrepared = true
@@ -1042,6 +1064,10 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		}
 	}
 	if !contentPrepared {
+		releaseAuditMemory, err = httputil.ReserveImageRequestAuditMemory(ctx, input.Body)
+		if err != nil {
+			return nil, err
+		}
 		content = ExtractContentModerationInput(input.Protocol, input.Body)
 	}
 	if content.IsEmpty() {
@@ -1135,7 +1161,9 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			"endpoint", input.Endpoint,
 			"protocol", input.Protocol,
 			"queue_len", len(s.asyncQueueOf()))
+		input.releaseAuditMemory = releaseAuditMemory
 		s.enqueueAsync(input, cfg, content, hashText)
+		releaseAuditMemory = nil
 		return allow, nil
 	}
 
@@ -1357,6 +1385,9 @@ func (s *ContentModerationService) enqueueTask(cfg *ContentModerationConfig, tas
 	threshold := queueDropThreshold(cfg)
 	s.asyncQueueMu.Lock()
 	defer s.asyncQueueMu.Unlock()
+	if task.input.releaseAuditMemory != nil && s.stopped() {
+		return false, threshold
+	}
 	if s.asyncQueue == nil {
 		if !s.asyncQueueLazy {
 			return false, threshold
@@ -1384,8 +1415,12 @@ func (s *ContentModerationService) enqueueTask(cfg *ContentModerationConfig, tas
 
 func (s *ContentModerationService) enqueueAsync(input ContentModerationCheckInput, cfg *ContentModerationConfig, content ContentModerationInput, hashText string) {
 	if s.queueDisabled() {
+		if input.releaseAuditMemory != nil {
+			input.releaseAuditMemory()
+		}
 		return
 	}
+	input.Body = nil // The worker uses the extracted content.
 	task := contentModerationTask{
 		input:      input,
 		content:    content,
@@ -1397,6 +1432,9 @@ func (s *ContentModerationService) enqueueAsync(input ContentModerationCheckInpu
 		s.asyncEnqueued.Add(1)
 		return
 	}
+	if input.releaseAuditMemory != nil {
+		input.releaseAuditMemory()
+	}
 	slog.Warn("content_moderation.async_queue_full", "user_id", input.UserID, "endpoint", input.Endpoint, "queue_size", queueSize)
 	s.asyncDropped.Add(1)
 }
@@ -1406,7 +1444,6 @@ func (s *ContentModerationService) enqueueRecord(input ContentModerationCheckInp
 		return
 	}
 	accepted, queueSize := s.enqueueTask(cfg, contentModerationTask{
-		input:            input,
 		inputHash:        inputHash,
 		log:              log,
 		config:           cloneContentModerationConfig(cfg),
@@ -1443,6 +1480,9 @@ func (s *ContentModerationService) worker(id int) {
 		}
 		func() {
 			defer cancel()
+			if task.input.releaseAuditMemory != nil {
+				defer task.input.releaseAuditMemory()
+			}
 			defer func() {
 				if r := recover(); r != nil {
 					slog.Error("content_moderation.worker_panic", "worker_id", id, "recover", r)
@@ -2115,13 +2155,14 @@ func (s *ContentModerationService) resolveModerationProxyURL(ctx context.Context
 }
 
 func (s *ContentModerationService) buildLog(input ContentModerationCheckInput, cfg *ContentModerationConfig, action string, flagged bool, highestCategory string, highestScore float64, scores map[string]float64, text string, latency *int, queueDelay *int, errText string) *ContentModerationLog {
-	var userID *int64
-	if input.UserID > 0 {
-		userID = &input.UserID
+	// The asynchronous log must own the IDs without keeping the input body alive.
+	userID, apiKeyID := input.UserID, input.APIKeyID
+	var userRef, keyRef *int64
+	if userID > 0 {
+		userRef = &userID
 	}
-	var apiKeyID *int64
-	if input.APIKeyID > 0 {
-		apiKeyID = &input.APIKeyID
+	if apiKeyID > 0 {
+		keyRef = &apiKeyID
 	}
 	mode := cfg.Mode
 	if input.riskControlLogOnly {
@@ -2134,9 +2175,9 @@ func (s *ContentModerationService) buildLog(input ContentModerationCheckInput, c
 	}
 	return &ContentModerationLog{
 		RequestID:         input.RequestID,
-		UserID:            userID,
+		UserID:            userRef,
 		UserEmail:         input.UserEmail,
-		APIKeyID:          apiKeyID,
+		APIKeyID:          keyRef,
 		APIKeyName:        input.APIKeyName,
 		GroupID:           cloneInt64Ptr(input.GroupID),
 		GroupName:         input.GroupName,
@@ -2150,7 +2191,7 @@ func (s *ContentModerationService) buildLog(input ContentModerationCheckInput, c
 		HighestScore:      highestScore,
 		CategoryScores:    cloneFloatMap(scores),
 		ThresholdSnapshot: cloneFloatMap(cfg.Thresholds),
-		InputExcerpt:      trimRunes(redactContentModerationSecrets(text), excerptLimit),
+		InputExcerpt:      strings.Clone(trimRunes(redactContentModerationSecrets(text), excerptLimit)),
 		UpstreamLatencyMS: latency,
 		QueueDelayMS:      queueDelay,
 		Error:             errText,

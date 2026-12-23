@@ -14,6 +14,7 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagetaskref"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -96,6 +97,21 @@ func (h *AsyncImageHandler) SubmitWithFrontendURL(c *gin.Context, frontendURL st
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
+	owner := service.ImageTaskOwner{UserID: apiKey.UserID, APIKeyID: apiKey.ID}
+	hasSources := imagetaskref.MediaType(c.GetHeader("Content-Type")) == imagetaskref.Multipart
+	var releaseWorkspace func()
+	if hasSources {
+		body, ok = h.restoreImageTaskBody(c, body, owner, platform)
+		if !ok {
+			return
+		}
+		releaseWorkspace, err = reserveImageTaskReferenceWorkspace(c.Request.Context(), int64(len(body)), 10)
+		if err != nil {
+			writeImageTaskReferenceFailure(c, err)
+			return
+		}
+		defer releaseWorkspace()
+	}
 	if asyncImageRequestStreams(c.GetHeader("Content-Type"), body) {
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", "streaming image requests cannot be submitted as asynchronous tasks")
 		return
@@ -104,28 +120,38 @@ func (h *AsyncImageHandler) SubmitWithFrontendURL(c *gin.Context, frontendURL st
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	if !h.checkSecurityAuditBeforeSubmit(c, apiKey, platform, body) {
+	if !h.checkSecurityAuditBeforeSubmit(c, apiKey, platform, body, hasSources) {
 		return
 	}
 
+	if releaseWorkspace != nil {
+		releaseWorkspace()
+	}
 	binding = binding.ForOriginalDelivery(c.Request.Host, frontendURL)
-	handedOff = h.startTask(c, body, service.ImageTaskOwner{UserID: apiKey.UserID, APIKeyID: apiKey.ID}, binding,
+	handedOff = h.startTask(c, body, owner, binding, hasSources,
 		func(id string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc) {
 			h.run(id, platform, taskCtx, recorder, cancel, binding)
 		})
 }
 
-func (h *AsyncImageHandler) startTask(c *gin.Context, body []byte, owner service.ImageTaskOwner, binding service.ImageTaskBinding,
+func (h *AsyncImageHandler) startTask(c *gin.Context, body []byte, owner service.ImageTaskOwner, binding service.ImageTaskBinding, hasSources bool,
 	run func(string, *gin.Context, *httptest.ResponseRecorder, context.CancelFunc),
 ) bool {
 	taskCtx, recorder, cancel, err := newAsyncImageContext(c, body, h.tasks.ExecutionTimeout())
 	if err != nil {
-		if !middleware2.RejectRequestBodyMemoryOverload(c, err) {
+		if hasSources && errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
+			writeImageTaskReferenceFailure(c, err)
+		} else if !middleware2.RejectRequestBodyMemoryOverload(c, err) {
 			imageTaskError(c, service.ErrImageTaskUnavailable)
 		}
 		return false
 	}
 	taskCtx.Request = taskCtx.Request.WithContext(binding.WithOriginalDeliveryContext(taskCtx.Request.Context()))
+	if hasSources && c.Request.Context().Err() != nil {
+		cancel()
+		writeImageTaskReferenceFailure(c, c.Request.Context().Err())
+		return false
+	}
 	task, err := h.tasks.CreateBound(c.Request.Context(), owner, binding)
 	if err != nil {
 		cancel()
@@ -155,7 +181,7 @@ func (h *AsyncImageHandler) startTask(c *gin.Context, body []byte, owner service
 	return true
 }
 
-func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKey *service.APIKey, platform string, body []byte) bool {
+func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKey *service.APIKey, platform string, body []byte, hasSources bool) bool {
 	if h == nil || h.openAI == nil {
 		return true
 	}
@@ -168,6 +194,11 @@ func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKe
 	moderationBody := body
 	if platform == service.PlatformGrok {
 		parsed := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
+		release, ok := reserveImageTaskReferenceAudit(c, hasSources, parsed.Prompt, parsed.InputImageURLs, parsed.MaskImageURL)
+		if !ok {
+			return false
+		}
+		defer release()
 		model, moderationBody = parsed.Model, parsed.ModerationBody()
 	} else if h.openAI.gatewayService != nil {
 		parsed, err := h.openAI.gatewayService.ParseOpenAIImagesRequest(c, body)
@@ -175,15 +206,25 @@ func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKe
 			imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return false
 		}
+		release, ok := reserveImageTaskReferenceAudit(c, hasSources, parsed.Prompt, parsed.InputImageURLs, parsed.MaskImageURL, parsed.MarkupImageURL)
+		if !ok {
+			return false
+		}
+		defer release()
 		model, moderationBody = parsed.Model, parsed.ModerationBody()
 	}
 	if len(moderationBody) == 0 {
 		c.Set(securityAuditCompletedContextKey, true)
 		return true
 	}
+	auditMemory, restore := trackImageTaskAuditWorkspace(c, hasSources)
+	defer restore()
 	reqLog := requestLogger(c, "handler.async_image.security_audit",
 		zap.Int64("user_id", subject.UserID), zap.Int64("api_key_id", apiKey.ID), zap.String("model", model))
 	decision := h.openAI.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIImages, model, moderationBody)
+	if rejectImageTaskAuditOverload(c, auditMemory, decision) {
+		return false
+	}
 	if decision != nil && !decision.AllowNextStage {
 		h.openAI.openAISecurityAuditError(c, decision)
 		return false

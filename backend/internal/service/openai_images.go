@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagetaskref"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
@@ -43,6 +44,10 @@ const (
 	openAIImagesResponsesMainModel         = "gpt-5.6-luna"
 	openAIImagesVerbatimPromptInstructions = "When invoking the image_generation tool, use the user's image prompt verbatim. Do not rewrite, expand, summarize, embellish, translate, normalize punctuation, or add or remove visual details or constraints. Preserve the original language, wording, capitalization, quotes, and punctuation exactly."
 )
+
+// OpenAIImageMaxUploadPartSize is the existing per-part limit applied when
+// restoring an asynchronous task reference into a regular Images upload.
+const OpenAIImageMaxUploadPartSize = openAIImageMaxUploadPartSize
 
 // openAIImagesResponsesMainModelValue selects the Responses driver independently
 // of the image_generation tool model. An environment override lets operators
@@ -245,7 +250,7 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err == nil && strings.EqualFold(mediaType, "multipart/form-data") {
 		req.Multipart = true
-		if parseErr := parseOpenAIImagesMultipartRequest(body, contentType, req); parseErr != nil {
+		if parseErr := parseOpenAIImagesMultipartRequest(body, contentType, req, false); parseErr != nil {
 			return nil, parseErr
 		}
 	} else {
@@ -260,20 +265,24 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 		}
 	}
 
-	applyOpenAIImagesDefaults(req)
-	// Composite middleware preserves multipart bodies, including their public
-	// alias. Validate and forward the resolved model without altering uploads.
-	if platform, _ := ResolvedTargetPlatformFromContext(c.Request.Context()); platform == PlatformOpenAI {
-		if model, ok := ResolvedUpstreamModelFromContext(c.Request.Context()); ok {
-			req.Model = model
-		}
-	}
-	if err := validateCompatibleImagesModel(req.Model); err != nil {
+	if err := resolveOpenAIImagesRequestModel(c.Request.Context(), req); err != nil {
 		return nil, err
 	}
 	req.SizeTier = normalizeOpenAIImageSizeTier(req.Size)
 	req.RequiredCapability = classifyOpenAIImagesCapability(req)
 	return req, nil
+}
+
+func resolveOpenAIImagesRequestModel(ctx context.Context, req *OpenAIImagesRequest) error {
+	applyOpenAIImagesDefaults(req)
+	// Composite middleware preserves multipart bodies, including their public
+	// alias. Validate and forward the resolved model without altering uploads.
+	if platform, _ := ResolvedTargetPlatformFromContext(ctx); platform == PlatformOpenAI {
+		if model, ok := ResolvedUpstreamModelFromContext(ctx); ok {
+			req.Model = model
+		}
+	}
+	return validateCompatibleImagesModel(req.Model)
 }
 
 func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
@@ -446,12 +455,33 @@ func extractOpenAIImagesJSONInputURL(value gjson.Result, field string) (string, 
 	return "", fmt.Errorf("%s.image_url is required", field)
 }
 
-func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *OpenAIImagesRequest) error {
-	_, params, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return fmt.Errorf("invalid multipart content-type: %w", err)
+// ValidateOpenAIImageTaskReferenceForm checks the form fields the Images
+// parser can validate before the already parsed references are restored.
+func ValidateOpenAIImageTaskReferenceForm(ctx context.Context, contentType string, body []byte) error {
+	req := &OpenAIImagesRequest{Endpoint: openAIImagesEditsEndpoint, N: 1}
+	if err := parseOpenAIImagesMultipartRequest(body, contentType, req, true); err != nil {
+		return err
 	}
-	boundary := strings.TrimSpace(params["boundary"])
+	if err := resolveOpenAIImagesRequestModel(ctx, req); err != nil {
+		return err
+	}
+	if req.Stream {
+		return errors.New("streaming image requests cannot be submitted as asynchronous tasks")
+	}
+	return nil
+}
+
+func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *OpenAIImagesRequest, referenceForm bool) error {
+	var boundary string
+	if referenceForm {
+		boundary = imagetaskref.MultipartBoundary(contentType)
+	} else {
+		_, params, err := mime.ParseMediaType(contentType)
+		if err != nil {
+			return fmt.Errorf("invalid multipart content-type: %w", err)
+		}
+		boundary = strings.TrimSpace(params["boundary"])
+	}
 	if boundary == "" {
 		return fmt.Errorf("multipart boundary is required")
 	}
@@ -471,9 +501,24 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			continue
 		}
 
+		fileName := strings.TrimSpace(part.FileName())
+		if referenceForm && imagetaskref.MediaType(part.Header.Get("Content-Type")) != "" {
+			continue
+		}
 		// Read one byte past the limit so an oversized part is rejected instead of
 		// being cut short and forwarded upstream as a corrupt image.
-		data, err := io.ReadAll(io.LimitReader(part, openAIImageMaxUploadPartSize+1))
+		limited := io.LimitReader(part, openAIImageMaxUploadPartSize+1)
+		if referenceForm && fileName != "" {
+			size, err := io.Copy(io.Discard, limited)
+			if err != nil {
+				return fmt.Errorf("read multipart field %s: %w", name, err)
+			}
+			if size > openAIImageMaxUploadPartSize {
+				return fmt.Errorf("multipart field %q exceeds the %d MB per-part limit", name, openAIImageMaxUploadPartSize>>20)
+			}
+			continue
+		}
+		data, err := io.ReadAll(limited)
 		_ = part.Close()
 		if err != nil {
 			return fmt.Errorf("read multipart field %s: %w", name, err)
@@ -482,7 +527,6 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			return fmt.Errorf("multipart field %q exceeds the %d MB per-part limit", name, openAIImageMaxUploadPartSize>>20)
 		}
 
-		fileName := strings.TrimSpace(part.FileName())
 		if fileName != "" {
 			partContentType := strings.TrimSpace(part.Header.Get("Content-Type"))
 			if (name == "mask" || name == "markup") && len(data) > 0 {
@@ -599,7 +643,7 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		}
 	}
 
-	if len(req.Uploads) == 0 && (req.IsEdits() || req.MaskUpload != nil || req.MarkupUpload != nil) {
+	if !referenceForm && len(req.Uploads) == 0 && (req.IsEdits() || req.MaskUpload != nil || req.MarkupUpload != nil) {
 		return fmt.Errorf("image file is required")
 	}
 	return nil

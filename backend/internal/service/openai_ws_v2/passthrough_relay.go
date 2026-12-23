@@ -78,7 +78,8 @@ type RelayOptions struct {
 	FirstTurnStartedAt              time.Time
 	TakeNextTurnStartedAt           func() time.Time
 	FirstMessageType                coderws.MessageType
-	FirstMessageSent                bool
+	ClientDisconnectIsSuccess       bool
+	AfterFirstWrite                 func(error)
 	StartClientAfterFirstDownstream bool
 	OnUsageParseFailure             func(eventType string, usageRaw string)
 	OnTurnComplete                  func(turn RelayTurnResult)
@@ -124,6 +125,21 @@ type relayState struct {
 	activeTurn              *relayTurnTiming
 	pendingBareError        *observedUpstreamEvent
 	isFirstTokenEvent       func(eventType string, message []byte) bool
+}
+
+// MarkAuxiliaryUpstreamWriteError preserves where a client-frame reader failed
+// when it forwards an auxiliary frame directly to the upstream connection.
+func MarkAuxiliaryUpstreamWriteError(err error) error {
+	return auxiliaryUpstreamWriteError{err}
+}
+
+type auxiliaryUpstreamWriteError struct{ error }
+
+func (e auxiliaryUpstreamWriteError) Unwrap() error { return e.error }
+
+type relayReadGate struct {
+	acceptFrame        func() bool
+	continueAfterDrain func() bool
 }
 
 type relayExitSignal struct {
@@ -265,37 +281,10 @@ func Relay(
 		MessageType:  relayMessageTypeString(firstMessageType),
 	})
 
-	if options.FirstMessageSent {
-		emitRelayTrace(onTrace, RelayTraceEvent{
-			Stage:        "write_first_message_skipped",
-			Direction:    "client_to_upstream",
-			MessageType:  relayMessageTypeString(firstMessageType),
-			PayloadBytes: len(firstClientMessage),
-		})
-	} else {
-		if err := writeUpstream(firstMessageType, firstClientMessage); err != nil {
-			result.Duration = nowFn().Sub(startAt)
-			emitRelayTrace(onTrace, RelayTraceEvent{
-				Stage:        "write_first_message_failed",
-				Direction:    "client_to_upstream",
-				MessageType:  relayMessageTypeString(firstMessageType),
-				PayloadBytes: len(firstClientMessage),
-				Error:        err.Error(),
-			})
-			return result, &RelayExit{Stage: "write_upstream", Err: err}
-		}
-		emitRelayTrace(onTrace, RelayTraceEvent{
-			Stage:        "write_first_message_ok",
-			Direction:    "client_to_upstream",
-			MessageType:  relayMessageTypeString(firstMessageType),
-			PayloadBytes: len(firstClientMessage),
-		})
-	}
-	clientToUpstreamFrames.Add(1)
-	markActivity()
-
 	exitCh := make(chan relayExitSignal, 3)
 	dropDownstreamWrites := atomic.Bool{}
+	discardAfterWriteFailure := atomic.Bool{}
+	auxiliaryCloseProbe := atomic.Bool{}
 	clientReaderStarted := atomic.Bool{}
 	clientDone := make(chan struct{})
 	startClientReader := func() {
@@ -310,9 +299,11 @@ func Relay(
 			runClientToUpstream(relayCtx, clientConn, options.ReadClientFrame, writeClientFrameUpstream, markActivity, clientToUpstreamFrames, onTrace, exitCh, options.DrainClientReadError)
 		}()
 	}
-	if !options.StartClientAfterFirstDownstream {
-		startClientReader()
-	}
+	// Read upstream concurrently with the first write: a peer may send a close
+	// frame while rejecting a partially uploaded message. Process data only
+	// after the write and the caller's first-frame ownership handoff finish.
+	firstWriteDone := make(chan struct{})
+	var firstWriteErr error
 	upstreamDone := make(chan struct{})
 	go func() {
 		defer close(upstreamDone)
@@ -329,7 +320,7 @@ func Relay(
 			options.BeforeClientWrite,
 			options.AfterClientWrite,
 			func(msgType coderws.MessageType, payload []byte) {
-				if options.StartClientAfterFirstDownstream {
+				if options.StartClientAfterFirstDownstream && firstWriteErr == nil {
 					startClientReader()
 				}
 			},
@@ -339,11 +330,92 @@ func Relay(
 			markActivity,
 			onTrace,
 			exitCh,
+			relayReadGate{
+				acceptFrame: func() bool {
+					<-firstWriteDone
+					return firstWriteErr == nil && !discardAfterWriteFailure.Load()
+				},
+				continueAfterDrain: func() bool {
+					if !auxiliaryCloseProbe.Load() {
+						return false
+					}
+					// Terminal usage is already settled. Only seek the peer close
+					// for the rest of the existing bounded drain window.
+					discardAfterWriteFailure.Store(true)
+					return true
+				},
+			},
 		)
 	}()
-	go runIdleWatchdog(relayCtx, nowFn, options.IdleTimeout, &lastActivity, onTrace, exitCh)
+	firstWriteErr = writeUpstream(firstMessageType, firstClientMessage)
+	if options.AfterFirstWrite != nil {
+		options.AfterFirstWrite(firstWriteErr)
+	}
+	if firstWriteErr == nil {
+		clientToUpstreamFrames.Add(1)
+		markActivity()
+		emitRelayTrace(onTrace, RelayTraceEvent{
+			Stage:        "write_first_message_ok",
+			Direction:    "client_to_upstream",
+			MessageType:  relayMessageTypeString(firstMessageType),
+			PayloadBytes: len(firstClientMessage),
+		})
+	} else {
+		emitRelayTrace(onTrace, RelayTraceEvent{
+			Stage:        "write_first_message_failed",
+			Direction:    "client_to_upstream",
+			MessageType:  relayMessageTypeString(firstMessageType),
+			PayloadBytes: len(firstClientMessage),
+			Error:        firstWriteErr.Error(),
+		})
+	}
+	close(firstWriteDone)
 
-	firstExit := <-exitCh
+	var firstExit relayExitSignal
+	if firstWriteErr != nil {
+		firstExit = relayExitSignal{stage: "write_upstream", err: firstWriteErr}
+	} else {
+		if !options.StartClientAfterFirstDownstream {
+			startClientReader()
+		}
+		go runIdleWatchdog(relayCtx, nowFn, options.IdleTimeout, &lastActivity, onTrace, exitCh)
+		firstExit = <-exitCh
+	}
+
+	secondExit := relayExitSignal{graceful: true}
+	hasSecondExit := false
+	var auxiliaryErr auxiliaryUpstreamWriteError
+	auxiliaryWriteFailed := firstExit.stage == "read_client" && errors.As(firstExit.err, &auxiliaryErr)
+	if auxiliaryWriteFailed {
+		firstExit.err = auxiliaryErr.error
+		if coderws.CloseStatus(firstExit.err) == coderws.StatusMessageTooBig {
+			firstExit.stage = "write_upstream"
+			firstExit.graceful = false
+		}
+	}
+	waitedForPeerClose := false
+	// If a write fails first, the peer's close may already be on the wire.
+	// Give the existing reader its bounded drain window before canceling it.
+	// Only a real upstream 1009 supersedes the original write failure. Do not
+	// start processing regular responses after a failed first or later write.
+	if firstExit.stage == "write_upstream" || auxiliaryWriteFailed {
+		if firstExit.stage == "read_client" && firstExit.graceful {
+			// Preserve the auxiliary frame's existing client-disconnect drain,
+			// including real terminal usage, while looking for a peer close.
+			auxiliaryCloseProbe.Store(true)
+			dropDownstreamWrites.Store(true)
+		} else {
+			discardAfterWriteFailure.Store(true)
+		}
+		if ctx.Err() == nil && coderws.CloseStatus(firstExit.err) != coderws.StatusMessageTooBig {
+			waitedForPeerClose = true
+			secondExit, hasSecondExit = waitRelayExit(exitCh, drainTimeout, ctx.Done())
+			if hasSecondExit && secondExit.stage == "read_upstream" && coderws.CloseStatus(secondExit.err) == coderws.StatusMessageTooBig {
+				firstExit, secondExit = secondExit, firstExit
+			}
+		}
+	}
+	combinedWroteDownstream := firstExit.wroteDownstream || (hasSecondExit && secondExit.wroteDownstream)
 	// An outer ingress cancellation is a control-plane close, not a graceful
 	// upstream disconnect. Leave the client connection open here so the
 	// adapter can emit the precise lease/request close code. Internal
@@ -363,21 +435,20 @@ func Relay(
 			Stage:           firstExit.stage,
 			Err:             firstExit.err,
 			Graceful:        firstExit.graceful,
-			WroteDownstream: firstExit.wroteDownstream,
+			WroteDownstream: combinedWroteDownstream,
 		})
 	}
-	combinedWroteDownstream := firstExit.wroteDownstream
-	secondExit := relayExitSignal{graceful: true}
-	hasSecondExit := false
 
 	// 客户端断开后尽力继续读取上游短窗口，捕获延迟 usage/terminal 事件用于计费。
 	if firstExit.stage == "read_client" && firstExit.graceful {
 		dropDownstreamWrites.Store(true)
-		secondExit, hasSecondExit = waitRelayExit(exitCh, drainTimeout)
+		if !waitedForPeerClose {
+			secondExit, hasSecondExit = waitRelayExit(exitCh, drainTimeout)
+		}
 	} else {
 		relayCancel()
 		_ = upstreamConn.Close()
-		if clientReaderStarted.Load() {
+		if !hasSecondExit && clientReaderStarted.Load() {
 			secondExit, hasSecondExit = waitRelayExit(exitCh, 200*time.Millisecond)
 		}
 	}
@@ -418,7 +489,7 @@ func Relay(
 	if firstExit.stage == "read_client" && options.DrainClientReadError != nil && options.DrainClientReadError(firstExit.err) {
 		return result, &RelayExit{Stage: firstExit.stage, Err: firstExit.err, WroteDownstream: combinedWroteDownstream}
 	}
-	if options.FirstMessageSent && firstExit.stage == "read_client" && firstExit.graceful {
+	if options.ClientDisconnectIsSuccess && firstExit.stage == "read_client" && firstExit.graceful {
 		emitRelayTrace(onTrace, RelayTraceEvent{
 			Stage:           "relay_client_closed",
 			Graceful:        true,
@@ -486,7 +557,7 @@ func Relay(
 			WroteDownstream: combinedWroteDownstream,
 		}
 	}
-	if options.FirstMessageSent {
+	if options.ClientDisconnectIsSuccess {
 		emitRelayTrace(onTrace, RelayTraceEvent{
 			Stage:           "relay_client_closed",
 			Graceful:        true,
@@ -579,13 +650,14 @@ func runUpstreamToClient(
 	markActivity func(),
 	onTrace func(event RelayTraceEvent),
 	exitCh chan<- relayExitSignal,
+	readGate ...relayReadGate,
 ) {
 	wroteDownstream := false
 	for {
 		msgType, payload, err := upstreamConn.ReadFrame(ctx)
 		if err != nil {
 			emitTurnComplete(onTurnComplete, state, finalizePendingBareError(state, nowFn()))
-			graceful := isDisconnectError(err)
+			graceful := coderws.CloseStatus(err) != coderws.StatusMessageTooBig && isDisconnectError(err)
 			// A clean WebSocket close only describes the transport handshake. Once
 			// the upstream has started a Responses turn, success still requires a
 			// terminal protocol event. Treat an early 1000/EOF as a relay failure so
@@ -608,6 +680,9 @@ func runUpstreamToClient(
 				wroteDownstream: wroteDownstream,
 			}
 			return
+		}
+		if len(readGate) > 0 && !readGate[0].acceptFrame() {
+			continue
 		}
 		markActivity()
 		if beforeWriteClient != nil {
@@ -663,6 +738,9 @@ func runUpstreamToClient(
 				WroteDownstream: wroteDownstream,
 			})
 			if observedEvent.terminal {
+				if len(readGate) > 0 && readGate[0].continueAfterDrain() {
+					continue
+				}
 				exitCh <- relayExitSignal{
 					stage:           "drain_terminal",
 					graceful:        true,
@@ -1392,14 +1470,27 @@ func minDuration(a, b time.Duration) time.Duration {
 	return b
 }
 
-func waitRelayExit(exitCh <-chan relayExitSignal, timeout time.Duration) (relayExitSignal, bool) {
+func waitRelayExit(exitCh <-chan relayExitSignal, timeout time.Duration, cancel ...<-chan struct{}) (relayExitSignal, bool) {
 	if timeout <= 0 {
 		timeout = 200 * time.Millisecond
+	}
+	var canceled <-chan struct{}
+	if len(cancel) > 0 {
+		canceled = cancel[0]
 	}
 	select {
 	case sig := <-exitCh:
 		return sig, true
-	case <-time.After(timeout):
+	case <-canceled:
 		return relayExitSignal{}, false
+	case <-time.After(timeout):
+		// If the reader already reported an exit, retain that evidence even
+		// when the deadline and the channel become ready together.
+		select {
+		case sig := <-exitCh:
+			return sig, true
+		default:
+			return relayExitSignal{}, false
+		}
 	}
 }

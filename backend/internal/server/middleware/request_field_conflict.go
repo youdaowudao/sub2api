@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagetaskref"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 
 	"github.com/gin-gonic/gin"
@@ -66,9 +67,11 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 
 		var field string
 		var conflict bool
+		budgetScan := httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 || isOpenAISpeechRoute(c.FullPath()) ||
+			imagetaskref.MediaType(c.GetHeader("Content-Type")) != ""
 		if observation := requestobservation.FromRequest(c.Request); observation != nil {
 			var input *requestobservation.Input
-			if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 || isOpenAISpeechRoute(c.FullPath()) {
+			if budgetScan {
 				scope, release := httputil.WithRequestBodyMemoryScope(c.Request.Context())
 				field, conflict, input, err = requestmodel.InspectResponsesInput(c.GetHeader("Content-Type"), body, func(n int64) error { return httputil.ReserveRequestBodyMemory(scope, n) })
 				release()
@@ -80,7 +83,7 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 				RejectRequestBodyMemoryOverload(c, err)
 				return
 			}
-		} else if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 || isOpenAISpeechRoute(c.FullPath()) {
+		} else if budgetScan {
 			scope, release := httputil.WithRequestBodyMemoryScope(c.Request.Context())
 			field, conflict, err = requestmodel.ConflictingFieldWithMemory(c.GetHeader("Content-Type"), body, func(n int64) error { return httputil.ReserveRequestBodyMemory(scope, n) })
 			release()

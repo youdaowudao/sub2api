@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagetaskref"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -147,10 +148,15 @@ func groupModelAllowlistModelsFromBody(c *gin.Context) ([]string, bool) {
 		return nil, false
 	}
 	requestmodel.ResetRequestBody(c.Request, body)
-	if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 || isOpenAISpeechRoute(c.FullPath()) {
+	usesReference := imagetaskref.MediaType(c.GetHeader("Content-Type")) != ""
+	if httputil.VideoRelayBodyLimit(c.Request.Context()) > 0 || isOpenAISpeechRoute(c.FullPath()) || usesReference {
 		scope, release := httputil.WithRequestBodyMemoryScope(c.Request.Context())
 		defer release()
-		if err := httputil.ReserveRequestBodyMemory(scope, int64(len(body))); err != nil {
+		workspace := int64(len(body))
+		if usesReference {
+			workspace *= 3
+		}
+		if err := httputil.ReserveRequestBodyMemory(scope, workspace); err != nil {
 			RejectRequestBodyMemoryOverload(c, err)
 			return nil, false
 		}

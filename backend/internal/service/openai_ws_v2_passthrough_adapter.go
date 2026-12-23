@@ -382,6 +382,8 @@ type openAIWSPassthroughFirstOutputFrameConn struct {
 	inner             openaiwsv2.FrameConn
 	resolveDeadline   func(payload []byte) openAIWSPassthroughFirstOutputDeadline
 	activeReadTimeout time.Duration
+	firstWriteDone    <-chan struct{}
+	firstWriteFailed  bool // Published by closing firstWriteDone.
 
 	mu              sync.Mutex
 	state           openAIWSPassthroughFirstOutputDeadlineState
@@ -408,6 +410,15 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) ReadFrame(ctx context.Context)
 		readResultCh <- readResult{msgType: msgType, payload: payload, err: err}
 	}()
 
+	// The first read may run during upload to receive a peer close. Keep
+	// the original first-output deadline semantics: only enforce it once
+	// the initial write returns, while allowing a close to return immediately.
+	firstWriteDone := c.firstWriteDone
+	select {
+	case <-firstWriteDone:
+		firstWriteDone = nil
+	default:
+	}
 	var timer *time.Timer
 	var timerCh <-chan time.Time
 	resetTimer := func() {
@@ -420,7 +431,7 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) ReadFrame(ctx context.Context)
 				}
 			}
 		}
-		if !state.armed || state.deadline.timeout <= 0 {
+		if firstWriteDone != nil || c.firstWriteFailed || !state.armed || state.deadline.timeout <= 0 {
 			timerCh = nil
 			return
 		}
@@ -447,9 +458,21 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) ReadFrame(ctx context.Context)
 		select {
 		case result := <-readResultCh:
 			if result.err == nil {
-				c.observeUpstreamActivity(result.msgType, result.payload)
+				if firstWriteDone != nil {
+					select {
+					case <-firstWriteDone:
+					case <-ctx.Done():
+						return coderws.MessageText, nil, ctx.Err()
+					}
+				}
+				if !c.firstWriteFailed {
+					c.observeUpstreamActivity(result.msgType, result.payload)
+				}
 			}
 			return result.msgType, result.payload, result.err
+		case <-firstWriteDone:
+			firstWriteDone = nil
+			resetTimer()
 		case <-c.deadlineChanged:
 			resetTimer()
 		case <-timerCh:
@@ -464,7 +487,13 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) ReadFrame(ctx context.Context)
 				return coderws.MessageText, nil, ctx.Err()
 			}
 			cancelRead()
-			<-readResultCh
+			result := <-readResultCh
+			if ctx.Err() != nil {
+				return coderws.MessageText, nil, ctx.Err()
+			}
+			if coderws.CloseStatus(result.err) == coderws.StatusMessageTooBig {
+				return result.msgType, result.payload, result.err
+			}
 			if state.deadline.phase == openAIWSPassthroughDeadlinePhaseActiveRead {
 				return coderws.MessageText, nil, &openAIWSPassthroughActiveTurnTimeoutError{}
 			}
@@ -1004,7 +1033,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if !ok {
 		return errors.New("openai ws passthrough upstream connection does not support frame relay")
 	}
+	firstWriteDone := make(chan struct{})
 	relayUpstreamFrameConn := &openAIWSPassthroughFirstOutputFrameConn{
+		firstWriteDone:    firstWriteDone,
 		inner:             upstreamFrameConn,
 		activeReadTimeout: s.openAIWSPassthroughIdleTimeout(),
 		deadlineChanged:   make(chan struct{}, 1),
@@ -1333,23 +1364,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			_ = clientConn.CloseNow()
 		}
 	}
-	upstreamFirstMessageSent := false
-	firstWriteCtx, cancelFirstWrite := context.WithTimeout(ctx, s.openAIWSWriteTimeout())
 	observation.Attempt("ws", int64(len(firstClientMessage)))
-	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, firstClientMessage)
-	cancelFirstWrite()
-	if firstWriteErr != nil {
-		return wrapOpenAIWSIngressTurnError(
-			"write_upstream",
-			fmt.Errorf("write first upstream websocket request: %w", firstWriteErr),
-			false,
-		)
-	}
-	upstreamFirstMessageSent = true
-	if firstMemory != nil {
-		firstFinalOwner = firstMemory.take(firstClientMessage)
-		firstMemory.close()
-	}
 
 	readNextClientFrame := func(readCtx context.Context, conn openaiwsv2.FrameConn) (coderws.MessageType, []byte, error) {
 		for {
@@ -1363,7 +1378,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			writeErr := upstreamFrameConn.WriteFrame(readCtx, msgType, payload)
 			clientFrameConn.releaseFrame()
 			if writeErr != nil {
-				return msgType, nil, writeErr
+				return msgType, nil, openaiwsv2.MarkAuxiliaryUpstreamWriteError(writeErr)
 			}
 		}
 	}
@@ -1373,6 +1388,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		firstTurnStartedAt = hooks.InitialTurnStartedAt
 	}
 	failureAccountSideEffectsApplied := false
+	var firstWriteErr error
 	relayResult, relayExit := openaiwsv2.RunEntry(openaiwsv2.EntryInput{
 		Ctx:                ctx,
 		ClientConn:         policyClientConn,
@@ -1393,9 +1409,18 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			// Passthrough idle is enforced only after a completed turn by
 			// clientFrameConn. The relay-wide activity watchdog would also
 			// terminate a healthy active upstream turn.
-			IdleTimeout:                     0,
-			FirstMessageType:                coderws.MessageText,
-			FirstMessageSent:                upstreamFirstMessageSent,
+			IdleTimeout:               0,
+			FirstMessageType:          coderws.MessageText,
+			ClientDisconnectIsSuccess: true,
+			AfterFirstWrite: func(err error) {
+				firstWriteErr = err
+				relayUpstreamFrameConn.firstWriteFailed = err != nil
+				if err == nil && firstMemory != nil {
+					firstFinalOwner = firstMemory.take(firstClientMessage)
+					firstMemory.close()
+				}
+				close(firstWriteDone)
+			},
 			StartClientAfterFirstDownstream: true,
 			ReadClientFrame:                 readNextClientFrame,
 			ReleaseClientFrame:              clientFrameConn.releaseFrame,
@@ -1484,7 +1509,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				// Match the handler close path and stay within the WebSocket control
 				// frame limit; an oversized reason makes coder/websocket skip the
 				// close frame, leaving the client with EOF instead of the status code.
-				if hooks != nil && hooks.BeforeQuotaClose != nil && IsWSConnectionOrUserBudgetExceeded(exit.Err) {
+				if hooks != nil && hooks.BeforeQuotaClose != nil && ShouldHintWSQuotaFallback(exit.Err) {
 					hooks.BeforeQuotaClose(exit.Err)
 				}
 				reason = truncateString(reason, 120)
@@ -1550,6 +1575,20 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			},
 		},
 	})
+	if firstWriteErr != nil {
+		// An unsuccessful first write used to return directly, without entering
+		// the turn settlement callbacks. The concurrent read only recovers a
+		// real peer close; preserve the same first-write failure contract.
+		if relayExit == nil || !isOpenAIWSPassthroughUpstreamMessageTooBig(relayExit.Stage, relayExit.Err) {
+			return wrapOpenAIWSIngressTurnError("write_upstream", fmt.Errorf("write first upstream websocket request: %w", firstWriteErr), false)
+		}
+		if ctx.Err() == nil {
+			return wrapOpenAIWSIngressTurnError(relayExit.Stage,
+				NewOpenAIWSClientCloseError(coderws.StatusMessageTooBig, "upstream websocket message too large", relayExit.Err), false)
+		}
+		// An already canceled ingress still owns the control-plane close.
+		// Fall through to the existing cancellation handling.
+	}
 	if cause := context.Cause(ctx); cause != nil {
 		if isOpenAIWSSessionPreempted(ctx) {
 			return errOpenAIWSSessionPreempted
@@ -1632,6 +1671,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	)
 
 	relayErr := relayExit.Err
+	if isOpenAIWSPassthroughUpstreamMessageTooBig(relayExit.Stage, relayExit.Err) {
+		relayErr = NewOpenAIWSClientCloseError(
+			coderws.StatusMessageTooBig, "upstream websocket message too large", relayErr,
+		)
+	}
 	var firstOutputTimeoutErr *openAIWSPassthroughFirstOutputTimeoutError
 	if errors.As(relayErr, &firstOutputTimeoutErr) {
 		deadline := firstOutputTimeoutErr.deadline
@@ -1693,7 +1737,24 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	return turnErr
 }
 
+// IsOpenAIWSUpstreamMessageTooBig distinguishes a peer close from the
+// gateway's own client read limits, even though both use close code 1009.
+func IsOpenAIWSUpstreamMessageTooBig(err error) bool {
+	var turnErr *openAIWSIngressTurnError
+	var closeErr *OpenAIWSClientCloseError
+	return errors.As(err, &turnErr) && errors.As(turnErr.cause, &closeErr) &&
+		closeErr.StatusCode() == coderws.StatusMessageTooBig && isOpenAIWSPassthroughUpstreamMessageTooBig(turnErr.stage, turnErr.cause)
+}
+
+func isOpenAIWSPassthroughUpstreamMessageTooBig(stage string, err error) bool {
+	return (stage == "read_upstream" || stage == "write_upstream") &&
+		coderws.CloseStatus(err) == coderws.StatusMessageTooBig
+}
+
 func openAIWSPassthroughRelayClientClose(exit openaiwsv2.RelayExit, completedTurns int) (coderws.StatusCode, string, bool) {
+	if isOpenAIWSPassthroughUpstreamMessageTooBig(exit.Stage, exit.Err) {
+		return coderws.StatusMessageTooBig, "upstream websocket message too large", true
+	}
 	var closeErr *OpenAIWSClientCloseError
 	if errors.As(exit.Err, &closeErr) {
 		return closeErr.StatusCode(), closeErr.Reason(), true

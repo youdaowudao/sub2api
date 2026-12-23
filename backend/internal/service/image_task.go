@@ -15,6 +15,7 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -69,18 +70,19 @@ type ImageTaskRecord struct {
 
 // ImageTask is the API-safe task representation returned to callers.
 type ImageTask struct {
-	ID              string          `json:"id"`
-	TaskID          string          `json:"task_id"`
-	Object          string          `json:"object"`
-	Status          string          `json:"status"`
-	HTTPStatus      int             `json:"http_status,omitempty"`
-	ImageURL        string          `json:"image_url,omitempty"`
-	Result          json.RawMessage `json:"result,omitempty"`
-	Error           json.RawMessage `json:"error,omitempty"`
-	CreatedAt       int64           `json:"created_at"`
-	CompletedAt     *int64          `json:"completed_at,omitempty"`
-	ExpiresAt       int64           `json:"expires_at"`
-	ResultExpiresAt int64           `json:"result_expires_at,omitempty"`
+	ID                 string          `json:"id"`
+	TaskID             string          `json:"task_id"`
+	Object             string          `json:"object"`
+	Status             string          `json:"status"`
+	HTTPStatus         int             `json:"http_status,omitempty"`
+	ImageURL           string          `json:"image_url,omitempty"`
+	Result             json.RawMessage `json:"result,omitempty"`
+	Error              json.RawMessage `json:"error,omitempty"`
+	CreatedAt          int64           `json:"created_at"`
+	CompletedAt        *int64          `json:"completed_at,omitempty"`
+	ExpiresAt          int64           `json:"expires_at"`
+	ResultExpiresAt    int64           `json:"result_expires_at,omitempty"`
+	ReferenceExpiresAt int64           `json:"reference_expires_at,omitempty"`
 }
 
 type ImageTaskOwner struct {
@@ -293,7 +295,7 @@ func (s *ImageTaskService) CreateBound(ctx context.Context, owner ImageTaskOwner
 	if err := s.store.Save(ctx, task, s.ttl); err != nil {
 		return nil, ErrImageTaskUnavailable.WithCause(err)
 	}
-	return imageTaskToPublic(task), nil
+	return imageTaskToPublic(task, false), nil
 }
 
 func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id string) (*ImageTask, error) {
@@ -312,7 +314,7 @@ func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id str
 		return nil, ErrImageTaskNotFound
 	}
 	if task.uncertainDelivery() {
-		view := imageTaskToPublic(task)
+		view := imageTaskToPublic(task, httputil.RequestBodyMemoryEnabled(ctx))
 		deadline := task.ExecutionUntil
 		if deadline == 0 {
 			deadline = (task.CreatedAt + int64(defaultImageTaskExecutionTimeout/time.Second)) * 1000
@@ -337,7 +339,7 @@ func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id str
 			return nil, ErrImageTaskNotFound
 		}
 	}
-	return imageTaskToPublic(task), nil
+	return imageTaskToPublic(task, httputil.RequestBodyMemoryEnabled(ctx)), nil
 }
 
 func (task *ImageTaskRecord) uncertainDelivery() bool {
@@ -561,17 +563,18 @@ func (s *ImageTaskService) finishRecord(ctx context.Context, task *ImageTaskReco
 	return nil
 }
 
-func imageTaskToPublic(task *ImageTaskRecord) *ImageTask {
+func imageTaskToPublic(task *ImageTaskRecord, referenceEnabled bool) *ImageTask {
 	if task == nil {
 		return nil
 	}
-	return &ImageTask{
+	items := imageTaskResultItems(task.Result)
+	view := &ImageTask{
 		ID:              task.ID,
 		TaskID:          task.ID,
 		Object:          "image.generation.task",
 		Status:          task.Status,
 		HTTPStatus:      task.HTTPStatus,
-		ImageURL:        firstImageTaskURL(task.Result),
+		ImageURL:        firstImageTaskResultURL(items),
 		Result:          task.Result,
 		Error:           task.Error,
 		CreatedAt:       task.CreatedAt,
@@ -579,21 +582,21 @@ func imageTaskToPublic(task *ImageTaskRecord) *ImageTask {
 		ExpiresAt:       task.ExpiresAt,
 		ResultExpiresAt: task.ResultExpiresAt,
 	}
+	if referenceEnabled {
+		view.ReferenceExpiresAt = imageTaskReferenceExpiry(task, items)
+	}
+	return view
 }
 
 func firstImageTaskURL(result json.RawMessage) string {
-	if len(result) == 0 || !json.Valid(result) {
+	return firstImageTaskResultURL(imageTaskResultItems(result))
+}
+
+func firstImageTaskResultURL(items []imageTaskResultItem) string {
+	if len(items) == 0 {
 		return ""
 	}
-	var response struct {
-		Data []struct {
-			URL string `json:"url"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(result, &response) != nil || len(response.Data) == 0 {
-		return ""
-	}
-	return strings.TrimSpace(response.Data[0].URL)
+	return strings.TrimSpace(items[0].URL)
 }
 
 func imageTaskErrorJSON(errorType, message string) json.RawMessage {
