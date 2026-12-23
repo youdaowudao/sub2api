@@ -160,7 +160,12 @@ func TestOpenAIWSHTTPBridgePreemptedAfterMeteredResultCallsAfterTurnOnce(t *test
 					if err != nil {
 						return nil, err
 					}
-					if err := conn.(*net.TCPConn).SetReadBuffer(4096); err != nil {
+					tcpConn, ok := conn.(*net.TCPConn)
+					if !ok {
+						_ = conn.Close()
+						return nil, errors.New("slow WebSocket client fixture requires a TCP connection")
+					}
+					if err := tcpConn.SetReadBuffer(4096); err != nil {
 						_ = conn.Close()
 						return nil, err
 					}
