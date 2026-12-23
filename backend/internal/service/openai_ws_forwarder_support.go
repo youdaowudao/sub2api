@@ -343,6 +343,9 @@ func (s *OpenAIGatewayService) handleOpenAIWSFailureAccountSideEffects(ctx conte
 		s.handleOpenAIStreamTerminalAccountSideEffects(nil, account, payload, message, headers, canonicalModel)
 		return true
 	case http.StatusForbidden:
+		if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
+			return false
+		}
 		if !openAIStream403AccountFailure(payload, message) {
 			return false
 		}

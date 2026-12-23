@@ -3886,8 +3886,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnUpstreamModel = turnRequestedModel
 				}
 				turnUsageFields := turnMapping.ToUsageFields(turnRequestedModel, turnUpstreamModel)
+				meteredError := turnErr != nil && result != nil && result.WSBridgeMeteredError
+				writeFailed := result != nil && result.WSBridgeClientWriteFailed
+				billUndeliveredResult := writeFailed && (meteredError || result.ImageCount > 0)
+				cyberUsageTerminal := ""
+				if writeFailed && !billUndeliveredResult {
+					cyberUsageTerminal = result.UpstreamTerminalEvent
+				}
 				cyberMarked := service.GetOpsCyberPolicy(c) != nil
-				h.recordCyberPolicyIfMarkedWithOwner(c, turnKey, account, turnSubscription, turnRequestedModel, turnErr != nil, cyberBlockBody, cyberBody.owner, turnUsageFields, requestPayloadHash, wsTurn)
+				h.recordCyberPolicyIfMarkedWithOwner(c, turnKey, account, turnSubscription, turnRequestedModel, turnErr != nil && !billUndeliveredResult, cyberBlockBody, cyberBody.owner, turnUsageFields, requestPayloadHash, wsTurn, cyberUsageTerminal)
 				safetyMarked := service.GetOpsOpenAISafety(c) != nil
 				if !isTurnFailover {
 					if !cyberMarked && safetyMarked {
@@ -3904,14 +3911,21 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					cyberMarked && !h.cyberPolicyLogOnly(c, turnKey),
 					turnErr,
 				)
-				meteredError := turnErr != nil && result != nil && result.WSBridgeMeteredError
+				// The normal client-close path will not report an upstream failure.
+				// Report an explicit upstream failure even when there is no bill.
+				if writeFailed && openAIWSIngressEndedByClient(turnErr) && !cyberMarked && !safetyMarked {
+					switch result.UpstreamTerminalEvent {
+					case "response.failed", "error":
+						h.gatewayService.ReportOpenAIAccountScheduleResult(account, turnUpstreamModel, false, nil)
+					}
+				}
 				if turnErr != nil {
 					if result == nil || (!meteredError && result.ImageCount <= 0) {
 						return
 					}
 					// cyber 命中时该 turn 的用量已由 recordCyberPolicyIfMarked(forwardErrored=true)
 					// 按真实 token 记录，这里不再走下方 RecordUsage，避免对同一 turn 双写/双扣费。
-					if service.GetOpsCyberPolicy(c) != nil {
+					if cyberMarked && !billUndeliveredResult {
 						return
 					}
 					if !meteredError {
@@ -3932,18 +3946,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					zap.String("turn_upstream_model", turnUpstreamModel),
 					zap.String("billing_model", result.BillingModel),
 				)
-				if !meteredError {
+				if !meteredError && !writeFailed {
 					// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
 					if account.Type == service.AccountTypeOAuth && !account.IsShadow() {
 						h.gatewayService.UpdateCodexUsageSnapshotFromHeaders(ctx, account.ID, result.ResponseHeaders)
 					}
-					scheduleModel := turnUpstreamModel
-					if scheduleModel == "" {
-						scheduleModel = turnRequestedModel
-					}
 					succeeded := openAIForwardSucceededForScheduling(result)
 					if succeeded || !cyberMarked && !safetyMarked {
-						h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, succeeded, result.FirstTokenMs)
+						h.gatewayService.ReportOpenAIAccountScheduleResult(account, turnUpstreamModel, succeeded, result.FirstTokenMs)
 					}
 				}
 				inboundEndpoint := GetInboundEndpoint(c)
@@ -3956,7 +3966,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnBillingAPIKey = wsTurn.key
 					turnRecordPricingAt = wsTurn.pricingAt
 				}
-				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				nativeV2 := service.HasCompactionTriggerInInput(cyberBlockBody)
 				billingResult := result.UsageSnapshotWithoutWSReplay()
 				requestObservation := result.RequestObservation
@@ -3982,7 +3991,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						NativeCompactionV2: nativeV2,
 						RequestObservation: requestObservation,
 						PricingAt:          turnRecordPricingAt,
-						CyberBlocked:       cyberBlocked,
+						CyberBlocked:       cyberMarked,
 					}); err != nil {
 						reqLog.Error("openai.websocket_record_usage_failed",
 							zap.Int64("account_id", account.ID),
@@ -5417,11 +5426,11 @@ func (h *OpenAIGatewayHandler) enqueueCyberSessionBlockedOpsEntry(c *gin.Context
 // 并在 forward 返回错误时写一条 tokens=0 用量行。标记由 gateway 服务层在透传 cyber 后设置；
 // 当前请求已发给用户，本方法只做事后记录，不影响响应。forwardErrored 为 true 时才写用量行，
 // 避免与正常 RecordUsage(forward 成功路径)重复。每请求至多记录一次。
-func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, cyberBlockBody []byte, channelFields service.ChannelUsageFields, requestPayloadHash string, wsTurns ...*openAIWSLogicalTurnRecord) {
-	h.recordCyberPolicyIfMarkedWithOwner(c, apiKey, account, subscription, model, forwardErrored, cyberBlockBody, nil, channelFields, requestPayloadHash, wsTurns...)
+func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, cyberBlockBody []byte, channelFields service.ChannelUsageFields, requestPayloadHash string) {
+	h.recordCyberPolicyIfMarkedWithOwner(c, apiKey, account, subscription, model, forwardErrored, cyberBlockBody, nil, channelFields, requestPayloadHash, nil, "")
 }
 
-func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithOwner(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, cyberBlockBody []byte, sourceOwner *pkghttputil.WSBodyMemoryOwner, channelFields service.ChannelUsageFields, requestPayloadHash string, wsTurns ...*openAIWSLogicalTurnRecord) {
+func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithOwner(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, cyberBlockBody []byte, sourceOwner *pkghttputil.WSBodyMemoryOwner, channelFields service.ChannelUsageFields, requestPayloadHash string, wsTurn *openAIWSLogicalTurnRecord, upstreamTerminalEvent string) {
 	mark := service.GetOpsCyberPolicy(c)
 	if mark == nil {
 		return
@@ -5521,11 +5530,10 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithOwner(c *gin.Context
 	requestObservation := requestobservation.FromRequest(c.Request).Freeze()
 	settlementContext := requestCtx
 	releaseReservation := func() {}
-	if len(wsTurns) > 0 && wsTurns[0] != nil {
-		turn := wsTurns[0]
-		pricingAt, quotaPlatform = turn.pricingAt, turn.platform
-		if turn.reservationCtx != nil {
-			settlementContext = turn.reservationCtx
+	if wsTurn != nil {
+		pricingAt, quotaPlatform = wsTurn.pricingAt, wsTurn.platform
+		if wsTurn.reservationCtx != nil {
+			settlementContext = wsTurn.reservationCtx
 		}
 	}
 	if forwardErrored && gwSvc != nil {
@@ -5590,27 +5598,28 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithOwner(c *gin.Context
 		promptOwner.Drop()
 		if forwardErrored && gwSvc != nil {
 			gwSvc.RecordCyberPolicyUsageLog(ctx, service.CyberPolicyUsageInput{
-				APIKey:             apiKey,
-				Account:            account,
-				Subscription:       subscription,
-				RequestID:          requestID,
-				Model:              model,
-				UpstreamModel:      upstreamModel,
-				PricingAt:          pricingAt,
-				Stream:             stream,
-				InputTokens:        mark.UpstreamInTok,
-				OutputTokens:       mark.UpstreamOutTok,
-				InboundEndpoint:    inboundEndpoint,
-				UpstreamEndpoint:   upstreamEndpoint,
-				UserAgent:          userAgent,
-				IPAddress:          clientIPStr,
-				SessionID:          sessionID,
-				RequestPayloadHash: requestPayloadHash,
-				APIKeyService:      apiKeySvc,
-				NativeCompactionV2: nativeCompactionV2,
-				RequestObservation: requestObservation,
-				QuotaPlatform:      quotaPlatform,
-				ChannelUsageFields: channelFields,
+				APIKey:                apiKey,
+				Account:               account,
+				Subscription:          subscription,
+				RequestID:             requestID,
+				Model:                 model,
+				UpstreamModel:         upstreamModel,
+				PricingAt:             pricingAt,
+				Stream:                stream,
+				InputTokens:           mark.UpstreamInTok,
+				OutputTokens:          mark.UpstreamOutTok,
+				UpstreamTerminalEvent: upstreamTerminalEvent,
+				InboundEndpoint:       inboundEndpoint,
+				UpstreamEndpoint:      upstreamEndpoint,
+				UserAgent:             userAgent,
+				IPAddress:             clientIPStr,
+				SessionID:             sessionID,
+				RequestPayloadHash:    requestPayloadHash,
+				APIKeyService:         apiKeySvc,
+				NativeCompactionV2:    nativeCompactionV2,
+				RequestObservation:    requestObservation,
+				QuotaPlatform:         quotaPlatform,
+				ChannelUsageFields:    channelFields,
 			})
 		}
 		if opsSvc != nil {
