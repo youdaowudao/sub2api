@@ -1198,8 +1198,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				currentBridgePayload.mappedEffort.stamp(result)
 			}
 			if bridgeErr != nil && isOpenAIWSSessionPreempted(ctx) {
-				if result != nil && result.WSBridgeMeteredError && hooks != nil && hooks.AfterTurn != nil {
-					hooks.AfterTurn(turn, result, bridgeErr)
+				if result != nil && hooks != nil && hooks.AfterTurn != nil {
+					if result.WSBridgeMeteredError || (result.WSBridgeClientWriteFailed &&
+						(result.ImageCount > 0 || GetOpsCyberPolicy(c) != nil || GetOpsOpenAISafety(c) != nil)) {
+						hooks.AfterTurn(turn, result, bridgeErr)
+					}
 				}
 				result.releaseWSReplayMemory()
 				return errOpenAIWSSessionPreempted

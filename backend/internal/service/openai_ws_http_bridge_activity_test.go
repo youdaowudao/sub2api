@@ -617,16 +617,349 @@ func TestProxyOpenAIWSHTTPBridgeTurn_SyntheticKeepaliveWriteFailure(t *testing.T
 				require.NoError(t, got.err)
 				require.Equal(t, 9, got.result.Usage.InputTokens)
 			} else {
-				require.ErrorIs(t, got.err, writeErr)
-				require.Equal(t, 7, got.result.Usage.InputTokens)
-				var err *openAIWSIngressTurnError
-				require.ErrorAs(t, got.err, &err)
-				require.Equal(t, "write_client", err.stage)
-				require.False(t, isOpenAIWSIngressTurnRetryable(got.err))
+				requireBridgeActivityUndelivered(t, got, writeErr, 9, 3)
 			}
 		})
 	}
 }
+
+// requireBridgeActivityUndelivered checks a turn whose client write failed: it is
+// billed for what the upstream reported and ends as a client loss.
+func requireBridgeActivityUndelivered(t *testing.T, got bridgeActivityResult, writeErr error, input, output int) {
+	t.Helper()
+	require.NotNil(t, got.result)
+	require.True(t, got.result.WSBridgeMeteredError)
+	require.Equal(t, bridgeActivityID, got.result.RequestID)
+	require.Equal(t, input, got.result.Usage.InputTokens)
+	require.Equal(t, output, got.result.Usage.OutputTokens)
+	require.ErrorIs(t, got.err, writeErr)
+	var closeErr *OpenAIWSClientCloseError
+	require.ErrorAs(t, got.err, &closeErr)
+	require.Equal(t, coderws.StatusNormalClosure, closeErr.StatusCode())
+	var failover *UpstreamFailoverError
+	require.False(t, errors.As(got.err, &failover))
+}
+
+// bridgeActivityWriteTimeout is how a write that a slow client blocked surfaces.
+func bridgeActivityWriteTimeout() error {
+	return fmt.Errorf("failed to write frame: %w", context.DeadlineExceeded)
+}
+
+// A failed client write loses the client, not the usage the upstream reports last.
+func TestProxyOpenAIWSHTTPBridgeTurn_FailedClientWriteStaysMetered(t *testing.T) {
+	for _, failure := range []struct {
+		name string
+		err  error
+	}{
+		{"write_timeout", bridgeActivityWriteTimeout()},
+		{"network_error", errors.New("synthetic writer failure")},
+	} {
+		for _, failAt := range []string{"keepalive", "response.created", "response.output_text.delta", "response.completed"} {
+			t.Run(failure.name+"/"+failAt, func(t *testing.T) {
+				cfg := &config.Config{}
+				cfg.Gateway.StreamDataIntervalTimeout = 3
+				failed := false
+				got := runBridgeActivityTurn(t, context.Background(), cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, _ <-chan struct{}) {
+					bridgeActivityWrite(w, bridgeActivityKeepalive+bridgeActivityCreated+bridgeActivityDelta+bridgeActivityTerminal)
+				}, func(event []byte) error {
+					if failed {
+						t.Error("nothing may be written once the client is given up")
+					}
+					if gjson.GetBytes(event, "type").String() == failAt {
+						failed = true
+						return failure.err
+					}
+					return nil
+				})
+				require.True(t, failed)
+				requireBridgeActivityUndelivered(t, got, failure.err, 9, 3)
+			})
+		}
+	}
+}
+
+// The upstream may stop, or fall silent, before its terminal while the lost client
+// is drained: what it reported so far is billed, and both causes stay readable.
+func TestProxyOpenAIWSHTTPBridgeTurn_FailedClientWriteThenUpstreamEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		readErr error
+		silent  bool
+	}{
+		{"read_error", errors.New("synthetic upstream reset"), false},
+		{"eof", nil, false},
+		{"silence", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Gateway.StreamDataIntervalTimeout = 1
+			writeErr := bridgeActivityWriteTimeout()
+			got := runBridgeActivityTurn(t, context.Background(), cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, closed <-chan struct{}) {
+				if !bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityUsage+bridgeActivityDelta) {
+					return
+				}
+				if tc.silent {
+					<-closed
+					return
+				}
+				_ = w.CloseWithError(tc.readErr)
+			}, func([]byte) error { return writeErr })
+			require.Len(t, got.events, 1)
+			requireBridgeActivityUndelivered(t, got, writeErr, 7, 2)
+			if tc.readErr != nil {
+				require.ErrorIs(t, got.err, tc.readErr)
+			}
+		})
+	}
+}
+
+// A heartbeat commits nothing, so an upstream failure after it can move to another
+// account. That needs a client: once the heartbeat failed, nothing is replayed.
+func TestProxyOpenAIWSHTTPBridgeTurn_FailedHeartbeatIsNotReplayed(t *testing.T) {
+	for _, tc := range []struct {
+		name, upstreamError string
+		delivered           bool
+	}{
+		{"lost_403", `{"type":"authentication_error","code":"invalid_api_key","status_code":403,"message":"credential rejected"}`, false},
+		{"lost_429", `{"type":"rate_limit_error","code":"rate_limit_exceeded","status_code":429,"message":"rate limited"}`, false},
+		{"delivered_403", `{"type":"authentication_error","code":"invalid_api_key","status_code":403,"message":"credential rejected"}`, true},
+		{"delivered_429", `{"type":"rate_limit_error","code":"rate_limit_exceeded","status_code":429,"message":"rate limited"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Gateway.StreamDataIntervalTimeout = 3
+			writeErr := bridgeActivityWriteTimeout()
+			got := runBridgeActivityTurn(t, context.Background(), cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, _ <-chan struct{}) {
+				bridgeActivityWrite(w, bridgeActivityKeepalive+bridgeActivityCreated+
+					"data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_activity_fixture\",\"status\":\"failed\",\"error\":"+tc.upstreamError+",\"usage\":{\"input_tokens\":9,\"output_tokens\":3}}}\n\n")
+			}, func([]byte) error {
+				if tc.delivered {
+					return nil
+				}
+				return writeErr
+			})
+			require.Len(t, got.events, 1)
+			require.True(t, got.has("keepalive"))
+			if tc.delivered {
+				var failover *UpstreamFailoverError
+				require.ErrorAs(t, got.err, &failover)
+				return
+			}
+			requireBridgeActivityUndelivered(t, got, writeErr, 9, 3)
+		})
+	}
+}
+
+// The time an earlier slow write took is not upstream silence once a later write
+// fails: the usage that arrives next is still read.
+func TestProxyOpenAIWSHTTPBridgeTurn_FailedWriteAfterSlowWriteStillDrains(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.StreamDataIntervalTimeout = 1
+	writeErr := bridgeActivityWriteTimeout()
+	lost := make(chan struct{})
+	writes := 0
+	got := runBridgeActivityTurn(t, context.Background(), cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, closed <-chan struct{}) {
+		// The first output delivers the two staged events before itself.
+		if !bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityUsage+bridgeActivityDelta) {
+			return
+		}
+		select {
+		case <-lost:
+		case <-closed:
+			return
+		}
+		if bridgeActivityWait(closed, 100*time.Millisecond) {
+			bridgeActivityWrite(w, bridgeActivityTerminal)
+		}
+	}, func([]byte) error {
+		writes++
+		switch writes {
+		case 1:
+			time.Sleep(1200 * time.Millisecond)
+			return nil
+		case 2:
+			close(lost)
+		}
+		return writeErr
+	})
+	require.Equal(t, 2, writes)
+	requireBridgeActivityUndelivered(t, got, writeErr, 9, 3)
+}
+
+// Without a confirmed response or any usage there is nothing to bill. The record
+// that says so names the failed write, instead of a second log row.
+func TestProxyOpenAIWSHTTPBridgeTurn_FailedClientWriteNeedsConfirmedUsage(t *testing.T) {
+	for _, tc := range []struct{ name, tail string }{
+		{"no_response_id", "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":9,\"output_tokens\":3}}}\n\n"},
+		{"conflicting_response_ids", bridgeActivityCreated + "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_other\",\"usage\":{\"input_tokens\":9,\"output_tokens\":3}}}\n\n"},
+		{"zero_usage", "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_activity_fixture\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink, restore := captureStructuredLog(t)
+			defer restore()
+			cfg := &config.Config{}
+			cfg.Gateway.StreamDataIntervalTimeout = 3
+			got := runBridgeActivityTurn(t, context.Background(), cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, _ <-chan struct{}) {
+				bridgeActivityWrite(w, bridgeActivityDelta+tc.tail)
+			}, func([]byte) error { return bridgeActivityWriteTimeout() })
+			require.Len(t, got.events, 1)
+			require.NotNil(t, got.result)
+			require.False(t, got.result.WSBridgeMeteredError)
+			var closeErr *OpenAIWSClientCloseError
+			require.ErrorAs(t, got.err, &closeErr)
+			require.Equal(t, coderws.StatusNormalClosure, closeErr.StatusCode())
+			require.False(t, sink.ContainsMessage("openai.ws_bridge_client_write_failed"))
+			require.True(t, sink.ContainsMessage("client_write=write client websocket event"))
+			require.True(t, sink.ContainsMessage("context deadline exceeded"))
+		})
+	}
+}
+
+// Once the upstream has already failed, a notice the client did not take does not
+// turn that failure into a client loss.
+func TestProxyOpenAIWSHTTPBridgeTurn_UpstreamFailureOutlivesFailedNotice(t *testing.T) {
+	t.Run("stream_timeout", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Gateway.StreamDataIntervalTimeout = 1
+		got := runBridgeActivityTurn(t, context.Background(), cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, closed <-chan struct{}) {
+			if bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityDelta+bridgeActivityUsage) && bridgeActivityWait(closed, 2500*time.Millisecond) {
+				bridgeActivityWrite(w, bridgeActivityTerminal)
+			}
+		}, func(event []byte) error {
+			if gjson.GetBytes(event, "type").String() == "error" {
+				return bridgeActivityWriteTimeout()
+			}
+			return nil
+		})
+		requireBridgeActivityTimeout(t, got, "no upstream data")
+		require.True(t, got.result.WSBridgeMeteredError)
+		require.Equal(t, 7, got.result.Usage.InputTokens)
+	})
+	t.Run("bare_error", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Gateway.StreamDataIntervalTimeout = 3
+		writeErr := bridgeActivityWriteTimeout()
+		got := runBridgeActivityTurn(t, context.Background(), cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, _ <-chan struct{}) {
+			bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityDelta+bridgeActivityUsage+"data: {\"type\":\"error\",\"error\":{\"code\":\"server_error\",\"message\":\"synthetic upstream error\"}}\n\n")
+		}, func(event []byte) error {
+			if gjson.GetBytes(event, "type").String() == "response.failed" {
+				return writeErr
+			}
+			return nil
+		})
+		require.ErrorIs(t, got.err, writeErr)
+		require.ErrorContains(t, got.err, "write synthesized websocket response.failed")
+		var closeErr *OpenAIWSClientCloseError
+		require.False(t, errors.As(got.err, &closeErr))
+		require.NotNil(t, got.result)
+		require.True(t, got.result.WSBridgeMeteredError)
+		require.Equal(t, 7, got.result.Usage.InputTokens)
+	})
+}
+
+// A lost lease or a takeover that breaks the write stays the reason of the turn.
+func TestProxyOpenAIWSHTTPBridgeTurn_HardControlWinsFailedClientWrite(t *testing.T) {
+	for _, cause := range []error{ErrOpenAIWSIngressLeaseLost, errOpenAIWSSessionPreempted} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Gateway.StreamDataIntervalTimeout = 3
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			got := runBridgeActivityTurn(t, ctx, cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, closed <-chan struct{}) {
+				if bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityDelta+bridgeActivityUsage) && bridgeActivityWait(closed, 2500*time.Millisecond) {
+					bridgeActivityWrite(w, bridgeActivityTerminal)
+				}
+			}, func(event []byte) error {
+				if gjson.GetBytes(event, "type").String() == "response.in_progress" {
+					cancel(cause)
+					return bridgeActivityWriteTimeout()
+				}
+				return nil
+			})
+			require.ErrorIs(t, got.err, cause)
+			var closeErr *OpenAIWSClientCloseError
+			require.False(t, errors.As(got.err, &closeErr))
+			require.NotNil(t, got.result)
+			require.Equal(t, 7, got.result.Usage.InputTokens)
+			require.False(t, got.has("response.completed"))
+		})
+		t.Run("while_draining/"+cause.Error(), func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Gateway.StreamDataIntervalTimeout = 3
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			lost := make(chan struct{})
+			writeErr := bridgeActivityWriteTimeout()
+			got := runBridgeActivityTurn(t, ctx, cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, closed <-chan struct{}) {
+				// The usage is read before the first write, which delivers the staged events.
+				if !bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityUsage+bridgeActivityDelta) {
+					return
+				}
+				select {
+				case <-lost:
+				case <-closed:
+					return
+				}
+				// The separate writes force the unbuffered scanner to hand off the
+				// new usage before it can read the final comment and cancel.
+				tail := strings.Replace(bridgeActivityUsage, `"input_tokens":7`, `"input_tokens":8`, 1)
+				if !bridgeActivityWrite(w, tail) || !bridgeActivityWrite(w, ": fixture control boundary\n\n") {
+					return
+				}
+				cancel(cause)
+				<-closed
+			}, func([]byte) error {
+				close(lost)
+				return writeErr
+			})
+			require.Len(t, got.events, 1)
+			require.ErrorIs(t, got.err, cause)
+			require.ErrorIs(t, got.err, writeErr)
+			var closeErr *OpenAIWSClientCloseError
+			require.False(t, errors.As(got.err, &closeErr))
+			require.NotNil(t, got.result)
+			require.True(t, got.result.WSBridgeMeteredError)
+			require.Equal(t, 8, got.result.Usage.InputTokens)
+		})
+	}
+}
+
+// Memory refused while a lost client is drained still ends as the memory limit,
+// with the usage read so far.
+func TestProxyOpenAIWSHTTPBridgeTurn_MemoryRefusalAfterFailedClientWrite(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.StreamDataIntervalTimeout = 3
+	ctx, _, budget := bridgeActivityBudget(t)
+	startUsed := budget.Snapshot().WSUsed
+	lost := make(chan struct{})
+	got := runBridgeActivityTurn(t, ctx, cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, closed <-chan struct{}) {
+		if !bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityUsage+bridgeActivityDelta) {
+			return
+		}
+		select {
+		case <-lost:
+		case <-closed:
+			return
+		}
+		if budget.SetLimit(2) {
+			bridgeActivityWrite(w, "data: {\"type\":\"error\",\"error\":{\"code\":\"server_error\",\"message\":\"synthetic upstream error\"}}\n\n")
+		}
+	}, func([]byte) error {
+		close(lost)
+		return bridgeActivityWriteTimeout()
+	})
+	require.Len(t, got.events, 1)
+	require.Positive(t, budget.Snapshot().WSDenied)
+	require.Equal(t, startUsed, budget.Snapshot().WSUsed)
+	require.ErrorIs(t, got.err, httputil.ErrRequestBodyMemoryBudget)
+	var closeErr *OpenAIWSClientCloseError
+	require.ErrorAs(t, got.err, &closeErr)
+	require.Equal(t, coderws.StatusTryAgainLater, closeErr.StatusCode())
+	require.NotNil(t, got.result)
+	require.True(t, got.result.WSBridgeMeteredError)
+	require.Equal(t, 7, got.result.Usage.InputTokens)
+}
+
 func TestProxyOpenAIWSHTTPBridgeTurn_DeadlinePreservesPendingBareError(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Gateway.StreamDataIntervalTimeout = 1
@@ -855,13 +1188,25 @@ func TestProxyOpenAIWSHTTPBridgeTurn_TerminalClosesWithoutWaitingForEOF(t *testi
 func TestProxyOpenAIWSHTTPBridgeTurn_DeadlineAfterBoundedWriterReleasesPendingReader(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Gateway.StreamDataIntervalTimeout = 1
+	delivered := make(chan struct{})
 	got := runBridgeActivityTurn(t, context.Background(), cfg, PlatformOpenAI, 1, "", func(w *io.PipeWriter, closed <-chan struct{}) {
-		if bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityDelta+bridgeActivityUsage) && bridgeActivityWait(closed, 2500*time.Millisecond) {
+		if !bridgeActivityWrite(w, bridgeActivityCreated+bridgeActivityDelta+bridgeActivityUsage) {
+			return
+		}
+		select {
+		case <-delivered:
+		case <-closed:
+			return
+		}
+		// The deadline passed during the slow write. Had delivering it started a new
+		// one, this terminal would still arrive in time.
+		if bridgeActivityWait(closed, 700*time.Millisecond) {
 			bridgeActivityWrite(w, bridgeActivityTerminal)
 		}
 	}, func(event []byte) error {
 		if gjson.GetBytes(event, "type").String() == "response.output_text.delta" {
-			time.Sleep(1200 * time.Millisecond)
+			time.Sleep(1800 * time.Millisecond)
+			close(delivered)
 		}
 		return nil
 	})

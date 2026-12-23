@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -2245,6 +2246,8 @@ type openAIResponsesWSUsageLogCase struct {
 	bridgeConcurrency          *concurrencyCacheMock
 	bridgeErrorProbe           bool
 	bridgeExpectedLogs         int
+	bridgeSlowClient           bool // The client sends its frame, then neither reads nor closes.
+	bridgeModeration           *service.ContentModerationService
 	localPrewarmFirst          bool
 	directBridgeReferenceProbe bool
 	// secondTurnCloseExpected：第二个 turn 被拒（连接被 1008 关闭）。
@@ -2262,6 +2265,9 @@ type openAIResponsesWSUsageLogResult struct {
 	closeStatus          coderws.StatusCode
 	closeReason          string
 	proxyErr             error
+	scheduledAccounts    int
+	scheduleErrorRate    float64
+	scheduleHasTTFT      bool
 }
 
 type openAIWSUsageHandlerAccountRepoStub struct {
@@ -2286,6 +2292,10 @@ func (s *openAIWSUsageHandlerAccountRepoStub) GetByID(ctx context.Context, id in
 	}
 	account := s.account
 	return &account, nil
+}
+
+func (s *openAIWSUsageHandlerAccountRepoStub) SetTempUnschedulable(context.Context, int64, time.Time, string) error {
+	return nil
 }
 
 type openAIWSFailoverHandlerAccountRepoStub struct {
@@ -3508,6 +3518,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	if tc.bridgeConcurrency != nil {
 		cfg.Gateway.OpenAIWS.MaxIngressConnectionsPerAPIKey = 2
 	}
+	if tc.bridgeSlowClient {
+		cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 1
+	}
 
 	var httpUpstream service.HTTPUpstream = &compositeWSHTTPUpstream{}
 	if tc.standardBridgeSameAccount {
@@ -3624,14 +3637,15 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	)
 
 	h := &OpenAIGatewayHandler{
-		cfg:                   cfg,
-		usageRecordWorkerPool: tc.standardWorker,
-		maxAccountSwitches:    cfg.Gateway.MaxAccountSwitches,
-		compositeResolver:     tc.compositeResolver,
-		gatewayService:        gatewaySvc,
-		billingCacheService:   billingCacheSvc,
-		apiKeyService:         &service.APIKeyService{},
-		concurrencyHelper:     NewConcurrencyHelper(concurrencySvc, SSEPingFormatNone, time.Second),
+		cfg:                      cfg,
+		usageRecordWorkerPool:    tc.standardWorker,
+		maxAccountSwitches:       cfg.Gateway.MaxAccountSwitches,
+		compositeResolver:        tc.compositeResolver,
+		gatewayService:           gatewaySvc,
+		billingCacheService:      billingCacheSvc,
+		apiKeyService:            &service.APIKeyService{},
+		concurrencyHelper:        NewConcurrencyHelper(concurrencySvc, SSEPingFormatNone, time.Second),
+		contentModerationService: tc.bridgeModeration,
 	}
 
 	apiKey := &service.APIKey{
@@ -3712,11 +3726,36 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	if tc.userAgent != nil {
 		headers.Set("User-Agent", *tc.userAgent)
 	}
+	dialOptions := &coderws.DialOptions{HTTPHeader: headers, CompressionMode: coderws.CompressionContextTakeover}
+	if tc.bridgeSlowClient {
+		// A small receive buffer and no compression let the unread reply fill the socket.
+		dialOptions.CompressionMode = coderws.CompressionDisabled
+		transport := &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				tcp, ok := conn.(*net.TCPConn)
+				if !ok {
+					_ = conn.Close()
+					return nil, errors.New("the slow client needs a TCP connection")
+				}
+				if err := tcp.SetReadBuffer(4096); err != nil {
+					_ = conn.Close()
+					return nil, err
+				}
+				return conn, nil
+			},
+		}
+		defer transport.CloseIdleConnections()
+		dialOptions.HTTPClient = &http.Client{Transport: transport}
+	}
 	dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
 	clientConn, _, err := coderws.Dial(
 		dialCtx,
 		"ws"+strings.TrimPrefix(handlerServer.URL, "http")+routePath,
-		&coderws.DialOptions{HTTPHeader: headers, CompressionMode: coderws.CompressionContextTakeover},
+		dialOptions,
 	)
 	cancelDial()
 	require.NoError(t, err)
@@ -3726,8 +3765,46 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 
 	writeCtx, cancelWrite := context.WithTimeout(context.Background(), 3*time.Second)
 	err = clientConn.Write(writeCtx, coderws.MessageText, []byte(tc.firstPayload))
+	if err == nil && tc.bridgeSlowClient && tc.secondPayload != "" {
+		err = clientConn.Write(writeCtx, coderws.MessageText, []byte(tc.secondPayload))
+	}
 	cancelWrite()
 	require.NoError(t, err)
+
+	if tc.bridgeSlowClient {
+		// Wait for the gateway to finish while the client leaves its receive window full.
+		waitCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		select {
+		case <-handlerDone:
+		case <-waitCtx.Done():
+			t.Fatal("bridge handler did not finish for a client that stopped reading")
+		}
+		probe := openAIResponsesWSUsageLogResult{
+			scheduledAccounts: gatewaySvc.SnapshotOpenAIAccountSchedulerMetrics().RuntimeStatsAccountCount,
+		}
+		// The RED base compiles these fixtures against the pre-fix service.
+		if stats, ok := any(gatewaySvc).(interface {
+			OpenAIAccountRuntimeStatsForTest(int64) (float64, bool)
+		}); ok {
+			probe.scheduleErrorRate, probe.scheduleHasTTFT = stats.OpenAIAccountRuntimeStatsForTest(account.ID)
+		}
+		for len(upstreamPayloadCh) > 0 {
+			probe.upstreamPayloads = append(probe.upstreamPayloads, <-upstreamPayloadCh)
+		}
+		if tc.bridgeExpectedLogs > 0 {
+			select {
+			case usageLog := <-usageRepo.created:
+				probe.logs = append(probe.logs, usageLog)
+			case <-waitCtx.Done():
+				t.Fatal("expected bridge settlement did not complete")
+			}
+		}
+		for len(usageRepo.created) > 0 {
+			probe.logs = append(probe.logs, <-usageRepo.created)
+		}
+		return probe
+	}
 
 	if tc.bridgeErrorProbe {
 		// A synthetic upstream ended after delivering part of a legitimate generation.

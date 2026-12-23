@@ -66,6 +66,8 @@ type CyberPolicyUsageInput struct {
 	Stream             bool
 	InputTokens        int
 	OutputTokens       int
+	// Set for a failed bridge client write that still uses policy settlement.
+	UpstreamTerminalEvent string
 	// 渠道归因与请求级 meta，使 cyber 计费行与正常 RecordUsage 行口径一致
 	// （否则 cyber 行 channel_id 等为空，渠道维度统计会遗漏 cyber 命中）。
 	InboundEndpoint    string
@@ -100,11 +102,12 @@ func (s *OpenAIGatewayService) RecordCyberPolicyUsageLog(ctx context.Context, in
 		upstreamModel = normalizeOpenAIModelForUpstream(in.Account, billingModel)
 	}
 	result := &OpenAIForwardResult{
-		RequestID:     in.RequestID,
-		Model:         in.Model,
-		BillingModel:  billingModel,
-		UpstreamModel: upstreamModel,
-		Stream:        in.Stream,
+		RequestID:             in.RequestID,
+		Model:                 in.Model,
+		BillingModel:          billingModel,
+		UpstreamModel:         upstreamModel,
+		Stream:                in.Stream,
+		UpstreamTerminalEvent: in.UpstreamTerminalEvent,
 		Usage: OpenAIUsage{
 			InputTokens:  in.InputTokens,
 			OutputTokens: in.OutputTokens,
@@ -1605,6 +1608,11 @@ func cloneImageSizeBreakdown(input map[string]int) map[string]int {
 // resetTextResponseHealth is the original successful text response cleanup,
 // shared by customer settlement and authenticated administrative probes.
 func (s *OpenAIGatewayService) resetTextResponseHealth(ctx context.Context, account *Account, result *OpenAIForwardResult, speech bool) {
+	if result != nil && (result.UpstreamTerminalEvent == "response.failed" || result.UpstreamTerminalEvent == "error") {
+		// The upstream itself reported this turn as failed, possibly with the
+		// credential 403 just counted. An empty terminal is unknown, not failed.
+		return
+	}
 	if !speech && result != nil && !result.WSBridgeMeteredError && s.rateLimitService != nil && account != nil && account.Platform == PlatformOpenAI {
 		s.rateLimitService.ResetOpenAI403Counter(ctx, account.ID)
 	}

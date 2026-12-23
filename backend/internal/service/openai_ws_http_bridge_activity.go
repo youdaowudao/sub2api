@@ -167,6 +167,14 @@ func (a *openAIWSBridgeActivity) startDrain() {
 	}
 }
 
+// startUndeliveredDrain gives up the client after a failed write and keeps reading
+// for usage. Events written just before it may have been slow, so the upstream
+// silence is measured from here.
+func (a *openAIWSBridgeActivity) startUndeliveredDrain() {
+	a.lastReadAt.Store(time.Now().UnixNano())
+	a.startDrain()
+}
+
 // The first actual cancellation remains authoritative. A later observed
 // preemption can still end the read, but does not create another notifier.
 func (a *openAIWSBridgeActivity) observeControl() error {
