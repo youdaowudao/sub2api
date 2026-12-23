@@ -16,11 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestobservation"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -229,9 +231,11 @@ type wsMeasureUpstream struct {
 	ctx      context.Context
 	observed chan wsMeasureUpstreamObservation
 	turn     int
+	attempts atomic.Int64
 }
 
 func (u *wsMeasureUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	u.attempts.Add(1)
 	defer req.Body.Close()
 	// A streaming digest and the ordered unique text runs verify the complete
 	// synthetic history without a second full body in the test double.
@@ -435,6 +439,7 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 		t.Skip("explicit bounded CI measurement only")
 	}
 	preset := os.Getenv("SUB2API_WS_BODY_MEMORY_PRESET")
+	boundary := os.Getenv("SUB2API_WS_BRIDGE_LARGE_BODY_CASE")
 	total, ws, connection, user, readLimit, cgroupLimit := wsMeasureB, wsMeasureB/2, wsMeasureB/2, wsMeasureB/2, wsMeasureL, wsMeasureLimit
 	rounds, itemsPerRound := 4, 1
 	switch preset {
@@ -448,6 +453,13 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 	default:
 		t.Fatalf("unknown measurement preset %q", preset)
 	}
+	if boundary != "" {
+		require.Empty(t, preset, "bridge boundary cases use the same fixed limits")
+		total, ws, connection, user, readLimit, cgroupLimit = 4<<30, 2<<30, 768<<20, 1<<30, 256<<20, 4<<30
+		if boundary == "256-s1024" {
+			connection = 1 << 30
+		}
+	}
 	root := wsMeasureCgroup(t)
 	require.Equal(t, strconv.FormatInt(cgroupLimit, 10), wsMeasureCgroupValue(t, root, "memory.max"))
 	require.Equal(t, "0", wsMeasureCgroupValue(t, root, "memory.swap.max"))
@@ -456,11 +468,24 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 	require.Equal(t, cpu[1], cpu[0])
 	require.Equal(t, 1, runtime.GOMAXPROCS(0))
 	t.Logf("WS_MEMORY config go=%s memory_max=%d cpu_max=%s B=%d L=%d first_message_seconds=30 W=%d S=%d U=%d", runtime.Version(), cgroupLimit, strings.Join(cpu, " "), total, readLimit, ws, connection, user)
+	t.Cleanup(func() {
+		peak, err := strconv.ParseInt(wsMeasureCgroupValue(t, root, "memory.peak"), 10, 64)
+		require.NoError(t, err)
+		events := wsMeasureCgroupValue(t, root, "memory.events")
+		t.Logf("WS_MEMORY cgroup_peak_bytes=%d events=%q", peak, events)
+		require.Less(t, peak, cgroupLimit)
+		require.Contains(t, "\n"+events+"\n", "\noom 0\n")
+		require.Contains(t, "\n"+events+"\n", "\noom_kill 0\n")
+	})
 	gin.SetMode(gin.TestMode)
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	timeout := 8 * time.Minute
+	if boundary != "" {
+		timeout = 145 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	budget := pkghttputil.NewBodyMemoryBudget(total)
-	if preset != "" {
+	if preset != "" || boundary != "" {
 		// This opt-in fixture shares helpers with RED tests that compile against
 		// the old public budget API. Only the new preset mode needs SetLimits.
 		setter, ok := any(budget).(interface {
@@ -496,10 +521,16 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 	defer gateway.CloseOpenAIWSPool()
 	handler := &OpenAIGatewayHandler{cfg: cfg, gatewayService: gateway, billingCacheService: billingCache, apiKeyService: &service.APIKeyService{}, concurrencyHelper: NewConcurrencyHelper(concurrency, SSEPingFormatNone, time.Second)}
 	apiKey := &service.APIKey{ID: 1801, GroupID: &groupID, User: &service.User{ID: 1701, Status: service.StatusActive}}
-	done := make(chan struct{}, 1)
+	done := make(chan *requestobservation.Snapshot, 1)
 	httpDone := make(chan struct{}, 1)
 	httpGates := make(chan *wsMeasureHTTPGate, 1)
 	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Next()
+		if c.Request.Method == http.MethodGet {
+			done <- requestobservation.FromRequest(c.Request).Freeze()
+		}
+	})
 	router.Use(middleware.RequestBodyLimit(readLimit, budget))
 	router.GET("/v1/responses", func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
@@ -525,9 +556,7 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		router.ServeHTTP(w, r)
-		if r.Method == http.MethodGet {
-			done <- struct{}{}
-		} else {
+		if r.Method != http.MethodGet {
 			httpDone <- struct{}{}
 		}
 	}))
@@ -589,14 +618,20 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 		require.NoError(t, err)
 		return conn
 	}
-	closeConn := func(conn *coderws.Conn) {
-		_ = conn.CloseNow()
+	waitForClose := func() *requestobservation.Snapshot {
+		t.Helper()
 		select {
-		case <-done:
+		case outcome := <-done:
+			require.Zero(t, wsMeasureBudgetUsed(budget), "all body reservations returned")
+			return outcome
 		case <-ctx.Done():
 			t.Fatal("measurement handler did not return")
+			return nil
 		}
-		require.Zero(t, wsMeasureBudgetUsed(budget), "all body reservations returned")
+	}
+	closeConn := func(conn *coderws.Conn) {
+		_ = conn.CloseNow()
+		waitForClose()
 	}
 	sampler := &wsMeasureSampler{budget: budget}
 	stopSamples := make(chan struct{})
@@ -624,7 +659,41 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 	wsMeasureCheckpoint(t, "handshake_closed", budget, connection, true)
 	conn = dial()
 	defer conn.CloseNow()
-	turn := func(conn *coderws.Conn, frameItems, expected []wsMeasureItem, previous string, index int, parallelHTTP bool) {
+	var boundaryFrameBytes int
+	checkRejection := func(outcome *requestobservation.Snapshot, conn *coderws.Conn, writeErr error, index int, stage string, beforeDenied uint64) {
+		t.Helper()
+		readCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		_, _, closeErr := conn.Read(readCtx)
+		t.Logf("WS_MEMORY bridge rejection case=%s turn=%d stage=%s client_write=%v client_read=%v observation=%v", boundary, index, stage, writeErr, closeErr, requestobservation.Encode(outcome))
+		heap, rss, wsPeak := sampler.peak()
+		t.Logf("WS_MEMORY bridge rejection case=%s turn=%d sampled_heap_peak_bytes=%d sampled_rss_peak_bytes=%d sampled_ws_peak_bytes=%d", boundary, index, heap, rss, wsPeak)
+		require.NotEmpty(t, boundary, "unexpected early closure in existing measurement")
+		require.NotNil(t, outcome)
+		require.Zero(t, wsMeasureBudgetUsed(budget), "all body reservations returned after rejection")
+		require.Empty(t, usageRepo.created, "rejection did not record an extra usage entry")
+		status := coderws.CloseStatus(closeErr)
+		if status == -1 {
+			status = coderws.CloseStatus(writeErr)
+		}
+		if boundary == "over-limit" {
+			require.Equal(t, coderws.StatusMessageTooBig, status)
+			require.Equal(t, int(coderws.StatusMessageTooBig), outcome.WSCloseCode)
+			require.Equal(t, "message_size", outcome.FailureKind)
+			require.Equal(t, beforeDenied, budget.Snapshot().WSDenied)
+		} else {
+			require.Equal(t, coderws.StatusTryAgainLater, status)
+			require.Equal(t, int(coderws.StatusTryAgainLater), outcome.WSCloseCode)
+			require.Equal(t, "memory_budget", outcome.FailureKind)
+			require.NotNil(t, outcome.Memory)
+			require.True(t, outcome.Memory.ConnectionExceeded)
+			require.Greater(t, budget.Snapshot().WSDenied, beforeDenied)
+		}
+	}
+	turn := func(conn *coderws.Conn, frameItems, expected []wsMeasureItem, previous string, index int, parallelHTTP bool) *requestobservation.Snapshot {
+		t.Helper()
+		beforeAttempts := upstream.attempts.Load()
+		beforeDenied := budget.Snapshot().WSDenied
 		sampler.reset()
 		started := time.Now()
 		var gate *wsMeasureHTTPGate
@@ -645,24 +714,33 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 			}
 		}
 		// Write in a separate stack so the client buffer is dead before idle GC.
-		func() {
+		writeErr := func() error {
 			writeCtx, stop := context.WithTimeout(ctx, 30*time.Second)
 			defer stop()
-			require.NoError(t, conn.Write(writeCtx, coderws.MessageText, wsMeasureFrame(frameItems, previous)))
+			frame := wsMeasureFrame(frameItems, previous)
+			if boundary != "" && index == 1 {
+				require.Len(t, frame, boundaryFrameBytes)
+			}
+			t.Logf("WS_MEMORY client turn=%d wire_bytes=%d", index, len(frame))
+			return conn.Write(writeCtx, coderws.MessageText, frame)
 		}()
+		if boundary == "" {
+			require.NoError(t, writeErr)
+		}
 		var obs wsMeasureUpstreamObservation
 		select {
 		case obs = <-upstream.observed:
-		case <-done:
-			readCtx, stop := context.WithTimeout(ctx, 2*time.Second)
-			_, _, closeErr := conn.Read(readCtx)
-			stop()
-			t.Fatalf("fake upstream did not receive turn %d: client close %v, budget=%+v", index, closeErr, budget.Snapshot())
+			require.NotEqual(t, "over-limit", boundary, "an oversize frame reached the upstream")
+		case outcome := <-done:
+			checkRejection(outcome, conn, writeErr, index, "before_upstream", beforeDenied)
+			require.Equal(t, beforeAttempts, upstream.attempts.Load(), "rejected frame did not reach the fake upstream")
+			return outcome
 		case <-time.After(60 * time.Second):
 			t.Fatalf("fake upstream did not receive turn %d within 60s, budget=%+v", index, budget.Snapshot())
 		case <-ctx.Done():
 			t.Fatal("fake upstream did not receive generation")
 		}
+		require.NoError(t, writeErr)
 		require.Equal(t, index, obs.turn)
 		want := make([]wsMeasureText, 0, len(expected))
 		for _, item := range expected {
@@ -699,10 +777,26 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 				break
 			}
 		}
+		if boundary != "" {
+			// History retention may fail after the completed event and usage
+			// have already been delivered. Record that separately.
+			select {
+			case usage := <-usageRepo.created:
+				require.Equal(t, wsMeasureID(index), usage.RequestID)
+				require.Equal(t, 2, usage.InputTokens)
+				require.Equal(t, 1, usage.OutputTokens)
+			case <-readCtx.Done():
+				t.Fatal("completed bridge turn did not record the fake upstream usage")
+			}
+		}
 		var proceed chan struct{}
 		select {
 		case proceed = <-fixtureCache.commits:
-		case <-ctx.Done():
+		case outcome := <-done:
+			checkRejection(outcome, conn, nil, index, "after_completion", beforeDenied)
+			require.Equal(t, beforeAttempts+1, upstream.attempts.Load())
+			return outcome
+		case <-readCtx.Done():
 			t.Fatal("post-history commit checkpoint missing")
 		}
 		wsMeasureCheckpoint(t, fmt.Sprintf("turn_%d_idle", index), budget, connection, true)
@@ -712,6 +806,62 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 		close(proceed)
 		heap, rss, wsPeak := sampler.peak()
 		t.Logf("WS_MEMORY turn=%d elapsed_ms=%d sampled_heap_peak_bytes=%d sampled_rss_peak_bytes=%d sampled_ws_peak_bytes=%d", index, time.Since(started).Milliseconds(), heap, rss, wsPeak)
+		return nil
+	}
+	if boundary != "" {
+		imageCount := 16
+		switch boundary {
+		case "smoke":
+			imageCount, boundaryFrameBytes = 4, 1<<20
+		case "165":
+			boundaryFrameBytes = 165 << 20
+		case "256", "256-s1024":
+			imageCount, boundaryFrameBytes = 24, int(readLimit)
+		case "over-limit":
+			imageCount, boundaryFrameBytes = 24, int(readLimit)+1
+		default:
+			t.Fatalf("unknown bridge boundary case %q", boundary)
+		}
+		const prewarm = `{"type":"response.create","model":"gpt-5.1","stream":true,"generate":false,"input":[]}`
+		prewarmCtx, stop := context.WithTimeout(ctx, 30*time.Second)
+		defer stop()
+		require.NoError(t, conn.Write(prewarmCtx, coderws.MessageText, []byte(prewarm)))
+		var previous string
+		for _, eventType := range []string{"response.created", "response.completed"} {
+			_, event, err := conn.Read(prewarmCtx)
+			require.NoError(t, err)
+			require.Equal(t, eventType, gjson.GetBytes(event, "type").String())
+			previous = gjson.GetBytes(event, "response.id").String()
+			require.NotEmpty(t, previous)
+		}
+		require.Zero(t, upstream.attempts.Load(), "empty prewarm is completed locally")
+
+		history := make([]wsMeasureItem, 0, imageCount+1)
+		for i := 0; i < imageCount; i++ {
+			history = append(history, wsMeasureItem{text: wsMeasureText{letter: byte('A' + i)}, image: true})
+		}
+		imageBytes := boundaryFrameBytes - len(wsMeasureFrame(history, previous))
+		require.Positive(t, imageBytes)
+		for i := range history {
+			history[i].text.size = imageBytes / imageCount
+		}
+		history[len(history)-1].text.size += imageBytes % imageCount
+		if outcome := turn(conn, history, history, previous, 1, false); outcome != nil {
+			require.NotEqual(t, "smoke", boundary, "small positive control")
+			return
+		}
+		t.Logf("WS_MEMORY bridge result case=%s first_turn=forwarded", boundary)
+		increment := wsMeasureItem{text: wsMeasureText{letter: 'z', size: 64}}
+		expected := append(history, wsMeasureOutput(1), increment)
+		if outcome := turn(conn, []wsMeasureItem{increment}, expected, wsMeasureID(1), 2, false); outcome != nil {
+			require.NotEqual(t, "smoke", boundary, "small continuation positive control")
+			return
+		}
+		t.Logf("WS_MEMORY bridge result case=%s continuation=forwarded", boundary)
+		closeConn(conn)
+		require.EqualValues(t, 2, upstream.attempts.Load())
+		require.Empty(t, usageRepo.created, "prewarm and completed turns recorded no extra usage")
+		return
 	}
 	start := 0
 	for i := 0; i < rounds; i++ {
@@ -735,11 +885,4 @@ func TestOpenAIWSBodyMemoryLocalMeasure(t *testing.T) {
 	closeConn(conn)
 	wsMeasureCheckpoint(t, "reconnect_closed", budget, connection, true)
 	require.Equal(t, rounds+1, upstream.turn)
-	peak, err := strconv.ParseInt(wsMeasureCgroupValue(t, root, "memory.peak"), 10, 64)
-	require.NoError(t, err)
-	require.Less(t, peak, cgroupLimit)
-	events := wsMeasureCgroupValue(t, root, "memory.events")
-	require.Contains(t, "\n"+events+"\n", "\noom 0\n")
-	require.Contains(t, "\n"+events+"\n", "\noom_kill 0\n")
-	t.Logf("WS_MEMORY cgroup_peak_bytes=%d events=%q", peak, events)
 }

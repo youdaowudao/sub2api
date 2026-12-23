@@ -22,6 +22,32 @@ jobs:
       - name: Verify Go version
         run: |
           go version | grep -q 'go1.27.5'
+      - name: Bounded WS bridge large frame retest
+        if: ${{ github.ref_name == 'ws-bridge-large-body' }}
+        working-directory: backend
+        run: |
+          set -eu
+          measure_bin="$RUNNER_TEMP/ws-bridge-large-body.test"
+          trap 'test ! -e "$measure_bin" || unlink "$measure_bin"' EXIT
+          go test -c -tags=unit -o "$measure_bin" ./internal/handler
+          failed=0
+          for measure_case in smoke 165 256 256-s1024 over-limit; do
+            echo "::group::WS bridge $measure_case"
+            if sudo systemd-run --wait --pipe --collect \
+              --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+              -p MemoryMax=4096M -p MemorySwapMax=0 -p CPUQuota=100% \
+              -p PrivateNetwork=yes -p RuntimeMaxSec=190s \
+              --setenv=SUB2API_WS_BODY_MEMORY_MEASURE=1 \
+              --setenv=SUB2API_WS_BRIDGE_LARGE_BODY_CASE="$measure_case" \
+              --setenv=GOMAXPROCS=1 --setenv=GOMEMLIMIT=3072MiB \
+              "$measure_bin" -test.v -test.run='^TestOpenAIWSBodyMemoryLocalMeasure$' -test.timeout=180s; then
+              echo "WS bridge $measure_case passed"
+            else
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
       - name: Unit tests
         working-directory: backend
         env:
