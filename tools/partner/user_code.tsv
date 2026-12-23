@@ -1,0 +1,180 @@
+# 种类	文件	函数	指纹	会查到哪些人	说明
+ent	internal/handler/auth_dingtalk_oauth.go	AuthHandler.findDingTalkCompatEmailUser	c2bba984c2e6	只主站	按邮箱找人，只能找主站用户；分站登录和找回密码不许调用
+ent	internal/handler/auth_linuxdo_oauth.go	AuthHandler.findLinuxDoCompatEmailUser	5ff5d1cbb62b	只主站	按邮箱找人，只能找主站用户；分站登录和找回密码不许调用
+ent	internal/handler/auth_oauth_pending_flow.go	applyPendingOAuthBindingTx	fb8099569aaf	只主站	第三方登录，分站不开放
+ent	internal/handler/auth_oauth_pending_flow.go	findActiveUserByID	21ff010cfae5	只主站	第三方登录，分站不开放
+ent	internal/handler/auth_oauth_pending_flow.go	findUserByNormalizedEmail	794ef86680c0	只主站	按邮箱找人，只能找主站用户；分站登录和找回密码不许调用
+ent	internal/handler/auth_oauth_pending_flow.go	userNormalizedEmailPredicate	5dd484f8def0	只主站	第三方登录按邮箱找人用的条件，只能找主站用户
+ent	internal/handler/auth_wechat_oauth.go	AuthHandler.findWeChatUserByLegacyOpenID	17894db70eb2	只主站	第三方登录，分站不开放
+ent	internal/handler/auth_wechat_oauth.go	AuthHandler.readOAuthBindTargetUser	224fd5e269ae	只主站	第三方登录，分站不开放
+ent	internal/repository/affiliate_repo.go	affiliateRepository.TransferQuotaToBalance	50f66fb6e3c5	只主站	返利转余额，真正加钱这一步要再核对是主站用户
+ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByID	68e5c2f6e0e9	两边	Key 带出主人；阶段 1 要一起取出站号并核对
+ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByKey	9cad24f9bd9e	两边	Key 带出主人；阶段 1 要一起取出站号并核对
+ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByKeyForAuth	b8891546a054	两边	Key 带出主人；阶段 1 要一起取出站号并核对
+ent	internal/repository/api_key_repo.go	apiKeyRepository.ListByGroupID	bde78994048d	两边	分组后台查看用了这个分组的 Key，要显示是哪个站的
+ent	internal/repository/promo_code_repo.go	promoCodeRepository.ListUsagesByPromoCode	db2eea4de677	只主站	优惠码，分站不开放
+ent	internal/repository/redeem_code_repo.go	redeemCodeRepository.ListWithFilters	e1a4c8c4099a	只主站	主站兑换码列表，要排除分站的码；分站另有自己的列表
+ent	internal/repository/simple_mode_admin_concurrency.go	ensureSimpleModeAdminConcurrency	ec8132e7032d	系统	只处理管理员账号
+ent	internal/repository/usage_log_repo_query.go	usageLogRepository.loadUsers	5462ed364226	两边	按编号读一个人；调用前必须先核对站号
+ent	internal/repository/user_profile_identity_repo.go	userRepository.GetUserByCanonicalIdentity	119e172e1021	只主站	第三方登录，分站不开放
+ent	internal/repository/user_profile_identity_repo.go	userRepository.GetUserByChannelIdentity	2e7c9d025f57	只主站	第三方登录，分站不开放
+ent	internal/repository/user_profile_identity_repo.go	userRepository.UpdateUserLastActiveAt	7d53af6793ad	两边	改一个人的资料；调用前先核对站号，站号本身不许改
+ent	internal/repository/user_profile_identity_repo.go	userRepository.UpdateUserLastLoginAt	e2b5c387201a	两边	改一个人的资料；调用前先核对站号，站号本身不许改
+ent	internal/repository/user_repo.go	countUsersByEmailDomainWithClient	af01c11801b1	只主站	查邮箱有没有人用过，只比主站用户；分站要按站另写
+ent	internal/repository/user_repo.go	dotStrippedEmailEQ	8041764ad7e2	只主站	邮箱别名查重的共用条件，只比主站用户
+ent	internal/repository/user_repo.go	dotStrippedEmailExpr	9fa940d654aa	只主站	邮箱别名查重的共用条件，只比主站用户
+ent	internal/repository/user_repo.go	dotStrippedEmailLike	9968618ffe58	只主站	邮箱别名查重的共用条件，只比主站用户
+ent	internal/repository/user_repo.go	emailAliasOwnerIDWithClient	37766454b404	只主站	查邮箱有没有人用过，只比主站用户；分站要按站另写
+ent	internal/repository/user_repo.go	ensureNormalizedEmailAvailableWithClient	0a8f4e8a52fa	只主站	查邮箱有没有人用过，只比主站用户；分站要按站另写
+ent	internal/repository/user_repo.go	userEmailDomainPredicate	0f2ab9716d15	只主站	按邮箱域名数人数，只数主站用户
+ent	internal/repository/user_repo.go	userEmailLookupPredicate	b6b35d388798	只主站	按邮箱找人的共用条件，GetByEmail 等三处都靠它；主站的加“站号为空”，分站另写按站找的
+ent	internal/repository/user_repo.go	userLastUsedAtOrder	511a0510916c	只主站	主站用户列表的排序
+ent	internal/repository/user_repo.go	userListOrder	54a57fa19a44	只主站	主站用户列表的排序
+ent	internal/repository/user_repo.go	userRepository.DeductBalance	402d654d523e	两边	按编号改余额；每个调用方都要核对站号和钱的来源
+ent	internal/repository/user_repo.go	userRepository.DisableTotp	45cc67800252	两边	两步验证，按编号；调用前先核对站号
+ent	internal/repository/user_repo.go	userRepository.EnableTotp	9b4b8029261a	两边	两步验证，按编号；调用前先核对站号
+ent	internal/repository/user_repo.go	userRepository.ExistsByEmail	29eddae16be6	只主站	查邮箱有没有人用过，只比主站用户；分站要按站另写
+ent	internal/repository/user_repo.go	userRepository.GetByEmail	bd77d1f85582	只主站	按邮箱找人，只能找主站用户；分站登录和找回密码不许调用
+ent	internal/repository/user_repo.go	userRepository.GetByID	eb645ef89c28	两边	按编号读一个人；调用前必须先核对站号
+ent	internal/repository/user_repo.go	userRepository.GetByIDIncludeDeleted	6778aaa6101f	两边	按编号读一个人；调用前必须先核对站号
+ent	internal/repository/user_repo.go	userRepository.GetFirstAdmin	c903377b708e	系统	只处理管理员账号
+ent	internal/repository/user_repo.go	userRepository.ListWithFilters	f84b8a1a9bc0	只主站	主站用户列表，必须排除分站客户；分站客户另有自己的列表
+ent	internal/repository/user_repo.go	userRepository.Update	083edd1bed54	两边	改一个人的资料；调用前先核对站号，站号本身不许改；还会补写全站唯一的登录身份：分站客户若和主站用户同邮箱，改任何资料都会失败，要先跳过这一步
+ent	internal/repository/user_repo.go	userRepository.UpdateBalance	d1b62880b8e6	两边	按编号改余额；每个调用方都要核对站号和钱的来源
+ent	internal/repository/user_repo.go	userRepository.UpdateConcurrency	f2214892c0ec	只主站	后台批量改限制，混进分站客户要整批拒绝
+ent	internal/repository/user_repo.go	userRepository.UpdateEmailWithAliasGuard	284df4c9b127	只主站	改邮箱时按全表查别名；分站客户改邮箱另写，只查本站
+ent	internal/repository/user_repo.go	userRepository.UpdateTotpSecret	7241a60d9fa1	两边	两步验证，按编号；调用前先核对站号
+ent	internal/repository/user_repo.go	userRepository.create	02c0b61ab463	只主站	全表查重并写全站唯一的登录身份；分站注册另写，只查本站、不写登录身份
+ent	internal/repository/user_repo.go	userRepository.deleteUser	693d371ac471	两边	软删除账号：写入 deleted_at，那一行还在，并清掉登录身份。数据库兜底不能只拦 DELETE，写 deleted_at 也要拦。先核对站号；有过账的分站客户不能删，只能停用；名下有分站的站长账号不能删
+ent	internal/repository/user_repo.go	userUsageOrder	907ad022aa2e	只主站	主站用户列表的排序
+ent	internal/repository/user_subscription_repo.go	userSubscriptionRepository.GetByID	65fb0cab78e2	只主站	订阅，分站不开放
+ent	internal/repository/user_subscription_repo.go	userSubscriptionRepository.GetByIDIncludeDeleted	193d259e8dc4	只主站	订阅，分站不开放
+ent	internal/repository/user_subscription_repo.go	userSubscriptionRepository.List	abe0293e3d73	只主站	订阅，分站不开放
+ent	internal/repository/user_subscription_repo.go	userSubscriptionRepository.ListByGroupID	cebd37e47232	只主站	订阅，分站不开放
+ent	internal/repository/user_subscription_repo.go	userSubscriptionRepository.attachUserSubscriptionRelations	cbcf50b15498	只主站	订阅，分站不开放
+ent	internal/service/auth_email_binding.go	AuthService.updateBoundEmailIdentityWithClient	cccadba25f23	只主站	改邮箱时同步全站唯一的登录身份；分站客户不登记这种身份
+ent	internal/service/auth_oauth_email_flow.go	AuthService.updateOAuthSignupSource	1938f34d5eaa	只主站	第三方登录，分站不开放
+ent	internal/service/auth_oauth_first_bind.go	AuthService.applyProviderDefaultSettingsOnFirstBind	d0799c497dac	只主站	首次绑定赠送，真正加钱这一步要再核对是主站用户
+ent	internal/service/auth_service.go	AuthService.touchUserLogin	365160956a70	两边	改一个人的资料；调用前先核对站号，站号本身不许改
+ent	internal/service/auth_service.go	AuthService.updateUserSignupSource	ee9ad8b4a691	两边	改一个人的资料；调用前先核对站号，站号本身不许改
+migration	migrations/001_init.sql	-	488ede96ff8c	系统	分站之前就有的脚本，不再改
+migration	migrations/003_subscription.sql	-	f6f317f073a8	系统	分站之前就有的脚本，不再改
+migration	migrations/005_schema_parity.sql	-	1eb39443f407	系统	分站之前就有的脚本，不再改
+migration	migrations/006_add_users_allowed_groups_compat.sql	-	663fec7eeca4	系统	分站之前就有的脚本，不再改
+migration	migrations/006b_guard_users_allowed_groups.sql	-	0b5da3128a2a	系统	分站之前就有的脚本，不再改
+migration	migrations/007_add_user_allowed_groups.sql	-	2500e605b312	系统	分站之前就有的脚本，不再改
+migration	migrations/011_remove_duplicate_unique_indexes.sql	-	a05f05153204	系统	分站之前就有的脚本，不再改
+migration	migrations/013_log_orphan_allowed_groups.sql	-	9fc92b80ad17	系统	分站之前就有的脚本，不再改
+migration	migrations/014_drop_legacy_allowed_groups.sql	-	9f4e9ad6e91d	系统	分站之前就有的脚本，不再改
+migration	migrations/016_soft_delete_partial_unique_indexes.sql	-	04087d58014d	系统	分站之前就有的脚本，不再改
+migration	migrations/018_user_attributes.sql	-	d033bc97e9d4	系统	分站之前就有的脚本，不再改
+migration	migrations/019_migrate_wechat_to_attributes.sql	-	c86186dc986b	系统	分站之前就有的脚本，不再改
+migration	migrations/027_usage_billing_consistency.sql	-	5f49f4b6bf5e	系统	分站之前就有的脚本，不再改
+migration	migrations/033_add_promo_codes.sql	-	e0a4e8f3ccb0	系统	分站之前就有的脚本，不再改
+migration	migrations/034_usage_dashboard_aggregation_tables.sql	-	4f5bf8963743	系统	分站之前就有的脚本，不再改
+migration	migrations/042_add_usage_cleanup_tasks.sql	-	48aef6e99bb2	系统	分站之前就有的脚本，不再改
+migration	migrations/043_add_usage_cleanup_cancel_audit.sql	-	2f7482d61c05	系统	分站之前就有的脚本，不再改
+migration	migrations/044_add_user_totp.sql	-	50abefb1bb24	系统	分站之前就有的脚本，不再改
+migration	migrations/045_add_announcements.sql	-	4c39cfb07f7a	系统	分站之前就有的脚本，不再改
+migration	migrations/047_add_user_group_rate_multipliers.sql	-	126a0c1ed450	系统	分站之前就有的脚本，不再改
+migration	migrations/063_add_sora_client_tables.sql	-	ed8ae697b9b2	系统	分站之前就有的脚本，不再改
+migration	migrations/065_add_search_trgm_indexes.sql	-	6850a870e5d3	系统	分站之前就有的脚本，不再改
+migration	migrations/090_drop_sora.sql	-	26b48c93b0ad	系统	分站之前就有的脚本，不再改
+migration	migrations/101_add_balance_notify_fields.sql	-	051f53cd3053	系统	分站之前就有的脚本，不再改
+migration	migrations/102_add_balance_notify_threshold_type.sql	-	7d50e8df46dd	系统	分站之前就有的脚本，不再改
+migration	migrations/104_migrate_notify_emails_to_struct.sql	-	104308686106	系统	分站之前就有的脚本，不再改
+migration	migrations/108_auth_identity_foundation_core.sql	-	01f6f33b5939	系统	分站之前就有的脚本，不再改
+migration	migrations/109_auth_identity_compat_backfill.sql	-	0580b4602d85	系统	分站之前就有的脚本，不再改
+migration	migrations/110_pending_auth_and_provider_default_grants.sql	-	32cf87ee787b	系统	分站之前就有的脚本，不再改
+migration	migrations/115_auth_identity_legacy_external_backfill.sql	-	08fdc18762d3	系统	分站之前就有的脚本，不再改
+migration	migrations/116_auth_identity_legacy_external_safety_reports.sql	-	e9aeb79354a0	系统	分站之前就有的脚本，不再改
+migration	migrations/125_add_group_rpm_limit.sql	-	9141ae5d5a63	系统	分站之前就有的脚本，不再改
+migration	migrations/126_add_user_rpm_limit.sql	-	1d010fbeb5bb	系统	分站之前就有的脚本，不再改
+migration	migrations/127_add_user_group_rpm_override.sql	-	1570190ecae9	系统	分站之前就有的脚本，不再改
+migration	migrations/130_add_user_affiliates.sql	-	fc3fc86b18b3	系统	分站之前就有的脚本，不再改
+migration	migrations/131_affiliate_rebate_hardening.sql	-	8b70f0d1d0bb	系统	分站之前就有的脚本，不再改
+migration	migrations/135_allow_email_oauth_provider_types.sql	-	e6dc442bb1f7	系统	分站之前就有的脚本，不再改
+migration	migrations/135_content_moderation.sql	-	950c1c87c987	系统	分站之前就有的脚本，不再改
+migration	migrations/136_add_dingtalk_provider_type.sql	-	6ccbb5cc60af	系统	分站之前就有的脚本，不再改
+migration	migrations/142_user_platform_quotas.sql	-	d57e2c2cf1cd	系统	分站之前就有的脚本，不再改
+migration	migrations/160_add_user_frozen_balance.sql	-	8c1e5cd3edfb	系统	分站之前就有的脚本，不再改
+migration	migrations/181_prompt_audit.sql	-	e0683734ea5a	系统	分站之前就有的脚本，不再改
+migration	migrations/184_auth_cache_invalidation_outbox.sql	-	143085310f44	系统	分站之前就有的脚本，不再改
+migration	migrations/190_add_users_email_alias_dedup_index_notx.sql	-	46e4a6043f16	系统	分站之前就有的脚本，不再改
+migration	migrations/191_passkey_credentials.sql	-	2ada807c4113	系统	分站之前就有的脚本，不再改
+migration	migrations/229_plugins.sql	-	941872100def	系统	分站之前就有的脚本，不再改
+migration	migrations/231_user_restrict_public_groups.sql	-	ea2301110ba2	系统	分站之前就有的脚本，不再改
+migration	migrations/233_group_free_openai_fast.sql	-	aff8cc2ca0b3	系统	分站之前就有的脚本，不再改
+migration	migrations/246_plugin_user_creations.sql	-	3cbebb3ddbb3	系统	分站之前就有的脚本，不再改
+migration	migrations/247_scoped_admin_api_keys.sql	-	0c4c22f564f2	系统	分站之前就有的脚本，不再改
+migration	migrations/249_mcp_oauth.sql	-	881ff2e8ecf4	系统	分站之前就有的脚本，不再改
+migration	migrations/250_user_token_version.sql	-	eac529a17909	系统	分站之前就有的脚本，不再改
+migration	migrations/257_balance_notify_opt_in.sql	-	cd78e26dcb2d	系统	分站之前就有的脚本，不再改
+migration	migrations/257_checkin_records.sql	-	1b9cabe09698	系统	分站之前就有的脚本，不再改
+ref	internal/repository/affiliate_repo.go	affiliateRepository.GetAffiliateUserOverview	22189f921fec	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+ref	internal/repository/audit_ip_related_users.go	buildIPRelatedUsersQuery	16a94cc11f38	两边	拼“按 IP 找人”的查询，要求见上面两条 registeredIPUsers、usedIPUsers
+ref	internal/repository/user_repo_email_blacklist.go	userRepository.ListActiveUsersByEmailAliasProbeKeys	5e6826df6054	只主站	主站防垃圾邮箱，不能停用分站客户
+ref	internal/repository/video_relay_queue.go	(常量或变量) videoRelayPrepareInlineSourcesSQL	31f90fc6920f	两边	视频任务扣费和退款；任务里要写明站号和价格
+ref	internal/repository/video_relay_queue.go	(常量或变量) videoRelayQueueSourcesSQL	1937b3c32000	两边	视频任务扣费和退款；任务里要写明站号和价格
+ref	internal/repository/video_relay_queue.go	readVideoRelayQueueSources	3770b95df380	两边	视频任务扣费和退款；任务里要写明站号和价格
+ref	internal/repository/video_relay_tracker.go	videoRelayRepository.ClaimDue	ed59578fa262	两边	视频任务扣费和退款；任务里要写明站号和价格
+sql	internal/repository/affiliate_inviter_admin.go	affiliateRepository.GetUserInviter	2c6d51f84e5a	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+sql	internal/repository/affiliate_inviter_admin.go	affiliateRepository.LookupInviter	fd50c0940b29	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+sql	internal/repository/affiliate_inviter_admin.go	loadInviterParticipants	708e822d1b4c	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+sql	internal/repository/affiliate_repo.go	(常量或变量) affiliateUserOverviewSQL	9b5f185b414c	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+sql	internal/repository/affiliate_repo.go	affiliateRepository.ListAffiliateInviteRecords	1f1fdff63d55	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+sql	internal/repository/affiliate_repo.go	affiliateRepository.ListAffiliateRebateRecords	a0224c18e1ee	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+sql	internal/repository/affiliate_repo.go	affiliateRepository.ListAffiliateTransferRecords	dce7ee9cfe95	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+sql	internal/repository/affiliate_repo.go	affiliateRepository.ListInvitees	94299d86a04c	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+sql	internal/repository/affiliate_repo.go	affiliateRepository.ListUsersWithCustomSettings	44c44e298e80	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+sql	internal/repository/affiliate_repo.go	queryAffiliateTransferSnapshot	227e1436e0de	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+sql	internal/repository/affiliate_repo.go	queryUserBalance	9663255d6142	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
+sql	internal/repository/audit_ip_related_users.go	(常量或变量) registeredIPUsers	08dc630662d9	两边	按 IP 找注册过的人，靠邮箱对上人；两边有同邮箱会数成两个，这条记录就不显示了。分站的注册记在分站自己的操作记录里（要存 IP），这里两份都要读，再按站号＋邮箱对人
+sql	internal/repository/audit_ip_related_users.go	(常量或变量) usedIPUsers	c4d1ea4ae5f5	两边	按 IP 找用过的人，按编号对，不会认错；要显示是哪个站的
+sql	internal/repository/channel_monitor_v2_repo.go	channelMonitorV2Repository.GetUsers	90b5485cecfe	两边	渠道监控看谁在用上游；上游两边共用，要显示是哪个站的
+sql	internal/repository/checkin_repo.go	checkinRepository.Commit	e339d7c7475c	只主站	签到，分站不开放；真正加钱这一步要再核对
+sql	internal/repository/checkin_repo.go	checkinRepository.ListAdminIPs	ab281e5b650a	只主站	签到后台列表
+sql	internal/repository/checkin_repo.go	checkinRepository.ListAdminRecords	166d5ac9ff67	只主站	签到后台列表
+sql	internal/repository/checkin_repo.go	checkinRepository.ListAdminUsers	b94fcf1d41d3	只主站	签到后台列表
+sql	internal/repository/checkin_repo.go	checkinRepository.LoadState	f503db37f3fb	只主站	签到，分站不开放；真正加钱这一步要再核对
+sql	internal/repository/checkin_repo.go	checkinRepository.LockUser	3ed84b3a2551	只主站	签到，分站不开放；真正加钱这一步要再核对
+sql	internal/repository/content_moderation_repo.go	contentModerationRepository.ListLogs	0ab49965eabc	两边	管理后台看全部，要显示是哪个站的
+sql	internal/repository/group_deletion.go	grantMigrationGroupAccess	627d34efacd2	只主站	分组后台给指定用户开权限和设倍率；分站价格另按站设置
+sql	internal/repository/mcp_oauth.go	mcpOAuthRepository.CreateAuthorization	ac3892f12744	只主站	MCP 授权，分站不开放
+sql	internal/repository/ops_repo.go	appendOpsErrorCommonWhere	5682813f79e5	两边	管理后台看全部，要显示是哪个站的
+sql	internal/repository/ops_repo.go	opsRepository.ListErrorLogs	17f83a88b8d0	两边	管理后台看全部，要显示是哪个站的
+sql	internal/repository/ops_repo.go	opsRepository.getErrorLogByID	75cb1d50daad	两边	管理后台看全部，要显示是哪个站的
+sql	internal/repository/ops_repo_error_records.go	buildOpsErrorRecordsQuery	d6651f4f1341	两边	管理后台看全部，要显示是哪个站的
+sql	internal/repository/plugin_user_creation_repo.go	pluginUserCreationRepository.List	330a3a5d2093	只主站	插件只能看到主站新用户
+sql	internal/repository/plugin_user_creation_repo.go	pluginUserCreationRepository.RecordCompleted	7b2f4864c2c0	只主站	插件只能看到主站新用户
+sql	internal/repository/usage_billing_batch_repo.go	applyUsageBillingBatchBalance	2470b923a2f7	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
+sql	internal/repository/usage_billing_repo.go	captureUsageBillingHeldBalance	105fdd84c4b5	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
+sql	internal/repository/usage_billing_repo.go	deductUsageBillingBalance	2f55025bd91f	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
+sql	internal/repository/usage_billing_repo.go	releaseUsageBillingHeldBalanceValue	2fe6890b2938	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
+sql	internal/repository/usage_billing_repo.go	reserveUsageBillingBalance	c320a995e5d8	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
+sql	internal/repository/usage_billing_repo.go	userExistsForBilling	6738a0e9a472	两边	按编号读一个人；调用前必须先核对站号
+sql	internal/repository/usage_log_repo_dashboard.go	usageLogRepository.fillDashboardEntityStats	5e02a2405f66	只主站	首页和排行只算主站用户；分站的在“分站管理”里另看
+sql	internal/repository/usage_log_repo_trend.go	usageLogRepository.GetUserBreakdownStats	bcf3bcb0483a	只主站	首页和排行只算主站用户；分站的在“分站管理”里另看
+sql	internal/repository/usage_log_repo_trend.go	usageLogRepository.GetUserSpendingRanking	3b6045dd8f62	只主站	首页和排行只算主站用户；分站的在“分站管理”里另看
+sql	internal/repository/usage_log_repo_trend.go	usageLogRepository.GetUserUsageTrend	109118b0c743	只主站	首页和排行只算主站用户；分站的在“分站管理”里另看
+sql	internal/repository/user_group_rate_repo.go	userGroupRateRepository.GetByGroupID	8123ca0fe0bc	只主站	分组后台给指定用户开权限和设倍率；分站价格另按站设置
+sql	internal/repository/user_repo.go	userRepository.AdjustBalance	fbaabcb596f9	两边	按编号改余额；每个调用方都要核对站号和钱的来源
+sql	internal/repository/user_repo.go	userRepository.ApplyRedeemBalanceAdjustment	89e58d8031ed	两边	兑换码到账；要核对码和人是同一个站
+sql	internal/repository/user_repo.go	userRepository.ApplyRedeemConcurrencyAdjustment	e34a80f7a3c4	两边	兑换码到账；要核对码和人是同一个站
+sql	internal/repository/user_repo.go	userRepository.BatchAddConcurrency	1aa502c52b51	只主站	后台批量改限制，混进分站客户要整批拒绝
+sql	internal/repository/user_repo.go	userRepository.BatchSetConcurrency	2b2ba45fbf16	只主站	后台批量改限制，混进分站客户要整批拒绝
+sql	internal/repository/user_repo.go	userRepository.BatchUpdateLimits	b8fa0b67f415	只主站	后台批量改限制，混进分站客户要整批拒绝
+sql	internal/repository/user_repo.go	userRepository.DeductAvailableBalance	3441fce07435	两边	按编号改余额；每个调用方都要核对站号和钱的来源
+sql	internal/repository/user_repo.go	userRepository.GetVideoTaskAdmin	10a78c0bfdda	系统	只处理管理员账号
+sql	internal/repository/user_repo.go	userRepository.SetBalance	eb6ebf8f5671	两边	按编号改余额；每个调用方都要核对站号和钱的来源
+sql	internal/repository/user_repo.go	userRepository.currentBalance	2085f4cf0b14	两边	按编号改余额；每个调用方都要核对站号和钱的来源
+sql	internal/repository/user_repo_email_blacklist.go	(常量或变量) listActiveUsersByEmailAliasProbeKeysSQL	e0da52574c3e	只主站	主站防垃圾邮箱，不能停用分站客户
+sql	internal/repository/user_repo_email_blacklist.go	batchDisableUserRows	2e1d09231b3d	只主站	主站防垃圾邮箱，不能停用分站客户
+sql	internal/repository/video_relay_queue.go	(常量或变量) videoRelayQueueSourcesTemplate	876eec404aa1	两边	视频任务扣费和退款；任务里要写明站号和价格
+sql	internal/repository/video_relay_queue.go	videoRelayRepository.AcquireQueueSend	936a18afaa1b	两边	视频任务扣费和退款；任务里要写明站号和价格
+sql	internal/repository/video_relay_repo.go	lockActiveVideoRelayUser	af5f8a9c1c45	两边	视频任务扣费和退款；任务里要写明站号和价格
+sql	internal/repository/video_relay_tracker.go	(常量或变量) videoRelayTrackingRemovalSQL	ff8126c4aa99	两边	视频任务扣费和退款；任务里要写明站号和价格
+sql	internal/repository/video_relay_tracker.go	lockVideoRelayBillingSources	27ed387302cd	两边	视频任务扣费和退款；任务里要写明站号和价格
+sql	internal/repository/video_relay_tracker.go	refundDeletedVideoRelayUser	f5fc3ed6d2b1	两边	视频任务扣费和退款；任务里要写明站号和价格
+sql	internal/repository/video_relay_tracker.go	videoRelayRepository.ListAdmin	1c59e1e90086	两边	管理后台看全部，要显示是哪个站的
+sql	internal/setup/setup.go	bootstrapAdminUser	327fa3470d45	系统	只处理管理员账号

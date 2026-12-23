@@ -113,6 +113,40 @@ jobs:
         if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' }}
         working-directory: backend
         run: go test -tags=embed -count=1 -v -run '^TestMissingAssetsAreNotFoundAndUncached$' ./internal/web
+      # 分站分支专用：取一份带网页的程序给本机预览，并对照归属清单。其他分支全部跳过。
+      - name: Partner preview program
+        id: partner_program
+        if: ${{ !cancelled() && github.ref_name == 'partner' && steps.frontend_build.outcome == 'success' }}
+        working-directory: backend
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/partner"
+          CGO_ENABLED=0 go build -tags=embed -trimpath \
+            -ldflags="-s -w -X main.Version=$(cat cmd/server/VERSION) -X main.Commit=${GITHUB_SHA} -X main.BuildType=release" \
+            -o "$RUNNER_TEMP/partner/sub2api" ./cmd/server
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/partner/COMMIT"
+      # 清单有变化只提示；收集不出来或工具自己的测试失败才算不通过。
+      - name: Partner ownership inventory
+        if: ${{ !cancelled() && steps.partner_program.outcome == 'success' }}
+        run: |
+          set -eu
+          python3 -B -m unittest discover -s tools/partner -p 'test_*.py'
+          go run tools/partner/user_scan.go backend > "$RUNNER_TEMP/partner/user_code.txt"
+          (cd backend && PARTNER_ROUTES_OUT="$RUNNER_TEMP/partner/routes.txt" \
+            go test -tags=unit -count=1 -v -run '^TestPartnerRouteInventory$' ./internal/server)
+          python3 -B tools/partner/inventory.py check \
+            --users "$RUNNER_TEMP/partner/user_code.txt" --routes "$RUNNER_TEMP/partner/routes.txt"
+      - name: Pack partner preview program
+        if: ${{ !cancelled() && steps.partner_program.outcome == 'success' }}
+        run: tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/partner-preview.tgz" partner
+      - name: Upload partner preview program
+        if: ${{ !cancelled() && steps.partner_program.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: partner-preview
+          path: ${{ runner.temp }}/partner-preview.tgz
+          if-no-files-found: error
+          retention-days: 1
       - name: Install Chinese fonts for browser validation
         id: browser_fonts
         if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' }}
