@@ -46,7 +46,7 @@ func TestGatewayImageTaskReferenceAdmission(t *testing.T) {
 	RegisterGatewayRoutes(router, &handler.Handlers{Gateway: &handler.GatewayHandler{}, OpenAIGateway: openAI, AsyncImage: handler.NewAsyncImageHandler(tasks, openAI)},
 		middleware.APIKeyAuthMiddleware(func(c *gin.Context) {
 			auth++
-			c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 9, UserID: 7, Group: group})
+			c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 9, UserID: 7, GroupID: &group.ID, Group: group})
 			c.Next()
 		}), nil, nil, nil, nil, nil, &config.Config{Gateway: config.GatewayConfig{
 			MaxBodySize: 1 << 20, TextMaxBodySize: 1 << 20, RequestBodyMemoryBudgetBytes: 1 << 20,
