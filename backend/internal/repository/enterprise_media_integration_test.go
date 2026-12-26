@@ -34,10 +34,8 @@ func newMediaBillingFixture(t *testing.T, limit float64) *mediaBillingFixture {
 		_, err := integrationDB.ExecContext(ctx, query, args...)
 		require.NoError(t, err)
 	}
-	exec(`INSERT INTO enterprises(owner_id,name) VALUES($1,'media')`, owner.ID)
-	exec(`UPDATE users SET enterprise_id=$1,enterprise_role='owner' WHERE id=$1`, owner.ID)
-	exec(`UPDATE users SET enterprise_id=$1,enterprise_role='member' WHERE id=$2`, owner.ID, task.UserID)
-	exec(`INSERT INTO enterprise_members(user_id,daily_limit,total_limit) VALUES($1,$2,200)`, task.UserID, limit)
+	// newVideoRelayTask writes to the shared database. Remove its group and
+	// ungrouped account before later listing and scheduling tests run.
 	t.Cleanup(func() {
 		exec(`DELETE FROM batch_image_jobs WHERE user_id=$1`, task.UserID)
 		exec(`DELETE FROM video_relay_tasks WHERE user_id=$1`, task.UserID)
@@ -46,7 +44,14 @@ func newMediaBillingFixture(t *testing.T, limit float64) *mediaBillingFixture {
 		exec(`DELETE FROM enterprise_members WHERE user_id=$1`, task.UserID)
 		exec(`UPDATE users SET enterprise_id=NULL,enterprise_role=NULL WHERE enterprise_id=$1`, owner.ID)
 		exec(`DELETE FROM enterprises WHERE owner_id=$1`, owner.ID)
+		exec(`DELETE FROM users WHERE id IN ($1,$2)`, task.UserID, owner.ID)
+		exec(`DELETE FROM groups WHERE id=$1`, task.GroupID)
+		exec(`DELETE FROM accounts WHERE id=$1`, task.AccountID)
 	})
+	exec(`INSERT INTO enterprises(owner_id,name) VALUES($1,'media')`, owner.ID)
+	exec(`UPDATE users SET enterprise_id=$1,enterprise_role='owner' WHERE id=$1`, owner.ID)
+	exec(`UPDATE users SET enterprise_id=$1,enterprise_role='member' WHERE id=$2`, owner.ID, task.UserID)
+	exec(`INSERT INTO enterprise_members(user_id,daily_limit,total_limit) VALUES($1,$2,200)`, task.UserID, limit)
 	users := newUserRepositoryWithSQL(client, integrationDB)
 	cache := NewBillingCache(testRedis(t)).(*billingCache)
 	return &mediaBillingFixture{
