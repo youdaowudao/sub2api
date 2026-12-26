@@ -2291,10 +2291,14 @@ func (s *OpenAIGatewayService) recordOpenAIStreamUpstreamError(
 	payload []byte,
 	message string,
 ) string {
-	if kind == "stream_failed_after_output" {
+	event := s.buildOpenAIStreamUpstreamError(account, passthrough, upstreamRequestID, kind, payload, message)
+	return publishOpenAIStreamFailure(c, event, payload)
+}
+
+func publishOpenAIStreamFailure(c *gin.Context, event OpsUpstreamErrorEvent, payload []byte) string {
+	if event.Kind == openAIStreamFailedAfterOutputKind {
 		noteAfterOutputFailure(c, payload)
 	}
-	event := s.buildOpenAIStreamUpstreamError(account, passthrough, upstreamRequestID, kind, payload, message)
 	appendOpenAIStreamUpstreamError(c, event)
 	return event.Message
 }

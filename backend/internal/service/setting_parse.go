@@ -896,6 +896,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.GeminiImageResponseReadMaxMiB = parseGeminiImageResponseReadMaxMiB(settings)
 	result.OpenAINativeTPMStreamRecoveryEnabled = parseOpenAINativeTPMStreamRecoveryEnabled(settings)
 	result.OpenAIResponsesHistoryFailoverEnabled = settings[SettingKeyOpenAIResponsesHistoryFailoverEnabled] == "true"
+	result.OpenAIStreamDiagnosticsUntil = parseStreamDiagnosticsUntil(settings[SettingKeyOpenAIStreamDiagnosticsUntil])
 	if v, ok := settings[SettingKeyEnableFingerprintUnification]; ok && v != "" {
 		result.EnableFingerprintUnification = v == "true"
 	} else {

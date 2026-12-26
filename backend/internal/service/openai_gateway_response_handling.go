@@ -124,6 +124,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}
 	var firstTokenMs *int
 	ttftMode, tpmRecoveryEnabled := s.openAINativeHTTPStreamSettings(ctx)
+	// Snapshot once per attempt. No settings reads on the SSE hot path.
+	var outputTrace *streamOutputTrace
+	if stageFirstOutput && c.Request != nil && c.Request.URL != nil &&
+		(c.Request.URL.Path == "/responses" || c.Request.URL.Path == "/v1/responses") &&
+		GetOpenAIClientTransport(c) != OpenAIClientTransportWS && (s.cfg == nil || s.cfg.Ops.Enabled) {
+		outputTrace = newStreamOutputTrace()
+	}
 	s.noteUpstreamHeader(c, resp.Header)
 	nativeTPMAccount := account != nil && account.IsOpenAIApiKey()
 	var tpmRecovery *nativeTPMRecovery
@@ -177,6 +184,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 		}
 		flusher.Flush()
+		if outputTrace != nil {
+			outputTrace.flushed()
+		}
 		return nil
 	}
 
@@ -310,6 +320,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}
 	bareErrorAccountSideEffectsPending := false
 	afterOutputFailureRecorded := false
+	recordStreamFailure := func(kind string, payload []byte) {
+		event := s.buildOpenAIStreamUpstreamError(account, false, upstreamRequestID, kind, payload, failedMessage)
+		if outputTrace != nil && kind == openAIStreamFailedAfterOutputKind {
+			event.StreamOutput = outputTrace.failure(c, clientOutputStarted, clientDisconnected)
+		}
+		publishOpenAIStreamFailure(c, event, payload)
+	}
 	pendingSSEEventType := ""
 	eventInProgress := false
 	eventStartsClientOutput := false
@@ -439,7 +456,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				if openAIHTTPStreamRecoveryOutputStarted(c, account, clientOutputStarted) {
 					kind = openAIStreamFailedAfterOutputKind
 				}
-				s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, kind, bareErrorPayload, failedMessage)
+				recordStreamFailure(kind, bareErrorPayload)
 				afterOutputFailureRecorded = true
 			}
 		}
@@ -608,6 +625,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			dataBytes := []byte(data)
 			eventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
 			if keepaliveEventDirect || forwardsKeepaliveDirect(eventType) {
+				if outputTrace != nil {
+					outputTrace.dataIndex++
+				}
 				keepaliveEventDirect = true
 				eventInProgress = true
 				writeKeepaliveDirect(line + "\n")
@@ -745,7 +765,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 							kind = openAIStreamFailedAfterOutputKind
 						}
 						if !afterOutputFailureRecorded {
-							s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, kind, dataBytes, failedMessage)
+							recordStreamFailure(kind, dataBytes)
 							afterOutputFailureRecorded = true
 						}
 						if nativeHTTP2Error {
@@ -856,6 +876,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			relayReady := isOpenAIHTTPRelayReadyMetadata(account, data, eventType, pendingSSEEventType)
 			startsClientOutput := forceFlushFailedEvent || (!relayReady && openAIStreamDataStartsClientOutput(data, eventType))
+			if outputTrace != nil && !clientDisconnected && !failureDelivered && !suppressCurrentEvent {
+				outputTrace.observe(data, eventType, startsClientOutput)
+			}
 			startsVisibleOutput := openAIStreamDataStartsVisibleOutput(data, eventType)
 			if observeNativeUsage && startsVisibleOutput {
 				missingUsageObservation.visibleOutputSeen = true

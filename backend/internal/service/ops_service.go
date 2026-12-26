@@ -201,8 +201,10 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 	defer s.runtimeSettingsMu.Unlock()
 
 	historyEpoch := gatewayForwardingHistoryEpoch.Load()
+	diagnosticsBeforeRead := streamDiagnosticsRuntime.Load()
 	values, err := s.settingRepo.GetMultiple(ctx, []string{
 		SettingKeyOpenAIResponsesHistoryFailoverEnabled,
+		SettingKeyOpenAIStreamDiagnosticsUntil,
 		SettingKeyOpsMonitoringEnabled,
 		SettingKeyOpsAdvancedSettings,
 		SettingKeyOpsRuntimeLogConfig,
@@ -224,6 +226,11 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 
 	if s.openAIGatewayService != nil {
 		publishResponsesHistoryFailover(values[SettingKeyOpenAIResponsesHistoryFailoverEnabled] == "true", &historyEpoch)
+		// A concurrent administrator save takes priority over this snapshot.
+		streamDiagnosticsRuntime.CompareAndSwap(diagnosticsBeforeRead, &streamDiagnosticsConfig{
+			until:         parseStreamDiagnosticsUntil(values[SettingKeyOpenAIStreamDiagnosticsUntil]),
+			monitoringOff: !parseOpsMonitoringEnabled(values[SettingKeyOpsMonitoringEnabled]),
+		})
 	}
 	if fixes := readRequestBodyFixes(values); fixes != nil {
 		s.PublishRequestBodyFixes(*fixes)
