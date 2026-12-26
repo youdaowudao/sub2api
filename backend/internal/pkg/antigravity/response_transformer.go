@@ -66,6 +66,9 @@ type ResponseTransformOptions struct {
 	// Vertex 只强制校验 functionCall part 的签名，见
 	// https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures
 	DropTextSignatures bool
+	// OverrideUsage carries cumulative SSE counts when only part of the usage
+	// appears in the final candidate. A nil override preserves normal JSON usage.
+	OverrideUsage *ClaudeUsage
 }
 
 // TransformGeminiToClaude 将 Gemini 响应转换为 Claude 格式（非流式）
@@ -115,6 +118,10 @@ func TransformGeminiToClaudeWithOptions(geminiResp []byte, originalModel string,
 				block.Signature = opts.ThinkingSignaturePrefix + block.Signature
 			}
 		}
+	}
+
+	if opts.OverrideUsage != nil {
+		claudeResp.Usage = *opts.OverrideUsage
 	}
 
 	// 序列化

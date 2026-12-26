@@ -1726,14 +1726,21 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	var firstTokenMs *int
 	clientDisconnect := false
 	streamFinished := false
+	var groundingQueries geminiGroundingQueries
+	var observeGrounding func([]byte)
+	if action != "countTokens" && account.Platform == PlatformGemini &&
+		configuredGeminiGroundingPrice(getAPIKeyFromContext(c)) != nil {
+		observeGrounding = groundingQueries.observe
+	}
 	if completion == nil {
 		if request := autoCooldownFrom(ctx); request != nil && len(request.failed) > 0 {
 			completion = &geminiFallbackCompletion{}
 		}
 	}
 
+	nativeOpts := geminiNativeResponseOptions{completion: completion, observeGrounding: observeGrounding}
 	if stream {
-		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID, completion)
+		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID, &nativeOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -1744,9 +1751,15 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	} else {
 		if useUpstreamStream {
 			var best geminiResponseSignal
+			observer := upstreamResponseModelObserverFromContext(c)
 			collected, usageObj, stats, err := collectGeminiSSEObserved(s.cfg, resp.Body, isOAuth, func(rawBytes []byte) {
+				// A usage-only final frame may be the only declaration of the actual model.
+				observer.ObserveGemini(rawBytes)
 				if completion != nil {
 					completion.observe(rawBytes)
+				}
+				if observeGrounding != nil {
+					observeGrounding(rawBytes)
 				}
 				if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
 					best = sig
@@ -1757,7 +1770,6 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			}
 			s.finalizeGeminiSSESignal(c, account, false, requestID, best, stats.dataEvents > 0, stats.fallback)
 			b, _ := json.Marshal(collected)
-			upstreamResponseModelObserverFromContext(c).ObserveGemini(b)
 			observeGeminiImageOutputs(c, b)
 			c.Data(http.StatusOK, "application/json", b)
 			usage = usageObj
@@ -1768,13 +1780,12 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				return nil, err
 			}
 		} else {
-			opts := geminiNativeResponseOptions{completion: completion}
 			if checkImageLimit && imageIntent {
 				if read, ok := ctx.Value(geminiImageLimitKey{}).(func(context.Context) int); ok && read != nil {
-					opts.imageMaxMiB = read(ctx)
+					nativeOpts.imageMaxMiB = read(ctx)
 				}
 			}
-			usageResp, err := s.handleNativeNonStreamingResponse(c, resp, isOAuth, account, requestID, opts)
+			usageResp, err := s.handleNativeNonStreamingResponse(c, resp, isOAuth, account, requestID, nativeOpts)
 			if err != nil {
 				return nil, err
 			}
@@ -1798,14 +1809,22 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		imageCount = observedGeminiImageOutputs(c)
 	}
 
+	responseModel := observedUpstreamResponseModel(c)
+	modelConflict := observedUpstreamResponseModelConflict(c)
+	queryCount := len(groundingQueries)
+	if queryCount > 0 && (imageCount > 0 || modelConflict || !geminiPerQueryGrounding(firstNonEmptyString(responseModel, mappedModel))) {
+		queryCount = 0
+	}
+
 	return &ForwardResult{
 		RequestID:                     requestID,
 		UpstreamHeaders:               resp.Header,
 		Usage:                         *usage,
 		Model:                         originalModel,
 		UpstreamModel:                 mappedModel,
-		UpstreamResponseModel:         observedUpstreamResponseModel(c),
-		UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
+		UpstreamResponseModel:         responseModel,
+		UpstreamResponseModelConflict: modelConflict,
+		geminiGroundingQueryCount:     queryCount,
 		Stream:                        stream,
 		ReasoningEffort:               extractGeminiReasoningEffortFromBody(body),
 		Duration:                      time.Since(startTime),
@@ -3145,8 +3164,9 @@ func WithGeminiImageResponseReadMaxMiB(ctx context.Context, read func(context.Co
 }
 
 type geminiNativeResponseOptions struct {
-	completion  *geminiFallbackCompletion
-	imageMaxMiB int
+	completion       *geminiFallbackCompletion
+	imageMaxMiB      int
+	observeGrounding func([]byte)
 }
 
 func geminiImageReadLimit(global int64, imageMaxMiB int) int64 {
@@ -3185,6 +3205,9 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
 	}
+	if opts.observeGrounding != nil {
+		opts.observeGrounding(respBody)
+	}
 	if opts.completion != nil {
 		opts.completion.observe(respBody)
 	}
@@ -3210,7 +3233,11 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 	return &ClaudeUsage{}, nil
 }
 
-func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, isOAuth bool, account *Account, upstreamRequestID string, completion ...*geminiFallbackCompletion) (*geminiNativeStreamResult, error) {
+func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, isOAuth bool, account *Account, upstreamRequestID string, options ...*geminiNativeResponseOptions) (*geminiNativeStreamResult, error) {
+	var opts geminiNativeResponseOptions
+	if len(options) > 0 && options[0] != nil {
+		opts = *options[0]
+	}
 	if s.cfg != nil && s.cfg.Gateway.GeminiDebugResponseHeaders {
 		logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] ========== Streaming Response Headers ==========")
 		for key, values := range resp.Header {
@@ -3282,8 +3309,11 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					}
 
 					sawDataEvent = true
-					if len(completion) > 0 && completion[0] != nil {
-						completion[0].observe(rawBytes)
+					if opts.completion != nil {
+						opts.completion.observe(rawBytes)
+					}
+					if opts.observeGrounding != nil {
+						opts.observeGrounding(rawBytes)
 					}
 					if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
 						best = sig
@@ -3490,6 +3520,14 @@ func extractGeminiUsage(data []byte) *ClaudeUsage {
 // can update the totals without adding a repeated frame twice.
 type geminiUsageCounters struct {
 	prompt, candidates, cached, thoughts, images int
+}
+
+func (c *geminiUsageCounters) observeEnvelope(payload []byte) *ClaudeUsage {
+	if len(payload) == 0 || !gjson.ValidBytes(payload) {
+		return nil
+	}
+	inner, _ := unwrapGeminiResponse(payload)
+	return c.observe(inner)
 }
 
 func (c *geminiUsageCounters) observe(data []byte) *ClaudeUsage {

@@ -734,7 +734,9 @@ func TestAlreadyProcessedRecoversStaleRechargingLease(t *testing.T) {
 		subscriptionSvc: NewSubscriptionService(groupRepo, userSubRepoNoop{}, nil, nil, nil),
 	}
 
-	require.NoError(t, svc.alreadyProcessed(ctx, order))
+	require.NoError(t, svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{
+		OrderID: order.OutTradeNo, TradeNo: order.PaymentTradeNo, Amount: order.PayAmount, Status: payment.ProviderStatusSuccess,
+	}, order.PaymentType))
 	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)

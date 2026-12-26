@@ -775,6 +775,16 @@ func (s *AntigravityGatewayService) writeGoogleError(c *gin.Context, status int,
 	return fmt.Errorf("%s", message)
 }
 
+func antigravityCumulativeUsage(usage *ClaudeUsage) antigravity.ClaudeUsage {
+	return antigravity.ClaudeUsage{
+		InputTokens:              usage.InputTokens,
+		OutputTokens:             usage.OutputTokens,
+		CacheReadInputTokens:     usage.CacheReadInputTokens,
+		CacheCreationInputTokens: usage.CacheCreationInputTokens,
+		ImageOutputTokens:        usage.ImageOutputTokens,
+	}
+}
+
 // collectClaudeStreamResponse 收集上游流式响应，转换为 Claude 非流式格式返回
 // 用于处理客户端非流式请求但上游只支持流式的情况
 func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) ([]byte, *antigravityStreamResult, error) {
@@ -791,6 +801,8 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 	scanner.Split(newBoundedSSESplit(s.settingService.cfg, maxLineSize, nil))
 
 	var firstTokenMs *int
+	var counters geminiUsageCounters
+	var cumulativeUsage *ClaudeUsage
 	var last map[string]any
 	var lastWithParts map[string]any
 	var collectedParts []map[string]any // 收集所有 parts（包括 text、thinking、functionCall、inlineData 等）
@@ -884,6 +896,9 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 			if parseErr != nil {
 				continue
 			}
+			if observed := counters.observeEnvelope([]byte(payload)); observed != nil {
+				cumulativeUsage = observed
+			}
 			upstreamResponseModelObserverFromContext(c).ObserveGemini(inner)
 
 			var parsed map[string]any
@@ -950,7 +965,12 @@ returnResponse:
 	}
 
 	// 转换 Gemini 响应为 Claude 格式
-	claudeResp, agUsage, err := antigravity.TransformGeminiToClaude(geminiBody, originalModel)
+	var opts antigravity.ResponseTransformOptions
+	if cumulativeUsage != nil {
+		terminal := antigravityCumulativeUsage(cumulativeUsage)
+		opts.OverrideUsage = &terminal
+	}
+	claudeResp, agUsage, err := antigravity.TransformGeminiToClaudeWithOptions(geminiBody, originalModel, opts)
 	if err != nil {
 		logger.LegacyPrintf("service.antigravity_gateway", "[antigravity-Forward] transform_error error=%v body=%s", err, string(geminiBody))
 		return nil, nil, fmt.Errorf("failed to parse upstream response: %w", err)
@@ -1001,6 +1021,16 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 	return streamRes, nil
 }
 
+// The upstream decision precedes the final usage frame. On abnormal exits
+// there is no wire message_delta for the regular refusal classifier to inspect.
+func markInterruptedAntigravityRefusal(c *gin.Context, model string, processor *antigravity.StreamingProcessor, usage *ClaudeUsage) {
+	if c == nil || !processor.PendingRefusal() || !isClaudeModelName(model) {
+		return
+	}
+	// Only the already translated reason is evidence. Do not finalize the SSE.
+	MarkClaudeRefusalPayload(c, PlatformAntigravity, []byte(`{"stop_reason":"refusal"}`), usage)
+}
+
 // handleClaudeStreamingResponse 处理 Claude 流式响应（Gemini SSE → Claude SSE 转换）
 func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*antigravityStreamResult, error) {
 	return streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.settingService.cfg, func(line string) {
@@ -1023,7 +1053,12 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 		return nil, errors.New("streaming not supported")
 	}
 
-	processor := antigravity.NewStreamingProcessor(originalModel)
+	processor := antigravity.NewCumulativeStreamingProcessor(originalModel)
+	var counters geminiUsageCounters
+	var cumulativeUsage *ClaudeUsage
+	defer func() {
+		markInterruptedAntigravityRefusal(c, originalModel, processor, cumulativeUsage)
+	}()
 	processor.SetThinkingSignaturePrefix(opts.ThinkingSignaturePrefix)
 	processor.SetDropTextSignatures(opts.DropTextSignatures)
 	var firstTokenMs *int
@@ -1047,6 +1082,7 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 			OutputTokens:             agUsage.OutputTokens,
 			CacheCreationInputTokens: agUsage.CacheCreationInputTokens,
 			CacheReadInputTokens:     agUsage.CacheReadInputTokens,
+			ImageOutputTokens:        agUsage.ImageOutputTokens,
 		}
 	}
 
@@ -1130,10 +1166,13 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 		flusher.Flush()
 	}
 
-	// finishUsage 是获取 processor 最终 usage 的辅助函数
-	finishUsage := func() *ClaudeUsage {
-		_, agUsage := processor.Finish()
-		return convertUsage(agUsage)
+	// Failed or canceled reads retain the observed counts without a success event.
+	partialResult := func(disconnected bool) *antigravityStreamResult {
+		usage := cumulativeUsage
+		if usage == nil {
+			usage = convertUsage(processor.UsageSnapshot())
+		}
+		return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: disconnected}
 	}
 
 	for {
@@ -1142,10 +1181,16 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 			if ok {
 				queueBudget.release(len(ev.line))
 			}
-			if !ok {
+			if !ok || isAntigravitySSEDone(ev.line) {
 				// 上游完成，发送结束事件
+				if cumulativeUsage != nil {
+					processor.OverrideUsage(antigravityCumulativeUsage(cumulativeUsage))
+				}
 				finalEvents, agUsage := processor.Finish()
 				convertedFinalUsage := convertUsage(agUsage)
+				if cumulativeUsage != nil {
+					convertedFinalUsage = cumulativeUsage
+				}
 				if len(finalEvents) > 0 {
 					if strings.Contains(strings.ToLower(originalModel), "claude") {
 						for _, line := range strings.Split(string(finalEvents), "\n") {
@@ -1165,23 +1210,28 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 						RetryableOnSameAccount: true,
 					}
 				}
-				return &antigravityStreamResult{usage: convertUsage(agUsage), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
+				return &antigravityStreamResult{usage: convertedFinalUsage, firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
 			}
 			if ev.err != nil {
 				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected(), "antigravity claude"); handled {
-					return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: disconnect}, nil
+					return partialResult(disconnect), nil
 				}
 				if errors.Is(ev.err, bufio.ErrTooLong) {
 					logger.LegacyPrintf("service.antigravity_gateway", "SSE line too long (antigravity): max_size=%d error=%v", maxLineSize, ev.err)
 					sendErrorEvent("response_too_large")
-					return &antigravityStreamResult{usage: convertUsage(nil), firstTokenMs: firstTokenMs}, ev.err
+					return partialResult(false), ev.err
 				}
 				sendErrorEvent("stream_read_error")
-				return nil, fmt.Errorf("stream read error: %w", ev.err)
+				return partialResult(false), fmt.Errorf("stream read error: %w", ev.err)
 			}
 
 			lastDataAt = time.Now()
 			observeLine(ev.line)
+			if payload, ok := extractOpenAISSEDataLine(ev.line); ok {
+				if observed := counters.observeEnvelope([]byte(payload)); observed != nil {
+					cumulativeUsage = observed
+				}
+			}
 
 			// 处理 SSE 行，转换为 Claude 格式
 			claudeEvents := processor.ProcessLine(strings.TrimRight(ev.line, "\r\n"))
@@ -1200,11 +1250,11 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 			}
 			if cw.Disconnected() {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity claude), returning collected usage")
-				return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
+				return partialResult(true), nil
 			}
 			logger.LegacyPrintf("service.antigravity_gateway", "Stream data interval timeout (antigravity)")
 			sendErrorEvent("stream_timeout")
-			return &antigravityStreamResult{usage: convertUsage(nil), firstTokenMs: firstTokenMs}, fmt.Errorf("stream data interval timeout")
+			return partialResult(false), fmt.Errorf("stream data interval timeout")
 
 		case <-keepaliveCh:
 			if cw.Disconnected() {

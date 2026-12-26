@@ -679,6 +679,9 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		// 池委派 OpenAI 网关链时的原始结果：按 OpenAI 口径入账（见 submitDelegatedOpenAIUsage）。
 		var delegatedResult *service.OpenAIForwardResult
 		delegated := false
+		if fs.LastFailoverErr != nil && !h.beginForwardAfterAntigravityRefusal(c, account, sessionHash, accountReleaseFunc) {
+			return
+		}
 		setActualUpstreamEndpoint(c, "")
 		// 池请求的 attempt 局部 ctx 携带选中平台（不写回 requestCtx，否则下一轮
 		// 选号会被 resolved 平台截断池语义）：forward 内的渠道定价作用域与计费

@@ -39,8 +39,19 @@ func newAntigravityChatStreamAdapter(model string, includeUsage bool) *antigravi
 	}
 }
 
+func antigravityResponsesEvents(event *apicompat.AnthropicStreamEvent, state *apicompat.AnthropicEventToResponsesState) []apicompat.ResponsesStreamEvent {
+	// The shared adapter merges positive-only deltas. Here the final snapshot
+	// is authoritative even when a late correction explicitly reports zero.
+	if event.Type == "message_delta" && event.Usage != nil {
+		state.InputTokens = event.Usage.InputTokens
+		state.CacheReadInputTokens = event.Usage.CacheReadInputTokens
+		state.OutputTokens = event.Usage.OutputTokens
+	}
+	return apicompat.AnthropicEventToResponsesEvents(event, state)
+}
+
 func (a *antigravityChatStreamAdapter) Emit(event *apicompat.AnthropicStreamEvent, writer *antigravityClientWriter) {
-	for _, responseEvent := range apicompat.AnthropicEventToResponsesEvents(event, a.anthropicState) {
+	for _, responseEvent := range antigravityResponsesEvents(event, a.anthropicState) {
 		a.emitResponseEvent(&responseEvent, writer)
 	}
 }
@@ -80,7 +91,7 @@ func newAntigravityResponsesStreamAdapter(model string) *antigravityResponsesStr
 }
 
 func (a *antigravityResponsesStreamAdapter) Emit(event *apicompat.AnthropicStreamEvent, writer *antigravityClientWriter) {
-	for _, responseEvent := range apicompat.AnthropicEventToResponsesEvents(event, a.anthropicState) {
+	for _, responseEvent := range antigravityResponsesEvents(event, a.anthropicState) {
 		a.emitResponseEvent(responseEvent, writer)
 	}
 }
@@ -112,7 +123,9 @@ type antigravityCompatStreamSession struct {
 	processor                   *antigravity.StreamingProcessor
 	adapter                     antigravityCompatStreamAdapter
 	writer                      *antigravityClientWriter
+	counters                    geminiUsageCounters
 	usage                       *ClaudeUsage
+	cumulativeUsage             *ClaudeUsage
 	pendingEvents               []apicompat.AnthropicStreamEvent
 	firstTokenMs                *int
 	startTime                   time.Time
@@ -135,7 +148,7 @@ func newAntigravityCompatStreamSession(
 ) *antigravityCompatStreamSession {
 	return &antigravityCompatStreamSession{
 		model:                       model,
-		processor:                   antigravity.NewStreamingProcessor(model),
+		processor:                   antigravity.NewCumulativeStreamingProcessor(model),
 		adapter:                     adapter,
 		writer:                      writer,
 		usage:                       &ClaudeUsage{},
@@ -144,7 +157,17 @@ func newAntigravityCompatStreamSession(
 	}
 }
 
+func isAntigravitySSEDone(line string) bool {
+	payload, ok := extractOpenAISSEDataLine(line)
+	return ok && strings.TrimSpace(payload) == "[DONE]"
+}
+
 func (s *antigravityCompatStreamSession) consume(line string) {
+	if payload, ok := extractOpenAISSEDataLine(line); ok {
+		if observed := s.counters.observeEnvelope([]byte(payload)); observed != nil {
+			s.cumulativeUsage = observed
+		}
+	}
 	claudeEvents := s.processor.ProcessLine(strings.TrimRight(line, "\r\n"))
 	if len(claudeEvents) == 0 {
 		return
@@ -168,9 +191,15 @@ func (s *antigravityCompatStreamSession) writePreContentKeepalive(now time.Time)
 }
 
 func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, error) {
+	if s.cumulativeUsage != nil {
+		s.processor.OverrideUsage(antigravityCumulativeUsage(s.cumulativeUsage))
+	}
 	finalEvents, usage := s.processor.Finish()
 	mergeAntigravityCompatUsage(s.usage, usage)
 	s.consumeClaudeEvents(finalEvents)
+	if s.cumulativeUsage != nil {
+		*s.usage = *s.cumulativeUsage
+	}
 	if s.c != nil && s.usage != nil {
 		UpdateOpsCyberPolicyUsage(s.c, s.usage.InputTokens+s.usage.CacheCreationInputTokens+s.usage.CacheReadInputTokens, s.usage.OutputTokens)
 	}
@@ -186,8 +215,10 @@ func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, err
 }
 
 func (s *antigravityCompatStreamSession) collectResult(clientDisconnect bool) *antigravityStreamResult {
-	_, usage := s.processor.Finish()
-	mergeAntigravityCompatUsage(s.usage, usage)
+	mergeAntigravityCompatUsage(s.usage, s.processor.UsageSnapshot())
+	if s.cumulativeUsage != nil {
+		*s.usage = *s.cumulativeUsage
+	}
 	return s.result(clientDisconnect)
 }
 
@@ -220,7 +251,11 @@ func (s *antigravityCompatStreamSession) consumeClaudeData(eventType, payload st
 	if event.Type == "" {
 		event.Type = eventType
 	}
-	if event.Usage != nil {
+	if event.Type == "message_delta" && s.cumulativeUsage != nil {
+		// The terminal snapshot already includes late zero corrections. A positive-only
+		// merge could add the starting cache hit to the corrected full prompt.
+		*s.usage = *s.cumulativeUsage
+	} else if event.Usage != nil {
 		mergeAnthropicUsage(s.usage, *event.Usage)
 	}
 	if event.Message != nil {
@@ -355,6 +390,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 	}
 	session := newAntigravityCompatStreamSession(originalModel, startTime, adapter, writer)
 	session.c = c
+	defer func() {
+		markInterruptedAntigravityRefusal(c, session.model, session.processor, session.cumulativeUsage)
+	}()
 	session.preContentKeepaliveSent = IsResponseCommitted(c) && c.Writer.Written()
 	session.preContentKeepaliveInterval = interval
 	events, stopScanner, maxLineSize, queueBudget := s.startAntigravityCompatScanner(resp.Body)
@@ -403,7 +441,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 			if !session.hasMeaningfulData() && !writer.Disconnected() && !time.Now().Before(preContentDeadline) {
 				return preContentTimeout()
 			}
-			if !open {
+			if !open || isAntigravitySSEDone(event.line) {
 				if !session.hasMeaningfulData() && !writer.Disconnected() {
 					return handleAntigravityCompatEmptyStream(c, session)
 				}
@@ -575,10 +613,10 @@ func (s *AntigravityGatewayService) handleAntigravityCompatReadError(
 	if errors.Is(err, bufio.ErrTooLong) {
 		logger.LegacyPrintf("service.antigravity_gateway", "SSE line too long (%s): max_size=%d error=%v", prefix, maxLineSize, err)
 		writeAntigravityCompatStreamError(c, session.adapter, session.writer, "response_too_large")
-		return session.result(false), err
+		return session.collectResult(false), err
 	}
 	writeAntigravityCompatStreamError(c, session.adapter, session.writer, "stream_read_error")
-	return nil, fmt.Errorf("stream read error: %w", err)
+	return session.collectResult(false), fmt.Errorf("stream read error: %w", err)
 }
 
 func writeAntigravityCompatStreamError(
