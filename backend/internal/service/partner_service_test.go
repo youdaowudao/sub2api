@@ -156,7 +156,8 @@ func TestPartnerSettingsHaveNoMainSiteFallback(t *testing.T) {
 			t.Fatalf("unexpected public settings for %s", site.Name)
 		}
 		payload, err := s.GetPublicSettingsForInjection(ctx)
-		if err != nil || payload.(*PublicSettingsInjectionPayload).SiteBrand != site.Brand {
+		settingsPayload, ok := payload.(*PublicSettingsInjectionPayload)
+		if err != nil || !ok || settingsPayload == nil || settingsPayload.SiteBrand != site.Brand {
 			t.Fatal("injection differs from public API")
 		}
 		site.Enabled = false

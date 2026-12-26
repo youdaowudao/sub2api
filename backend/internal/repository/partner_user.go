@@ -18,9 +18,13 @@ import (
 // email index. Scope predicates belong in the SELECT before sorting or paging.
 func mainSiteUser(s *entsql.Selector) {
 	// SQLite fixtures are generated solely from Ent and contain only main users.
-	if s.Dialect() != dialect.SQLite {
-		s.Where(entsql.IsNull(s.C("partner_site_id")))
+	if s.Dialect() == dialect.SQLite {
+		// Ent combines this condition with the user ID for UpdateOne.
+		// An empty selector leaves a nil operand in that conjunction.
+		s.Where(entsql.ExprP("TRUE"))
+		return
 	}
+	s.Where(entsql.IsNull(s.C("partner_site_id")))
 }
 
 func userSiteScope(ctx context.Context) predicate.User {

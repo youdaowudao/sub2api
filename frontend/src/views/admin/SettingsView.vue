@@ -6829,7 +6829,7 @@
                   <h4 class="font-medium">{{ t("partner.salesCatalog") }}</h4>
                   <p class="text-sm text-gray-500">{{ t("partner.saleDefault") }}</p>
                   <label v-for="group in partnerStandardGroups" :key="group.id" class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="min-w-0 break-words">{{ group.name }}</span>
+                    <span class="min-w-0 [overflow-wrap:anywhere]">{{ group.name }}</span>
                     <select
                       class="input w-auto"
                       :data-test="`partner-offer-${group.id}`"

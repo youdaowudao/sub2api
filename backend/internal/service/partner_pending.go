@@ -44,7 +44,10 @@ func (t *PartnerTurns) Current(ctx context.Context) (context.Context, bool) {
 
 func updatePartnerTurns(apply func(*PartnerTurns)) {
 	partnerConnections.Range(func(k, _ any) bool {
-		t := k.(*PartnerTurns)
+		t, ok := k.(*PartnerTurns)
+		if !ok || t == nil {
+			return true
+		}
 		t.mu.Lock()
 		apply(t)
 		t.mu.Unlock()
