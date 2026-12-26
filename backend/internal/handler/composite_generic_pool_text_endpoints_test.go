@@ -617,3 +617,107 @@ func TestOpenAIResponsesSafeguardUsesRealPartialUsageOnce(t *testing.T) {
 		})
 	}
 }
+
+func newCompositeChatStreamHarness(t *testing.T, count int) *compositePoolMessagesHarness {
+	t.Helper()
+	var accounts []*service.Account
+	for _, account := range preContentAccounts(count) {
+		account.Credentials["base_url"] = "https://upstream.example"
+		account.AccountGroups = []service.AccountGroup{{AccountID: account.ID, GroupID: 41011}}
+		accounts = append(accounts, &account)
+	}
+	h := newCompositePoolMessagesHarness(t, accounts)
+	h.handler.cfg.Gateway.StreamKeepaliveInterval = 1
+	return h
+}
+
+func largeChatStreamBody() string {
+	return `{"model":"gpt-5.4","stream":true,"messages":[{"role":"user","content":"` + strings.Repeat("a", 70*1024) + `"}]}`
+}
+
+// Composite pools delegate OpenAI accounts to the same chat stream, so their
+// handler has to tell keepalives from output as well.
+func TestCompositePoolChatKeepaliveFailover(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		count int
+	}{
+		{name: "switches account", count: 2},
+		{name: "exhausted ends with SSE error", count: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newCompositeChatStreamHarness(t, tt.count)
+			h.openAIUpstream.respond = func(_ compositePoolUpstreamCall, index int) *http.Response {
+				if index == 0 {
+					return chatKeepaliveStallThenEnd(preContentHandlerFailed)
+				}
+				return preContentSSEResponse(io.NopCloser(strings.NewReader(preContentHandlerSuccess)))
+			}
+			c, rec := h.newRequest(t, "/v1/chat/completions", largeChatStreamBody(), service.PlatformAnthropic, service.PlatformOpenAI)
+			h.handler.ChatCompletions(c)
+
+			body := rec.Body.String()
+			require.Len(t, h.openAIUpstream.snapshot(), tt.count, "body: %q", body)
+			require.True(t, strings.HasPrefix(body, ":\n\n"), "body: %q", body)
+			requireNoBareJSONLine(t, body)
+			if tt.count > 1 {
+				require.Contains(t, body, "answer from second account")
+				require.NotContains(t, body, `"error":`)
+				return
+			}
+			require.Contains(t, body, `"error":{`)
+		})
+	}
+}
+
+func TestCompositePoolChatReadErrorBeforeOutputMetersOrSwitches(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		count   int
+		payload string
+		delay   time.Duration
+		replay  bool
+	}{
+		{"metered single account", 1, chatMeteredBeforeOutput, 0, false},
+		{"metered after heartbeat", 2, chatMeteredBeforeOutput, 2300 * time.Millisecond, false},
+		{"heartbeat only", 2, preContentHandlerCreated, 2300 * time.Millisecond, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCompositeChatStreamHarness(t, tc.count)
+			h.openAIUpstream.respond = func(_ compositePoolUpstreamCall, index int) *http.Response {
+				if index == 0 {
+					return chatStreamReadReset(tc.payload, tc.delay)
+				}
+				return preContentSSEResponse(io.NopCloser(strings.NewReader(preContentHandlerSuccess)))
+			}
+			c, rec := h.newRequest(t, "/v1/chat/completions", largeChatStreamBody(), service.PlatformAnthropic, service.PlatformOpenAI)
+			h.handler.ChatCompletions(c)
+
+			body := rec.Body.String()
+			require.Equal(t, tc.delay > 0, strings.HasPrefix(body, ":\n\n"), body)
+			requireNoBareJSONLine(t, body)
+			require.Empty(t, h.gwUpstream.snapshot())
+			calls := h.openAIUpstream.snapshot()
+			logs := h.usageRepo.snapshot()
+			require.Len(t, logs, 1)
+			if tc.replay {
+				require.Len(t, calls, 2)
+				require.NotEqual(t, calls[0].AccountID, calls[1].AccountID)
+				require.Equal(t, calls[1].AccountID, logs[0].AccountID)
+				require.Equal(t, 3, logs[0].InputTokens)
+				require.Equal(t, 4, logs[0].OutputTokens)
+				require.Contains(t, body, "answer from second account")
+				require.Equal(t, 1, strings.Count(body, "data: [DONE]"))
+				require.NotContains(t, body, `"error"`)
+				return
+			}
+			require.Len(t, calls, 1)
+			require.Equal(t, calls[0].AccountID, logs[0].AccountID)
+			require.Equal(t, 7, logs[0].InputTokens)
+			require.Equal(t, 2, logs[0].OutputTokens)
+			require.NotContains(t, body, "[DONE]")
+			require.NotContains(t, body, "answer from second account")
+			require.Equal(t, 1, strings.Count(body, `"error":{`), body)
+		})
+	}
+}

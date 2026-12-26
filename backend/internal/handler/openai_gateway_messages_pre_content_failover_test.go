@@ -86,6 +86,9 @@ type preContentFailoverScenario struct {
 	passthrough    *service.ErrorPassthroughService
 	requestBody    string
 	targetPlatform string
+	path           string
+	usageRepo      service.UsageLogRepository
+	ops            *service.OpsService
 }
 
 type preContentFailoverAccountRepo struct {
@@ -137,7 +140,7 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billingCache.Stop)
 	gateway := service.NewOpenAIGatewayService(
-		repo, nil, nil, nil, nil, nil, nil, cfg, nil, nil,
+		repo, sc.usageRepo, nil, nil, nil, nil, nil, cfg, nil, nil,
 		service.NewBillingService(cfg, nil), nil, billingCache, upstream,
 		&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil,
 	)
@@ -155,6 +158,9 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 		apiKey.Group.Platform = service.PlatformComposite
 	}
 	router := gin.New()
+	if sc.ops != nil {
+		router.Use(OpsErrorLoggerMiddleware(sc.ops))
+	}
 	router.Use(func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
@@ -168,13 +174,18 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 		c.Next()
 	})
 	router.POST("/v1/messages", h.Messages)
+	router.POST("/v1/chat/completions", h.ChatCompletions)
 
 	rec := httptest.NewRecorder()
 	requestBody := sc.requestBody
 	if requestBody == "" {
 		requestBody = `{"model":"gpt-5.4","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"stream":true}`
 	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewBufferString(requestBody))
+	path := sc.path
+	if path == "" {
+		path = "/v1/messages"
+	}
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(requestBody))
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(rec, req)
 	return rec, upstream

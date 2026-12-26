@@ -218,6 +218,12 @@ func anthropicStreamEventIsTerminal(eventName, data string) bool {
 	return gjson.Get(trimmed, "type").String() == "message_stop"
 }
 
+// anthropicStreamDataIsPing reports whether an Anthropic SSE data payload is a
+// ping event, which only keeps the connection alive and carries no output.
+func anthropicStreamDataIsPing(data string) bool {
+	return gjson.Get(data, "type").String() == "ping"
+}
+
 func cloneStringSlice(src []string) []string {
 	if len(src) == 0 {
 		return nil
@@ -889,6 +895,9 @@ type UpstreamFailoverError struct {
 	// output on the staged OpenAI stream path. Forward separately verifies
 	// client context, body replayability and the per-invocation retry limit.
 	ConnectionResetBeforeOutput bool
+	// StreamReadErrorCode is the stable client code for an upstream stream that
+	// broke before any output. ClientMessage holds the matching sanitized text.
+	StreamReadErrorCode string
 }
 
 func (e *UpstreamFailoverError) Error() string {
@@ -1610,9 +1619,6 @@ func (s *GatewayService) getOAuthToken(ctx context.Context, account *Account) (s
 	return accessToken, "oauth", nil
 }
 
-// GetAvailableModels returns the list of models available for a group
-// It aggregates model_mapping keys from all schedulable accounts in the group
-
 // DoGrokNativeResponsesJSON POSTs a non-streaming Responses body to the account's
 // Grok upstream and returns the raw JSON body and response headers. Used by /v1/web_search.
 // Gin-free: UA is always the pinned Grok CLI identity (resolveGrokUpstreamUserAgent ignores inbound).
@@ -1710,8 +1716,6 @@ func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *
 	return s.accountRepo.ListSchedulable(ctx)
 }
 
-// GetAvailableModels uses the same platform pool as OpenAI-compatible scheduling.
-// Group allowlists and channel restrictions still apply after the catalog lookup.
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
 	shared := s.cfg.UsesSharedSimpleModePool() && domain.UsesOpenAIGateway(platform)
 	return s.getAvailableModels(ctx, groupID, platform, shared)
