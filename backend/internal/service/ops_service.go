@@ -222,7 +222,7 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 	}
 
 	if s.openAIGatewayService != nil {
-		publishResponsesHistoryFailover(values[SettingKeyOpenAIResponsesHistoryFailoverEnabled] == "true", &historyEpoch)
+		publishResponsesHistoryFailover(parseResponsesHistoryFailoverEnabled(values), &historyEpoch)
 	}
 	rawBlacklist, hasBlacklist := values[SettingKeyGlobalAccessIPBlacklist]
 	s.refreshGlobalAccessIPBlacklist(rawBlacklist, hasBlacklist)

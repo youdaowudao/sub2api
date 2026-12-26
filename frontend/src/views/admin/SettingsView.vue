@@ -5537,9 +5537,17 @@
                   <label for="openai-responses-history-failover" class="text-sm font-medium text-gray-700 dark:text-gray-300">
                     {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailover") }}
                   </label>
-                  <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                    {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverHint") }}
-                  </p>
+                  <details class="mt-0.5 text-xs text-gray-500 dark:text-gray-400" data-testid="responses-history-details">
+                    <summary class="cursor-pointer">
+                      {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverHint") }}
+                    </summary>
+                    <ul class="mt-2 list-disc space-y-1 pl-4">
+                      <li>{{ t("admin.settings.gatewayForwarding.historyEncrypted") }}</li>
+                      <li>{{ t("admin.settings.gatewayForwarding.historyCompaction") }}</li>
+                      <li>{{ t("admin.settings.gatewayForwarding.historyReplay") }}</li>
+                      <li>{{ t("admin.settings.gatewayForwarding.historyExhaustion") }}</li>
+                    </ul>
+                  </details>
                   <p v-if="historyFailoverSaveUnconfirmed" role="status" class="mt-1 text-xs text-amber-600 dark:text-amber-400">
                     {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnconfirmed") }}
                   </p>

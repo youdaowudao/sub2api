@@ -683,6 +683,14 @@ func completeOpenAIWSHTTPBridgePrewarm(ctx context.Context, model string, writeC
 	return &OpenAIForwardResult{ResponseID: responseID}, nil
 }
 
+// The ingress owns original for the duration of the synchronous bridge call.
+// Do not retain the first frame in the connection context or a retry error.
+type openAIWSBridgeFrame struct {
+	prewarm      bool
+	original     []byte
+	continuation bool
+}
+
 func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	ctx context.Context,
 	c *gin.Context,
@@ -697,9 +705,13 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	grokCacheIdentity string,
 	turn int,
 	writeClientMessage func([]byte) error,
-	localPrewarm ...bool,
+	frames ...openAIWSBridgeFrame,
 ) (*OpenAIForwardResult, error) {
-	prewarm := len(localPrewarm) > 0 && localPrewarm[0]
+	frame := openAIWSBridgeFrame{original: payload}
+	if len(frames) != 0 {
+		frame = frames[0]
+	}
+	prewarm := frame.prewarm
 	if s == nil {
 		return nil, errors.New("service is nil")
 	}
@@ -950,10 +962,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			break
 		}
 
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
 		_ = resp.Body.Close()
-		if !markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil) {
-			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
+		policyHit := markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
+		if !policyHit {
+			policyHit = MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
 		}
 		if resp.StatusCode == http.StatusBadRequest &&
 			extractUpstreamErrorCode(respBody) == openAIWSFallbackReasonInvalidEncryptedContent {
@@ -997,6 +1010,15 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		if upstreamMsg == "" {
 			upstreamMsg = http.StatusText(resp.StatusCode)
+		}
+		if turn == 1 && !frame.continuation && account.Platform != PlatformGrok && resp.StatusCode == http.StatusBadRequest &&
+			!policyHit && readErr == nil && len(respBody) < openAIWSHTTPBridgeErrorBodyLimitBytes &&
+			ctx.Value(openAIWSHistoryKey{}) == true && isCompactionHistoryRejection(resp.StatusCode, respBody, upstreamMsg) &&
+			ctx.Err() == nil && len(frame.original) != 0 && !HasCompactionTriggerInInput(frame.original) &&
+			s.openAIResponsesHistoryReplayable(frame.original) {
+			if failure := s.newHistoryFailover(ctx, c, resp, account, true, respBody, upstreamMsg); failure != nil {
+				return nil, failure
+			}
 		}
 		shouldFailover := s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody)
 		if account.Platform == PlatformGrok {

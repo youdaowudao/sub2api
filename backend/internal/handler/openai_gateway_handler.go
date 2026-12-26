@@ -1359,14 +1359,18 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 						}
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
-					if failoverErr.Reason == service.OpenAIResponsesHistoryFailoverReason {
+					if failoverErr.Reason.IsResponsesHistoryFailure() {
 						historyFailover = true
 					}
 					failedAccountIDs[account.ID] = struct{}{}
 					service.RecordAutoCooldownAbandoned(c.Request.Context(), failoverErr)
+					// Keep the latest compaction rejection for exhaustion. Other errors
+					// retain their existing request-compatibility priority.
 					if lastFailoverErr == nil ||
-						lastFailoverErr.Stage == service.GatewayFailureStageRequestCompatibility ||
-						failoverErr.Stage != service.GatewayFailureStageRequestCompatibility {
+						failoverErr.Reason == service.OpenAICompactionHistoryFailoverReason ||
+						(lastFailoverErr.Reason != service.OpenAICompactionHistoryFailoverReason &&
+							(lastFailoverErr.Stage == service.GatewayFailureStageRequestCompatibility ||
+								failoverErr.Stage != service.GatewayFailureStageRequestCompatibility)) {
 						lastFailoverErr = failoverErr
 					}
 					if failoverErr.Reason == service.OpenAIVideoReadToolUnsupportedReason {
@@ -3334,6 +3338,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	ctx = wsPricingCtx
 	wsPoolDenials := newCompositePoolPlatformDenials()
 	wsPoolRequest := compositePoolAttemptPolicyApplies(c, apiKey)
+	allowWSHistory := !wsPoolRequest && previousResponseID == ""
 
 	for {
 		if ctx.Err() != nil {
@@ -3472,8 +3477,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			selection.Account = latest
 		}
 		if !selection.Acquired {
-			if selection.WaitPlan == nil {
+			closeBusyAccount := func() {
+				if lastFailoverErr != nil && lastFailoverErr.Reason == service.OpenAICompactionHistoryFailoverReason {
+					closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+					return
+				}
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
+			}
+			if selection.WaitPlan == nil {
+				closeBusyAccount()
 				return
 			}
 			fastReleaseFunc, fastAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(
@@ -3487,7 +3499,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return
 			}
 			if !fastAcquired {
-				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
+				closeBusyAccount()
 				return
 			}
 			// 分组利润控制：WS 快速抢槽成功后终检，越线则释放
@@ -4053,6 +4065,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			hooks.InitialPreviousResponseID = previousResponseID
 			hooks.InitialRetryEffort = retryEffort
 			proxyCtx := pkghttputil.WithWSBodyMemorySource(wsAttemptCtx, wsFirstOwner)
+			if allowWSHistory {
+				proxyCtx = h.gatewayService.WithOpenAIWSHistoryFailover(proxyCtx)
+			}
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(proxyCtx, c, wsConn, account, token, wsFirstMessage, hooks)
 			if err == nil {
 				reqLog.Info("openai.websocket_ingress_closed", zap.Int64("account_id", account.ID))
@@ -4081,6 +4096,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						}
 					}
 					oldOwner := wsAttemptOwner
+					// Later turns can be retried by the existing 429 flow in both run modes.
+					// A new proxy loop for that turn must not regain first-frame permission.
+					allowWSHistory = false
 					wsAttemptMessage, wsAttemptOwner = retryPayload, retryOwner
 					retryEffort = service.OpenAIWSRetryEffortFromError(err)
 					oldOwner.Drop()
@@ -4548,7 +4566,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	}
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
-	if failoverErr.Reason == service.OpenAIResponsesHistoryFailoverReason {
+	if failoverErr.Reason.IsResponsesHistoryFailure() {
 		service.MarkOpsRequestScopedError(c, "invalid_request_error")
 		streamStarted = streamStarted || c.Writer.Written()
 		if status, typ, message, matched := failoverErr.ApplyResponsesHistoryRule(c); matched {
@@ -5056,6 +5074,32 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 	if failoverErr != nil {
 		if reason := strings.TrimSpace(string(failoverErr.Reason)); reason != "" {
 			errorCode = reason
+		}
+		if failoverErr.Reason.IsResponsesHistoryFailure() {
+			// The terminal frame is logged separately. Only earlier attempts were recovered.
+			raw, _ := c.Get(service.OpsUpstreamErrorsKey)
+			events, _ := raw.([]*service.OpsUpstreamErrorEvent)
+			if n := len(events); n > 0 && events[n-1] != nil && events[n-1].Reason == errorCode {
+				events[n-1].SkipMonitoring = true
+			}
+			errorType = gjson.GetBytes(failoverErr.ResponseBody, "error.type").String()
+			message = service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody)
+			service.MarkOpsRequestScopedError(c, errorType)
+			service.MarkOpsStreamErrorValue(c, service.OpsStreamError{
+				ErrType: errorType, Code: errorCode, Message: message,
+				IntendedStatus: http.StatusBadRequest, RequestScoped: true,
+			})
+			if conn != nil {
+				frame, _ := json.Marshal(gin.H{
+					"type": "error", "sequence_number": 0, "status": http.StatusBadRequest,
+					"error": gin.H{"type": errorType, "code": errorCode, "message": message},
+				})
+				ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+				_ = conn.Write(ctx, coderws.MessageText, frame)
+				cancel()
+				closeOpenAIClientWS(conn, coderws.StatusNormalClosure, "history unavailable")
+			}
+			return
 		}
 		if failoverErr.Stage == service.GatewayFailureStageAccountAuth {
 			intendedStatus = http.StatusServiceUnavailable

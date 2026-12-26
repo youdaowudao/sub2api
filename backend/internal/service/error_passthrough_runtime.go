@@ -103,12 +103,15 @@ func applyErrorPassthroughRuleDetailed(
 		return status, errType, errMsg, nil, false
 	}
 
-	status = upstreamStatus
+	return applyMatchedErrorPassthroughRule(c, rule, upstreamStatus, extractMessage(responseBody))
+}
+
+func applyMatchedErrorPassthroughRule(c *gin.Context, rule *model.ErrorPassthroughRule, upstreamStatus int, errMsg string) (int, string, string, *model.ErrorPassthroughRule, bool) {
+	status := upstreamStatus
 	if !rule.PassthroughCode && rule.ResponseCode != nil {
 		status = *rule.ResponseCode
 	}
 
-	errMsg = extractMessage(responseBody)
 	if !rule.PassthroughBody && rule.CustomMessage != nil {
 		errMsg = *rule.CustomMessage
 	}
@@ -119,6 +122,6 @@ func applyErrorPassthroughRuleDetailed(
 	}
 
 	// 与现有 failover 场景保持一致：命中规则时统一返回 upstream_error。
-	errType = "upstream_error"
+	errType := "upstream_error"
 	return status, errType, errMsg, rule, true
 }
