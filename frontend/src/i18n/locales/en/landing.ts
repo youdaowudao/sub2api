@@ -198,7 +198,23 @@ export default {
     qualified: 'Ready to create your site',
     pausedAll: 'Partner sites have been paused by the main site.'
   },
+  toolDistribution: {
+    title: 'Tool distribution',
+    ownerHelp: 'Share these packages with your customers. All sites use the same binaries.',
+    adminHelp: 'Use HTTPS URLs. Owners can distribute packages. The script URL generates a Windows command. Use [host] for the site domain. Leave unused fields empty.',
+    windows: 'Setup helper · Windows',
+    mac: 'Setup helper · Mac',
+    image_windows: 'Image tool · Windows',
+    image_mac: 'Image tool · Mac',
+    codex_scripts: 'Main site Codex setup and restore scripts directory (HTTPS)',
+    helper_script: 'Setup helper PowerShell script URL',
+    copy: 'Copy PowerShell command'
+  },
   community: {
+    contactName: 'Site contact',
+    guide_url: 'Tutorial home URL',
+    imageHelp: 'Upload a PNG, JPG, GIF or WebP up to 300 KB, or enter an image URL.',
+    scanToAdd: 'Scan to add',
     settings: 'Site branding',
     notice: 'These details are public. Clearing the contact also hides help and reward messages. The signup message is independent.',
     kind: 'Contact method',

@@ -799,7 +799,7 @@ const currentFiles = computed((): FileConfig[] => {
         return [{
           path: t('keys.useKeyModal.antigravityApp.environment'),
           content: [
-            'AGY_LLM_GATEWAY_URL=https://api.usegoodai.com',
+            `AGY_LLM_GATEWAY_URL=${baseRoot}`,
             `AGY_LLM_GATEWAY_API_KEY=${apiKey}`,
             'AGY_LLM_GATEWAY_WIRE_PROTOCOL=genai',
             'AGY_LLM_GATEWAY_MODELS=gemini-2.5-flash'

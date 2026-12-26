@@ -7,12 +7,6 @@ export const streamModels = {
   right: ['DeepSeek', 'Grok', 'Kimi', 'MiniMax']
 } as const
 
-/** 仪表盘「快速开始」：固定的助手命令与文档首页；命令不含密钥 */
-export const quickConnect = {
-  helperCommand: 'irm https://docs.usegoodai.com/install/helper.ps1 | iex',
-  docsHome: 'https://docs.usegoodai.com/'
-} as const
-
 /** 收起横条右侧的小提示：顺序就是轮换顺序，action 为可选的跳转或弹窗 */
 export const quickStartTips = [
   { id: 'invite', to: '/affiliate' },

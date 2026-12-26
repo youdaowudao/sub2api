@@ -427,6 +427,8 @@ type PublicSettings struct {
 	APIBaseURL                          string                      `json:"api_base_url"`
 	ContactInfo                         string                      `json:"contact_info"`
 	SiteBrand                           *service.SiteBrand          `json:"site_brand"`
+	HelperScript                        string                      `json:"helper_script,omitempty"`
+	CodexScripts                        string                      `json:"codex_scripts,omitempty"`
 	PartnerCustomer                     bool                        `json:"partner_customer"`
 	PartnerEnabled                      bool                        `json:"partner_enabled"`
 	DocURL                              string                      `json:"doc_url"`

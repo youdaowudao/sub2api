@@ -25,8 +25,26 @@ func PartnerClientIP(ctx context.Context) string {
 	return ip
 }
 
+// ToolDownloads belongs to the platform. Only the script URL is used on customer pages.
+type ToolDownloads struct {
+	Windows      string `json:"windows,omitempty"`
+	Mac          string `json:"mac,omitempty"`
+	ImageWindows string `json:"image_windows,omitempty"`
+	ImageMac     string `json:"image_mac,omitempty"`
+	CodexScripts string `json:"codex_scripts,omitempty"`
+	HelperScript string `json:"helper_script,omitempty"`
+}
+
+func (tools *ToolDownloads) ScriptURL() string {
+	if tools == nil {
+		return ""
+	}
+	return tools.HelperScript
+}
+
 type PartnerPolicy struct {
 	GroupOffers map[int64]bool `json:"group_offers,omitempty"`
+	Tools       *ToolDownloads `json:"tools,omitempty"`
 	Enabled     bool           `json:"enabled"`
 	MinRecharge float64        `json:"min_recharge"`
 	MinDays     int            `json:"min_days"`
@@ -36,6 +54,14 @@ func (p PartnerPolicy) Validate() error {
 	for id := range p.GroupOffers {
 		if id < 1 {
 			return errors.New("partner_policy: invalid group ID")
+		}
+	}
+	if tools := p.Tools; tools != nil {
+		for _, address := range []string{tools.Windows, tools.Mac, tools.ImageWindows, tools.ImageMac, tools.HelperScript, tools.CodexScripts} {
+			address = strings.ReplaceAll(address, "[host]", "example.org")
+			if address != "" && (!strings.HasPrefix(address, "https://") || !validBrandURL(address, false) || strings.ContainsAny(address, "{}[]")) {
+				return errors.New("partner_policy: use an HTTPS tool address")
+			}
 		}
 	}
 	if p.MinRecharge < 0 || math.IsNaN(p.MinRecharge) || math.IsInf(p.MinRecharge, 0) || p.MinDays < 0 {
@@ -163,6 +189,9 @@ func (s *PartnerService) Workspace(ctx context.Context, ownerID int64, create bo
 	}
 	if err != nil {
 		return nil, err
+	}
+	if result.Site == nil {
+		result.Policy.Tools = nil
 	}
 	return result, nil
 }

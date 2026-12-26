@@ -804,7 +804,9 @@ describe('custom page open button', () => {
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(wrapper.find('.custom-open-fab').exists()).toBe(false)
     expect(fetchPage).not.toHaveBeenCalled()
-    expect(wrapper.findAll('#windows-command')).toHaveLength(1)
+    expect(wrapper.find('#windows-command').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('SITE_INSTALL_BASE')
+    expect(wrapper.find('.s2o-quick-start h1').text()).toBe('快速开始')
   })
 
   it.each([

@@ -392,6 +392,8 @@ type PublicSettings struct {
 	APIBaseURL                          string
 	ContactInfo                         string
 	SiteBrand                           *SiteBrand
+	HelperScript                        string
+	CodexScripts                        string
 	PartnerCustomer                     bool
 	PartnerEnabled                      bool
 	DocURL                              string

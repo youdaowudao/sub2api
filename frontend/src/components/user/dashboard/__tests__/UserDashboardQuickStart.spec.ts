@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import UserDashboardQuickStart from '../UserDashboardQuickStart.vue'
 import zh from '@/i18n/locales/zh/dashboard'
-import { buildQuickConnectLink, canQuickImport, currentTipIndex, importAppForGroup, quickConnect, quickStartTips } from '@/features/brand/config'
+import { buildQuickConnectLink, canQuickImport, currentTipIndex, importAppForGroup, quickStartTips } from '@/features/brand/config'
 import { nextTestKeyName, pickFirstGptGroup } from '@/features/brand/quickKey'
 
 const { list, create, getKeyById, getPublicSettings, getAvailable, showSuccess, showError, copyToClipboard, settings, push } = vi.hoisted(() => ({
@@ -15,7 +15,7 @@ const { list, create, getKeyById, getPublicSettings, getAvailable, showSuccess, 
   showSuccess: vi.fn(),
   showError: vi.fn(),
   copyToClipboard: vi.fn().mockResolvedValue(true),
-  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; site_brand?: import('@/types').SiteBrand; redeem_page_enabled?: boolean } | null }
+  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; doc_url?: string; helper_script?: string; site_brand?: import('@/types').SiteBrand; redeem_page_enabled?: boolean } | null }
 }))
 
 vi.mock('@/api/keys', () => ({ keysAPI: { list, create, getById: getKeyById } }))
@@ -61,6 +61,8 @@ beforeEach(() => {
   localStorage.clear()
   settings.value = {
     payment_enabled: true,
+    doc_url: 'https://guide.example/',
+    helper_script: 'https://cdn.example/[host]/helper.ps1',
     site_brand: {
       kind: 'qq_group', account: '12345678', link: 'https://example.org/join', qr_url: '/qr.png',
       group_file_url: '/group-file.png', help: 'Site help', reward: 'Site reward'
@@ -164,15 +166,19 @@ describe('quick start panel', () => {
     expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
   })
 
-  it('keeps top-up and tutorials usable when contact and promotions are blank', async () => {
+  it('keeps top-up and connection usable when optional settings are blank', async () => {
     settings.value = { payment_enabled: true }
     const w = await panel()
     for (const id of ['header-help', 'reward', 'group-lead', 'qq-copy', 'qq-scan']) {
       expect(w.find('[data-testid="quick-start-' + id + '"]').exists()).toBe(false)
     }
-    expect(w.get('[data-testid="quick-start-tutorial"]').attributes('href')).toBe(quickConnect.docsHome)
+    for (const id of ['tutorial', 'helper-help', 'install']) {
+      expect(w.find('[data-testid="quick-start-' + id + '"]').exists()).toBe(false)
+    }
+    expect(w.find('[data-testid="auto-connect-entry"]').exists()).toBe(true)
+    expect(w.text()).not.toMatch(/\{[^}]+\}|undefined|null|usegoodai\.com/i)
     expect(w.get('[data-testid="quick-start-recharge"]').exists()).toBe(true)
-    expect(w.get('[data-testid="quick-start-import-lead"]').text()).toContain('selectAgentsDirect')
+    expect(w.get('[data-testid="quick-start-import-lead"]').text()).toContain('helperIntro')
     await w.get('[data-testid="quick-start-collapse"]').trigger('click')
     expect(w.find('[data-testid="quick-start-copy-qq"]').exists()).toBe(false)
     expect(w.get('[data-testid="quick-start-expand"]').exists()).toBe(true)
@@ -193,7 +199,7 @@ describe('quick start panel', () => {
     expect(connect.get('[data-testid="quick-start-group-join"] img').attributes('src')).toBe('/brand/qq-penguin.png')
     const links = connect.get('[data-testid="quick-start-install"]').findAll('a')
     expect(links.map(link => link.attributes('href'))).toEqual([
-      'https://docs.usegoodai.com/codex/', 'https://docs.usegoodai.com/claude/desktop', 'https://docs.usegoodai.com/clients/antigravity'
+      'https://guide.example/codex/', 'https://guide.example/claude/desktop', 'https://guide.example/clients/antigravity'
     ])
     expect(links.every(link => link.attributes('target') === '_blank')).toBe(true)
     const toggle = connect.get('[data-testid="quick-start-connect-pictures-toggle"]')
@@ -270,7 +276,7 @@ describe('quick start panel', () => {
 })
 
 describe('PowerShell helper instructions', () => {
-  const command = quickConnect.helperCommand
+  const command = "irm 'https://cdn.example/" + window.location.hostname + "/helper.ps1' | iex"
 
   it.each(['quick-start-helper-command', 'quick-start-helper-copy'])('copies the exact command and toast message when clicking %s', async (testId) => {
     const w = await panel()

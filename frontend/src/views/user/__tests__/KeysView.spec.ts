@@ -477,6 +477,16 @@ describe('user KeysView column settings', () => {
     }
   })
 
+  it('keeps automatic connection beside create, including when the key list is empty', async () => {
+    const w = await mountView()
+    const actions = w.get('[data-testid="key-connect-actions"]')
+    const open = actions.get('[data-testid="auto-connect-entry"]')
+    const create = actions.get('[data-tour="keys-create-btn"]')
+    expect(open.element.nextElementSibling).toBe(create.element)
+    expect(open.attributes('type')).toBe('button')
+    w.unmount()
+  })
+
   it('uses the default API key columns with low-frequency columns hidden', async () => {
     const wrapper = await mountView()
 

@@ -20,12 +20,12 @@
           <rect width="5" height="5" x="3" y="16" rx="1" />
           <path d="M21 16h-3a2 2 0 0 0-2 2v3M21 21v.01M12 7v3a2 2 0 0 1-2 2H7M3 12h.01M12 3h.01M12 16v.01M16 12h1M21 12v.01M12 21v-1" />
         </svg>
-        {{ t('community.scanToJoin') }}
+        {{ contact.scanText }}
       </button>
+      <a v-if="contact.link" class="qq-pill" :href="contact.link" target="_blank" rel="noopener noreferrer" data-testid="qq-link">
+        {{ t('community.openLink') }}
+      </a>
     </div>
-    <a v-if="contact.link" class="qq-pill" :href="contact.link" target="_blank" rel="noopener noreferrer" data-testid="qq-link">
-      {{ t('community.openLink') }}
-    </a>
     <QqGroupDialog v-if="contact.qr" :brand="brand" :show="showDialog" @close="showDialog = false" />
   </div>
 </template>
@@ -81,6 +81,8 @@ const showDialog = ref(false)
 }
 
 .qq-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1 1 auto;
 }
 
@@ -97,12 +99,13 @@ const showDialog = ref(false)
   line-height: 1.2;
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   color: #0b1220;
 }
 
 .qq-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-left: auto;
 }

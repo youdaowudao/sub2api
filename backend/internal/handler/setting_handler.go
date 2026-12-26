@@ -76,6 +76,8 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		APIBaseURL:                          settings.APIBaseURL,
 		ContactInfo:                         settings.ContactInfo,
 		SiteBrand:                           settings.SiteBrand,
+		HelperScript:                        settings.HelperScript,
+		CodexScripts:                        settings.CodexScripts,
 		PartnerCustomer:                     settings.PartnerCustomer,
 		PartnerEnabled:                      settings.PartnerEnabled,
 		DocURL:                              settings.DocURL,

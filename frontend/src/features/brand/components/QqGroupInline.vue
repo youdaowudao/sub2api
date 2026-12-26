@@ -21,7 +21,7 @@
       <div v-if="contact.welcome" class="qq-line2">{{ contact.welcome }}</div>
     </div>
     <button v-if="contact.qr" type="button" class="qq-scan" data-testid="qq-scan" @click="showDialog = true">
-      {{ t('community.scanToJoin') }}
+      {{ contact.scanText }}
     </button>
     <a v-if="contact.link" class="qq-scan" :href="contact.link" target="_blank" rel="noopener noreferrer" data-testid="qq-link">
       {{ t('community.openLink') }}
@@ -47,6 +47,7 @@ const showDialog = ref(false)
 <style scoped>
 .qq-inline {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin-top: 16px;
@@ -81,7 +82,7 @@ const showDialog = ref(false)
 .qq-line1 {
   font-size: 14px;
   color: #334155;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .qq-join {
@@ -106,6 +107,7 @@ const showDialog = ref(false)
 }
 
 .qq-line2 {
+  overflow-wrap: anywhere;
   margin-top: 2px;
   font-size: 13px;
   font-weight: 650;
@@ -145,6 +147,7 @@ const showDialog = ref(false)
 
 .dark .qq-num:hover,
 .dark .qq-line2 {
+  overflow-wrap: anywhere;
   color: #5eead4;
 }
 
@@ -162,8 +165,8 @@ const showDialog = ref(false)
     gap: 10px;
   }
 
-  .qq-join {
-    display: none;
+  .qq-body {
+    flex: 1 1 110px;
   }
 }
 </style>

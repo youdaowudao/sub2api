@@ -23,7 +23,8 @@
       <nav class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 sm:gap-4">
         <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           <img
-            :src="siteLogo || '/logo.svg'"
+            v-if="siteLogo"
+            :src="siteLogo"
             alt="Logo"
             class="h-8 w-8 shrink-0 rounded-lg object-contain sm:h-9 sm:w-9"
           />
@@ -102,7 +103,7 @@ const appStore = useAppStore()
 // Site settings may arrive after the first render.
 const siteName = computed(() => appStore.cachedPublicSettings?.site_name || appStore.siteName || 'Sub2API')
 const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
-const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || 'AI API Gateway Platform')
+const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle?.trim() || '')
 const docUrl = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || ''))
 const homeContent = computed(() => appStore.cachedPublicSettings?.home_content || '')
 const hasHomeContent = computed(() => homeContent.value.trim().length > 0)
