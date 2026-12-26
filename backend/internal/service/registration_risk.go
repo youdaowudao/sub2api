@@ -267,10 +267,11 @@ func (s *AuthService) verifyRegistrationSendCaptcha(ctx context.Context, input O
 // query is performed during account creation: the repository's atomic registration
 // statement decides whether another successful signup occurred in the rolling window.
 type registrationAttempt struct {
-	policy       *registrationPolicy
-	network      RegistrationNetwork
-	dualVerified bool
-	codeErr      error
+	policy        *registrationPolicy
+	network       RegistrationNetwork
+	dualVerified  bool
+	emailVerified bool
+	codeErr       error
 }
 
 func WithRegistrationActivity(ctx context.Context, ip string, dualVerified, enabled bool) context.Context {
@@ -455,6 +456,7 @@ func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPo
 	if err := ensureRiskHuman(); err != nil {
 		return a, err
 	}
+	a.emailVerified = true
 	a.dualVerified = riskEvidence && riskConfigErr == nil && currentHumanVerified
 	return a, nil
 }

@@ -298,6 +298,8 @@ type RateLimitCacheInvalidator interface {
 }
 
 type APIKeyService struct {
+	realtimeMu                sync.Mutex
+	realtimeWatchers          map[string]map[chan struct{}]struct{}
 	apiKeyRepo                APIKeyRepository
 	userRepo                  UserRepository
 	groupRepo                 GroupRepository
@@ -487,17 +489,29 @@ func (s *APIKeyService) incrementAPIKeyErrorCount(ctx context.Context, userID in
 	_ = s.cache.IncrementCreateAttemptCount(ctx, userID)
 }
 
+// Key management uses the same authorization facts as the gateway. Session
+// and billing user lookups keep their original projection.
+func (s *APIKeyService) keyUser(ctx context.Context, userID int64) (*User, error) {
+	if repo, ok := s.userRepo.(interface {
+		GetUserForAPIKey(context.Context, int64) (*User, error)
+	}); ok {
+		return repo.GetUserForAPIKey(ctx, userID)
+	}
+	return s.userRepo.GetByID(ctx, userID)
+}
+
 // canUserBindGroup 检查用户是否可以绑定指定分组
 // 对于订阅类型分组：检查用户是否有有效订阅
 // 对于标准类型分组：使用原有的 AllowedGroups 和 IsExclusive 逻辑
 func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group *Group) bool {
-	// 订阅类型分组：需要有效订阅
-	if group.IsSubscriptionType() {
-		_, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, user.ID, group.ID)
-		return err == nil // 有有效订阅则允许
+	if !user.CanUseKeyGroup(group) {
+		return false
 	}
-	// 标准类型分组：使用原有逻辑
-	return user.CanBindGroup(group.ID, group.IsExclusive)
+	if !group.IsSubscriptionType() {
+		return true
+	}
+	_, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, user.ID, group.ID)
+	return err == nil
 }
 
 // Create 创建API Key
@@ -506,7 +520,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		return nil, err
 	}
 	// 验证用户存在
-	user, err := s.userRepo.GetByID(ctx, userID)
+	user, err := s.keyUser(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)
 	}
@@ -536,6 +550,8 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		if !s.canUserBindGroup(ctx, user, group) {
 			return nil, ErrGroupNotAllowed
 		}
+	} else if !user.CanUseKeyGroup(nil) {
+		return nil, ErrGroupNotAllowed
 	}
 
 	var key string
@@ -856,7 +872,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 
 	if req.GroupID != nil {
 		// 验证分组权限
-		user, err := s.userRepo.GetByID(ctx, userID)
+		user, err := s.keyUser(ctx, userID)
 		if err != nil {
 			return nil, fmt.Errorf("get user: %w", err)
 		}
@@ -871,6 +887,9 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		}
 
 		apiKey.GroupID = req.GroupID
+		if user.IsEnterpriseMember() {
+			apiKey.Group = group
+		}
 		fields.GroupID = true
 	}
 
@@ -1086,7 +1105,7 @@ func (s *APIKeyService) GetBillingGroupInfo(ctx context.Context, groupID int64, 
 // - 订阅类型分组：用户有有效订阅的
 func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([]Group, error) {
 	// 获取用户信息
-	user, err := s.userRepo.GetByID(ctx, userID)
+	user, err := s.keyUser(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)
 	}
@@ -1097,16 +1116,15 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
 
-	// 获取用户的所有有效订阅
-	activeSubscriptions, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("list active subscriptions: %w", err)
-	}
-
-	// 构建订阅分组 ID 集合
 	subscribedGroupIDs := make(map[int64]bool)
-	for _, sub := range activeSubscriptions {
-		subscribedGroupIDs[sub.GroupID] = true
+	if !user.IsEnterpriseMember() {
+		activeSubscriptions, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("list active subscriptions: %w", err)
+		}
+		for _, sub := range activeSubscriptions {
+			subscribedGroupIDs[sub.GroupID] = true
+		}
 	}
 
 	// 过滤出用户有权限的分组
@@ -1122,12 +1140,7 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 
 // CanUserBindGroupFromSnapshot 内部方法，检查用户是否可以绑定分组（使用预加载的订阅数据）
 func CanUserBindGroupFromSnapshot(user *User, group *Group, subscribedGroupIDs map[int64]bool) bool {
-	// 订阅类型分组：需要有效订阅
-	if group.IsSubscriptionType() {
-		return subscribedGroupIDs[group.ID]
-	}
-	// 标准类型分组：使用原有逻辑
-	return user.CanBindGroup(group.ID, group.IsExclusive)
+	return user.CanUseKeyGroup(group) && (!group.IsSubscriptionType() || subscribedGroupIDs[group.ID])
 }
 
 func (s *APIKeyService) SearchAPIKeys(ctx context.Context, userID int64, keyword string, limit int) ([]APIKey, error) {
@@ -1164,6 +1177,28 @@ func (s *APIKeyService) GetUserGroupVisibilityFromAuth(ctx context.Context, user
 		allowed[sub.GroupID] = struct{}{}
 	}
 	return allowed, restrictPublicGroups, nil
+}
+
+// MemberGroupPrices supplies both the viewer's visible groups and the company
+// overrides for that subset. A missing override means the group default applies.
+func (s *APIKeyService) MemberGroupPrices(ctx context.Context, memberID, companyID int64) (map[int64]struct{}, map[int64]float64, error) {
+	repo, ok := s.userRepo.(EnterpriseRepository)
+	if !ok {
+		return nil, nil, ErrServiceUnavailable
+	}
+	groups, err := repo.EnterpriseMemberGroups(ctx, memberID, companyID)
+	if err != nil {
+		return nil, nil, err
+	}
+	visible := make(map[int64]struct{}, len(groups))
+	rates := make(map[int64]float64)
+	for _, group := range groups {
+		visible[group.ID] = struct{}{}
+		if group.Rate != nil {
+			rates[group.ID] = *group.Rate
+		}
+	}
+	return visible, rates, nil
 }
 
 // GetUserGroupRates 获取用户的专属分组倍率配置

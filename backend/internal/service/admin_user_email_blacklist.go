@@ -12,7 +12,7 @@ const MaxBatchDisableUsers = MaxRegistrationEmailBlacklistSize
 
 // UserEmailBlacklistRepository 是精确邮箱黑名单关联已注册用户所需的仓储能力。
 type UserEmailBlacklistRepository interface {
-	// ListActiveUsersByEmailAliasProbeKeys 返回未删除、状态为 active、非管理员且邮箱折叠后
+	// ListActiveUsersByEmailAliasProbeKeys 返回未删除、处于使用中或仅由企业停用、非管理员且邮箱折叠后
 	// 命中任一 EmailAliasProbeKey 的用户。结果会过度匹配，调用方需按收件箱身份复核。
 	ListActiveUsersByEmailAliasProbeKeys(ctx context.Context, keys []string) ([]User, error)
 	// BatchDisableUsers 把未删除、非管理员且尚未禁用的用户置为 disabled，并在同一事务内吊销这些用户的
@@ -70,7 +70,7 @@ func (s *adminServiceImpl) FindActiveUsersByBlacklistedEmails(ctx context.Contex
 	return matched, nil
 }
 
-// BatchDisableUsers 批量禁用普通用户（管理员与已禁用用户跳过），返回实际禁用的人数。
+// BatchDisableUsers 批量禁用普通用户，企业成员可叠加主站限制。
 func (s *adminServiceImpl) BatchDisableUsers(ctx context.Context, userIDs []int64) (int, error) {
 	cleaned := make([]int64, 0, len(userIDs))
 	seen := make(map[int64]struct{}, len(userIDs))

@@ -147,7 +147,28 @@ func (h *UserHandler) SaveEnterpriseMember(c *gin.Context) {
 		}
 		input.EnterpriseSettings.Groups = &ids
 	}
-	if err := h.userService.SaveEnterpriseMember(c.Request.Context(), enterpriseActor(c), id, input.EnterpriseSettings); err != nil {
+	spending, err := h.userService.SaveEnterpriseMember(c.Request.Context(), enterpriseActor(c), id, input.EnterpriseSettings)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, spending)
+}
+
+func (h *UserHandler) SetEnterpriseMemberStatus(c *gin.Context) {
+	repo, actor := h.enterprise(c, true)
+	if repo == nil {
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	var input struct {
+		Suspended *bool `json:"suspended" binding:"required"`
+	}
+	if err != nil || id <= 0 || c.ShouldBindJSON(&input) != nil {
+		response.ErrorFrom(c, service.ErrEnterpriseConfig)
+		return
+	}
+	if err := repo.SetEnterpriseMemberSuspended(c.Request.Context(), actor, id, *input.Suspended); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}

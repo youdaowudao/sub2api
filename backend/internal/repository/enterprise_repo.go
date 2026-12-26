@@ -114,14 +114,19 @@ func (r *userRepository) withEnterpriseLock(ctx context.Context, company int64, 
 const enterpriseManagers = `SELECT 1 FROM users a WHERE a.id=$2 AND a.enterprise_id=$1
  AND a.enterprise_role IN ('owner','admin') AND a.status='active' AND a.deleted_at IS NULL`
 
-const enterpriseRemaining = `e.concurrency_limit - COALESCE((
+const enterpriseAllocated = `COALESCE((
  SELECT sum(COALESCE(NULLIF(m.concurrency,0), e.member_concurrency))
  FROM users u JOIN enterprise_members m ON m.user_id=u.id
  WHERE u.enterprise_id=e.owner_id AND u.deleted_at IS NULL AND u.id<>e.owner_id
  ),0)`
 
+const enterpriseRemaining = `e.concurrency_limit - ` + enterpriseAllocated
+
 const enterprisePerson = `jsonb_build_object('id',u.id,'email',u.email,'role',u.enterprise_role,
+ 'suspended_by_company',COALESCE(m.suspended_by_company,false),
+ 'site_disabled',u.status='disabled' AND (m.site_disabled OR NOT COALESCE(m.suspended_by_company,false)),
  'status',u.status,'total_limit',m.total_limit,'daily_limit',m.daily_limit,
+ 'daily_used',` + enterpriseDailyUsed + `,'total_used',` + enterpriseTotalUsed + `,'held',COALESCE(m.held,0),
  'monthly_reset',COALESCE(m.monthly_reset,true),'concurrency',COALESCE(m.concurrency,0),
  'effective',CASE WHEN u.id=e.owner_id THEN remaining ELSE COALESCE(NULLIF(m.concurrency,0),e.member_concurrency) END,
  'group_ids',m.group_ids,'group_names',CASE WHEN m.group_ids IS NOT NULL THEN (
@@ -133,6 +138,8 @@ func (r *userRepository) EnterpriseSummary(ctx context.Context, actor service.En
  SELECT e.*, ` + enterpriseRemaining + ` AS remaining FROM enterprises e WHERE e.owner_id=$1
  )
  SELECT jsonb_build_object('name',e.name,'created_at',e.created_at,'member_default',e.member_concurrency,
+   'company_disabled',e.company_disabled,'owner_api_disabled',u.id=e.owner_id AND e.owner_api_disabled,
+   'login_required',e.login_required,
    'self',` + enterprisePerson + `) ||
    CASE WHEN u.enterprise_role IN ('owner','admin') THEN
     jsonb_build_object('owner_email',owner.email,'balance',owner.balance,'frozen',owner.frozen_balance,
@@ -141,9 +148,10 @@ func (r *userRepository) EnterpriseSummary(ctx context.Context, actor service.En
       SELECT enterprise_role role, count(*) n FROM users WHERE enterprise_id=e.owner_id AND deleted_at IS NULL GROUP BY enterprise_role
      ) totals))
    ELSE jsonb_build_object('group_facts',(SELECT COALESCE(jsonb_agg(jsonb_build_object(
-   'id',g.id,'name',g.name,'platform',g.platform,'exclusive',g.is_exclusive,'subscription',g.subscription_type,
-   'restricted',owner.restrict_public_groups,'allowed',` + groupAllowed + `,'subscribed',` + groupSubscribed + `) ORDER BY g.sort_order,g.id),'[]'::jsonb)
-   FROM groups g WHERE g.deleted_at IS NULL AND g.status='active' AND (m.group_ids IS NULL OR g.id=ANY(m.group_ids)))) END
+   'id',g.id,'name',g.name,'platform',g.platform,'exclusive',g.is_exclusive,
+   'restricted',owner.restrict_public_groups,'allowed',` + groupAllowed + `) ORDER BY g.sort_order,g.id),'[]'::jsonb)
+   FROM groups g WHERE g.deleted_at IS NULL AND g.status='active' AND g.subscription_type<>'subscription'
+   AND (m.group_ids IS NULL OR g.id=ANY(m.group_ids)))) END
  FROM company e JOIN users u ON u.enterprise_id=e.owner_id AND u.id=$2
  JOIN users owner ON owner.id=e.owner_id AND owner.deleted_at IS NULL
  LEFT JOIN enterprise_members m ON m.user_id=u.id
@@ -183,6 +191,7 @@ func (r *userRepository) EnterpriseMembers(ctx context.Context, actor service.En
  AND ($6::bigint=0 OR m.group_ids IS NULL OR $6=ANY(m.group_ids))
  )
  SELECT jsonb_build_object('name',name,'member_default',member_concurrency,'remaining',remaining,
+ 'company_disabled',company_disabled,'owner_api_disabled',owner_id=$2 AND owner_api_disabled,
  'total',(SELECT count(*) FROM filtered),
  'items',COALESCE((SELECT jsonb_agg(person ORDER BY id) FROM (SELECT * FROM filtered ORDER BY id LIMIT $7 OFFSET $8) p),'[]'::jsonb))
  FROM company`
@@ -195,49 +204,56 @@ func (r *userRepository) EnterpriseMembers(ctx context.Context, actor service.En
 }
 
 const groupAllowed = `EXISTS(SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=owner.id AND ug.group_id=g.id)`
-const groupSubscribed = `EXISTS(SELECT 1 FROM user_subscriptions s WHERE s.user_id=owner.id AND s.group_id=g.id AND s.deleted_at IS NULL AND s.status='active' AND s.expires_at>now())`
 
 type enterpriseGroupFact struct {
 	service.EnterpriseGroup
-	Exclusive, Restricted, Allowed, Subscribed bool
-	Subscription                               string
+	Exclusive, Restricted, Allowed bool
 }
 
 func visibleEnterpriseGroups(facts []enterpriseGroupFact) []service.EnterpriseGroup {
 	groups := make([]service.EnterpriseGroup, 0, len(facts))
 	var owner service.User
-	subscriptions := map[int64]bool{}
 	for _, fact := range facts {
 		owner.RestrictPublicGroups = fact.Restricted
 		if fact.Allowed {
 			owner.AllowedGroups = append(owner.AllowedGroups, fact.ID)
 		}
-		if fact.Subscribed {
-			subscriptions[fact.ID] = true
-		}
-		group := service.Group{ID: fact.ID, IsExclusive: fact.Exclusive, SubscriptionType: fact.Subscription}
-		if service.CanUserBindGroupFromSnapshot(&owner, &group, subscriptions) {
+		if owner.CanBindGroup(fact.ID, fact.Exclusive) {
 			groups = append(groups, fact.EnterpriseGroup)
 		}
 	}
 	return groups
 }
 
-// Fetch only the facts used by the same binding rule as the Key editor.
 func (r *userRepository) EnterpriseGroups(ctx context.Context, actor service.EnterpriseIdentity, ids []int64) ([]service.EnterpriseGroup, error) {
+	return r.enterpriseGroups(ctx, actor, ids, false)
+}
+
+// A manager can assign company groups, but can only use and see prices for
+// their own permitted groups. Resolve those prices in the same query.
+func (r *userRepository) EnterpriseMemberGroups(ctx context.Context, memberID, companyID int64) ([]service.EnterpriseGroup, error) {
+	return r.enterpriseGroups(ctx, service.EnterpriseIdentity{UserID: memberID, CompanyID: companyID}, nil, true)
+}
+
+func (r *userRepository) enterpriseGroups(ctx context.Context, actor service.EnterpriseIdentity, ids []int64, forMember bool) ([]service.EnterpriseGroup, error) {
 	exec, err := r.userProfileIdentitySQL(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := exec.QueryContext(ctx, `SELECT g.id,g.name,g.platform,g.is_exclusive,g.subscription_type,owner.restrict_public_groups,
- `+groupAllowed+`,`+groupSubscribed+`
+	price := "NULL::numeric"
+	if forMember {
+		price = `(SELECT rate_multiplier FROM user_group_rate_multipliers WHERE user_id=owner.id AND group_id=g.id)`
+	}
+	rows, err := exec.QueryContext(ctx, `SELECT g.id,g.name,g.platform,g.is_exclusive,owner.restrict_public_groups,
+ `+groupAllowed+`,`+price+`
  FROM users owner JOIN users actor ON actor.enterprise_id=owner.id AND actor.id=$2 AND actor.deleted_at IS NULL AND actor.status='active'
  LEFT JOIN enterprise_members m ON m.user_id=actor.id
- JOIN groups g ON g.deleted_at IS NULL AND g.status='active'
+ JOIN groups g ON g.deleted_at IS NULL AND g.status='active' AND g.subscription_type<>'subscription'
  WHERE owner.id=$1 AND owner.deleted_at IS NULL AND owner.enterprise_role='owner'
  AND ($3::bigint[] IS NULL OR g.id=ANY($3))
- AND (actor.enterprise_role IN ('owner','admin') OR m.group_ids IS NULL OR g.id=ANY(m.group_ids))
- ORDER BY g.sort_order,g.id`, actor.CompanyID, actor.UserID, pq.Array(ids))
+ AND (NOT $4::boolean OR m.user_id IS NOT NULL)
+ AND ((NOT $4::boolean AND actor.enterprise_role IN ('owner','admin')) OR m.group_ids IS NULL OR g.id=ANY(m.group_ids))
+ ORDER BY g.sort_order,g.id`, actor.CompanyID, actor.UserID, pq.Array(ids), forMember)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +261,7 @@ func (r *userRepository) EnterpriseGroups(ctx context.Context, actor service.Ent
 	var facts []enterpriseGroupFact
 	for rows.Next() {
 		var fact enterpriseGroupFact
-		if err := rows.Scan(&fact.ID, &fact.Name, &fact.Platform, &fact.Exclusive, &fact.Subscription, &fact.Restricted, &fact.Allowed, &fact.Subscribed); err != nil {
+		if err := rows.Scan(&fact.ID, &fact.Name, &fact.Platform, &fact.Exclusive, &fact.Restricted, &fact.Allowed, &fact.Rate); err != nil {
 			return nil, err
 		}
 		facts = append(facts, fact)
@@ -256,8 +272,9 @@ func (r *userRepository) EnterpriseGroups(ctx context.Context, actor service.Ent
 	return visibleEnterpriseGroups(facts), nil
 }
 
-func (r *userRepository) SaveEnterpriseMember(ctx context.Context, actor service.EnterpriseIdentity, id int64, settings service.EnterpriseSettings) error {
-	return r.withEnterpriseLock(ctx, actor.CompanyID, func(tx context.Context) error {
+func (r *userRepository) SaveEnterpriseMember(ctx context.Context, actor service.EnterpriseIdentity, id int64, settings service.EnterpriseSettings, beforeCommit func(context.Context, service.EnterpriseQuotaState) error) (*service.EnterpriseSpending, error) {
+	var spending *service.EnterpriseSpending
+	err := r.withEnterpriseLock(ctx, actor.CompanyID, func(tx context.Context) error {
 		var ids []int64
 		if settings.Groups != nil {
 			ids = *settings.Groups
@@ -272,29 +289,47 @@ func (r *userRepository) SaveEnterpriseMember(ctx context.Context, actor service
 			}
 		}
 		query := `WITH target AS (
-    SELECT m.user_id, ` + enterpriseRemaining + ` + COALESCE(NULLIF(m.concurrency,0),e.member_concurrency) >= COALESCE(NULLIF($6::int,0),e.member_concurrency) AS fits
+    SELECT m.user_id, COALESCE(NULLIF($6::int,0),e.member_concurrency) - (` + enterpriseRemaining + ` + COALESCE(NULLIF(m.concurrency,0),e.member_concurrency)) AS shortage,
+     (m.daily_limit IS DISTINCT FROM $5::numeric(20,8) OR m.total_limit IS DISTINCT FROM $4::numeric(20,8)
+       OR ($4::numeric IS NOT NULL AND m.monthly_reset IS DISTINCT FROM COALESCE($7,true))) AS quota_changed
     FROM enterprises e JOIN users u ON u.enterprise_id=e.owner_id JOIN enterprise_members m ON m.user_id=u.id
     WHERE e.owner_id=$1 AND u.id=$3 AND u.deleted_at IS NULL
     AND EXISTS (SELECT 1 FROM users a WHERE a.id=$2 AND a.enterprise_id=e.owner_id AND a.status='active' AND a.deleted_at IS NULL
      AND (a.enterprise_role='owner' OR (a.enterprise_role='admin' AND u.enterprise_role='member')))
    ), saved AS (
     UPDATE enterprise_members m SET total_limit=$4,daily_limit=$5,concurrency=$6,
-     monthly_reset=COALESCE($7,true),group_ids=CASE WHEN $8 THEN $9::bigint[] ELSE m.group_ids END
-    FROM target t WHERE t.user_id=m.user_id AND t.fits RETURNING m.user_id
-   ) SELECT CASE WHEN EXISTS(SELECT 1 FROM saved) THEN 'saved' WHEN EXISTS(SELECT 1 FROM target) THEN 'capacity' ELSE 'denied' END`
-		state, err := r.enterpriseRow(tx, query, actor.CompanyID, actor.UserID, id, settings.Total, settings.Daily, settings.Concurrency, settings.Monthly, settings.Groups != nil, pq.Array(ids))
-		if err != nil {
+     daily_used=CASE WHEN $5::numeric IS NULL OR m.daily_limit IS NULL THEN 0 ELSE ` + enterpriseDailyUsed + ` END,
+     daily_start=statement_timestamp()::date,
+     total_used=CASE WHEN NOT m.monthly_reset THEN m.total_used
+       WHEN $4::numeric IS NULL OR m.total_limit IS NULL THEN 0 ELSE ` + enterpriseTotalUsed + ` END,
+     total_start=date_trunc('month',statement_timestamp())::date,
+     monthly_reset=CASE WHEN $4::numeric IS NULL THEN m.monthly_reset ELSE COALESCE($7,true) END,
+     group_ids=CASE WHEN $8 THEN $9::bigint[] ELSE m.group_ids END
+    FROM target t WHERE t.user_id=m.user_id AND t.shortage<=0
+    RETURNING t.quota_changed, ` + enterpriseQuotaJSON + ` AS quota, ` + enterpriseSpendingJSON + ` AS spending
+   ) SELECT jsonb_build_object('spending',(SELECT spending FROM saved),
+    'quota',(SELECT quota FROM saved WHERE quota_changed),'shortage',(SELECT shortage FROM target))`
+		var result struct {
+			Quota    *service.EnterpriseQuotaState `json:"quota"`
+			Spending *service.EnterpriseSpending   `json:"spending"`
+			Shortage int64                         `json:"shortage"`
+		}
+		if err := r.enterpriseRead(tx, &result, query, actor.CompanyID, actor.UserID, id, settings.Total, settings.Daily, settings.Concurrency, settings.Monthly, settings.Groups != nil, pq.Array(ids)); err != nil {
 			return err
 		}
-		switch string(state) {
-		case "saved":
-			return nil
-		case "capacity":
-			return service.ErrEnterpriseCapacity
-		default:
-			return service.ErrEnterpriseForbidden
+		spending = result.Spending
+		if result.Quota != nil {
+			return beforeCommit(tx, *result.Quota)
 		}
+		if spending != nil {
+			return nil
+		}
+		if result.Shortage > 0 {
+			return service.EnterpriseCapacityShortage(result.Shortage)
+		}
+		return service.ErrEnterpriseForbidden
 	})
+	return spending, err
 }
 
 func (r *userRepository) ChangeEnterpriseRole(ctx context.Context, actor service.EnterpriseIdentity, id int64, role string) error {

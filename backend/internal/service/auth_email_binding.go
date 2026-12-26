@@ -37,6 +37,15 @@ func (s *AuthService) BindEmailIdentity(
 	if strings.TrimSpace(password) == "" {
 		return nil, ErrPasswordRequired
 	}
+	currentUser, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if currentUser.EnterpriseID > 0 && !hasEnterpriseLoginProof(ctx, currentUser) {
+		if err := s.CheckEnterpriseLogin(ctx, currentUser); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.VerifyOAuthEmailCode(ctx, normalizedEmail, verifyCode); err != nil {
 		return nil, err
 	}
@@ -44,10 +53,6 @@ func (s *AuthService) BindEmailIdentity(
 		return nil, err
 	}
 
-	currentUser, err := s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
 	oldEmail := currentUser.Email
 	firstRealEmailBind := !hasBindableEmailIdentitySubject(oldEmail)
 	if firstRealEmailBind && len(password) < 6 {

@@ -237,6 +237,7 @@ export default {
     noGroup: '无分组',
     searchGroup: '搜索分组...',
     noGroupFound: '未找到匹配的分组',
+    unavailableGroup: '原分组不可用',
     created: '创建时间',
     copyToClipboard: '复制到剪贴板',
     clickToCopy: '点击复制密钥',

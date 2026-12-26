@@ -317,7 +317,8 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		return nil, nil
 	}
 
-	balance, err := s.GetUserBalance(ctx, user.ID)
+	payerID := user.BalancePayerID()
+	balance, err := s.GetUserBalance(ctx, payerID)
 	if err != nil {
 		logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation balance read failed for user %d (fail-open): %v", user.ID, err)
 		return nil, nil
@@ -329,7 +330,7 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 	}
 	requestID := uuid.NewString()
 	reserveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inflightReservationReserveTimeout)
-	allowed, inflight, err := rc.ReserveInflightBalance(reserveCtx, user.ID, requestID, estimate, balance, ttl)
+	allowed, inflight, err := rc.ReserveInflightBalance(reserveCtx, payerID, requestID, estimate, balance, ttl)
 	cancel()
 	if err != nil {
 		logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation failed for user %d (fail-open): %v", user.ID, err)
@@ -337,10 +338,10 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 	}
 	if !allowed {
 		logger.LegacyPrintf("service.billing_cache", "inflight reservation rejected: user=%d balance=%.6f inflight=%.6f estimate=%.6f", user.ID, balance, inflight, estimate)
-		return nil, ErrInsufficientBalance
+		return nil, user.insufficientBalanceError()
 	}
 
-	r := &InflightReservation{cache: rc, userID: user.ID, requestID: requestID, amount: estimate, ttl: ttl}
+	r := &InflightReservation{cache: rc, userID: payerID, requestID: requestID, amount: estimate, ttl: ttl}
 	r.refs.Store(1)
 	if renewer, ok := s.cache.(InflightBalanceReservationRenewer); renew && ok && renewer != nil {
 		r.startRenewal(renewer)
@@ -520,7 +521,7 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, pricing
 	if apiKey != nil && apiKey.GroupID != nil && apiKey.Group != nil {
 		rate = apiKey.Group.RateMultiplier
 		if d.userGroupRate != nil && apiKey.User != nil {
-			rate = d.userGroupRate(ctx, apiKey.User.ID, *apiKey.GroupID, rate)
+			rate = d.userGroupRate(ctx, apiKey.User.BalancePayerID(), *apiKey.GroupID, rate)
 		}
 	}
 	return computePeakAwareMultipliers(apiKey, rate, pricingAt)

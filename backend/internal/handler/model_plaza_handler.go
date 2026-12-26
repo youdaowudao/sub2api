@@ -137,7 +137,14 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	var restrictPublicGroups bool
 	var userRates map[int64]float64
 	var err error
-	if authed {
+	if authed && subject.EnterpriseID > 0 && subject.EnterpriseID != subject.UserID {
+		allowedGroups, userRates, err = h.apiKeyService.MemberGroupPrices(c.Request.Context(), subject.UserID, subject.EnterpriseID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		restrictPublicGroups = true
+	} else if authed {
 		allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
 		if err != nil {
 			// 可见性数据拿不到时不能静默降级成匿名视图（会错漏专属分组），直接报错。

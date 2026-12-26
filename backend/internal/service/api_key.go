@@ -73,6 +73,15 @@ func (k *APIKey) HasRateLimits() bool {
 	return k.RateLimit5h > 0 || k.RateLimit1d > 0 || k.RateLimit7d > 0
 }
 
+// RateUserID uses the company rate only for a member's own key. Some callers
+// carry a key ID and user ID without the full user projection.
+func (k *APIKey) RateUserID() int64 {
+	if k.User.IsEnterpriseMember() {
+		return k.User.BalancePayerID()
+	}
+	return k.UserID
+}
+
 // IsExpired checks if the API key has expired
 func (k *APIKey) IsExpired() bool {
 	if k.ExpiresAt == nil {

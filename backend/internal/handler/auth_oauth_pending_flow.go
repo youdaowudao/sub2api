@@ -1689,6 +1689,10 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 		response.ErrorFrom(c, infraerrors.Conflict("PENDING_AUTH_TARGET_USER_MISMATCH", "pending oauth session must be completed by the targeted user"))
 		return
 	}
+	if err := h.authService.CheckEnterpriseLogin(c.Request.Context(), user); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -2103,6 +2107,19 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if loginUser == nil && session.TargetUserID != nil {
+		loginUser, err = h.userService.GetByID(c.Request.Context(), *session.TargetUserID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	if loginUser != nil {
+		if err := h.authService.CheckEnterpriseLogin(c.Request.Context(), loginUser); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
 	}
 	if err := applyPendingOAuthAdoption(c.Request.Context(), h.entClient(), h.authService, h.userService, session, decision, session.TargetUserID); err != nil {
 		response.ErrorFrom(c, infraerrors.InternalServer("PENDING_AUTH_ADOPTION_APPLY_FAILED", "failed to apply oauth profile adoption").WithCause(err))

@@ -186,12 +186,46 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 }
 
 func (r *userRepository) GetByID(ctx context.Context, id int64) (*service.User, error) {
+	return r.getUserByID(ctx, id, false)
+}
+
+func (r *userRepository) GetUserForAPIKey(ctx context.Context, id int64) (*service.User, error) {
+	return r.getUserByID(ctx, id, true)
+}
+
+func (r *userRepository) getUserByID(ctx context.Context, id int64, forKey bool) (*service.User, error) {
 	m, err := r.client.User.Query().Where(dbuser.IDEQ(id)).Only(ctx)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
 
 	out := userEntityToService(m)
+	if forKey && out.EnterpriseID != 0 {
+		if err := loadEnterpriseKeyAccess(ctx, r.sql, out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	if out.EnterpriseID > 0 && service.WantsEnterpriseStatus(ctx) {
+		var data struct {
+			Groups           []int64 `json:"groups"`
+			CompanyDisabled  bool    `json:"company_disabled"`
+			LoginRequired    bool    `json:"login_required"`
+			OwnerAPIDisabled bool    `json:"owner_api_disabled"`
+		}
+		err := r.enterpriseRead(ctx, &data, `SELECT jsonb_build_object('company_disabled',e.company_disabled,
+			'owner_api_disabled',e.owner_id=$1 AND e.owner_api_disabled,'login_required',e.login_required,
+			'groups',ARRAY(SELECT group_id FROM user_allowed_groups WHERE user_id=$1 ORDER BY group_id))
+			FROM enterprises e WHERE e.owner_id=$2`, id, out.EnterpriseID)
+		if err != nil {
+			return nil, err
+		}
+		out.AllowedGroups = data.Groups
+		out.CompanyDisabled = data.CompanyDisabled
+		out.EnterpriseLoginRequired = data.LoginRequired
+		out.OwnerAPIDisabled = data.OwnerAPIDisabled
+		return out, nil
+	}
 	groups, err := r.loadAllowedGroups(ctx, []int64{id})
 	if err != nil {
 		return nil, err
@@ -344,6 +378,9 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 		return translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
 	oldEmail := existing.Email
+	if fields.Status && userIn.Status == service.StatusDisabled && existing.EnterpriseRole != nil && *existing.EnterpriseRole == service.EnterpriseOwner {
+		return service.ErrEnterpriseOwnerProtected
+	}
 
 	updateOp := txClient.User.UpdateOneID(userIn.ID)
 	if fields.Email {
@@ -399,6 +436,10 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 	}
 	updated, err := updateOp.Save(txCtx)
 	if err != nil {
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && pgErr.Constraint == "enterprise_member_suspended" {
+			return service.ErrEnterpriseMemberSuspended
+		}
 		return translatePersistenceError(err, service.ErrUserNotFound, service.ErrEmailExists)
 	}
 
@@ -432,6 +473,9 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 	}
 
 	userIn.UpdatedAt = updated.UpdatedAt
+	if fields.Status {
+		userIn.Status = updated.Status
+	}
 	if fields.IncrementTokenVersion {
 		userIn.TokenVersion = updated.TokenVersion
 		userIn.TokenVersionResolved = false
@@ -581,7 +625,9 @@ func (r *userRepository) deleteUser(ctx context.Context, exec *dbent.Client, id 
 		}
 	}
 
-	affected, err := exec.User.Delete().Where(dbuser.IDEQ(id)).Exec(ctx)
+	// The account may have opened a company after the administrator read it.
+	affected, err := exec.User.Delete().Where(dbuser.IDEQ(id),
+		dbuser.Or(dbuser.EnterpriseRoleIsNil(), dbuser.EnterpriseRoleNEQ(service.EnterpriseOwner))).Exec(ctx)
 	if err != nil {
 		return translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}

@@ -66,6 +66,7 @@ var (
 
 	ErrBatchImageDisabled                   = infraerrors.New(http.StatusNotFound, "BATCH_IMAGE_DISABLED", "batch image API is disabled")
 	ErrBatchImageGroupDisabled              = infraerrors.New(http.StatusForbidden, "BATCH_IMAGE_GROUP_DISABLED", "batch image API is disabled for this group")
+	ErrBatchImagePermissionChanged          = infraerrors.New(http.StatusForbidden, "BATCH_IMAGE_PERMISSION_CHANGED", "提交前分组或密钥权限已变更，本次任务未发出，冻结金额已退回。")
 	ErrBatchImageInvalidModel               = infraerrors.New(http.StatusBadRequest, "BATCH_IMAGE_INVALID_MODEL", "batch image model is required")
 	ErrBatchImageNoAccountAvailable         = infraerrors.New(http.StatusBadGateway, "BATCH_IMAGE_NO_ACCOUNT_AVAILABLE", "no compatible batch image account is available")
 	ErrBatchImageInvalidItems               = infraerrors.New(http.StatusBadRequest, "BATCH_IMAGE_INVALID_ITEMS", "batch image items are invalid")
@@ -103,6 +104,7 @@ type BatchImageJob struct {
 	ID                int64
 	BatchID           string
 	UserID            int64
+	PayerID           int64
 	APIKeyID          *int64
 	AccountID         *int64
 	Provider          string
@@ -164,6 +166,7 @@ type CreateBatchImageJobParams struct {
 	GroupID           *int64
 	BatchID           string
 	UserID            int64
+	PayerID           int64
 	APIKeyID          *int64
 	AccountID         *int64
 	Provider          string
@@ -279,11 +282,19 @@ type UpdateBatchImageJobProviderSubmitParams struct {
 }
 
 type BatchImageTransitionOptions struct {
-	EventType    string
-	EventPayload any
-	ErrorCode    *string
-	ErrorMessage *string
-	Now          *time.Time
+	CheckMemberAccess bool
+	UnsubmittedOnly   bool
+	EventType         string
+	EventPayload      any
+	ErrorCode         *string
+	ErrorMessage      *string
+	Now               *time.Time
+}
+
+type BatchImageTerminalTransition struct {
+	Status      string
+	Options     BatchImageTransitionOptions
+	StaleBefore *time.Time
 }
 
 type MarkBatchImageJobSettledParams struct {
@@ -329,6 +340,7 @@ type BatchImageRepository interface {
 	UpdateBatchImageJobProviderOutputRef(ctx context.Context, batchID, providerOutputRef string) error
 	UpdateBatchImageJobProviderSubmit(ctx context.Context, params UpdateBatchImageJobProviderSubmitParams) error
 	RecordBatchImageJobSubmitFailure(ctx context.Context, batchID, code, message string, markFailed bool) error
+	ClearBatchImageQueueFailure(ctx context.Context, batchID string) error
 	MarkBatchImageJobSettled(ctx context.Context, params MarkBatchImageJobSettledParams) error
 	SetBatchImageJobSettlementFailed(ctx context.Context, batchID, code, message string) (int, error)
 	CreateBatchImageItem(ctx context.Context, params CreateBatchImageItemParams) (*BatchImageItem, error)

@@ -266,6 +266,10 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 		}
 		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, selectionGroupID, selectionSessionHash, schedReqModel, fs.FailedAccountIDs, "", int64(0))
 		if err != nil {
+			if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+				h.chatCompletionsErrorResponse(c, http.StatusForbidden, "permission_error", service.ErrEnterpriseFallbackGroup.Message)
+				return
+			}
 			if failoverClientGone(c) {
 				reqLog.Info("gateway.cc.account_select_aborted_client_disconnected", zap.Error(err))
 				return

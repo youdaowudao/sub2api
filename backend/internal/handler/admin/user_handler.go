@@ -230,6 +230,39 @@ func parseAttributeFilters(c *gin.Context) map[int64]string {
 
 // GetByID handles getting a user by ID
 // GET /api/v1/admin/users/:id
+func (h *UserHandler) EnterpriseControls(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.ErrorFrom(c, service.ErrEnterpriseConfig)
+		return
+	}
+	repo, err := h.userService.Enterprise()
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	if c.Request.Method == "GET" {
+		controls, err := repo.EnterpriseControls(ctx, id)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, controls)
+		return
+	}
+	var input service.EnterpriseControlChange
+	if c.ShouldBindJSON(&input) != nil {
+		response.ErrorFrom(c, service.ErrEnterpriseConfig)
+		return
+	}
+	if err := repo.SaveEnterpriseControls(ctx, id, input); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, nil)
+}
+
 func (h *UserHandler) GetByID(c *gin.Context) {
 	userID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {

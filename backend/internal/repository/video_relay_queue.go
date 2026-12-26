@@ -153,14 +153,18 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
         AND t.billing_state='held' AND t.status='submitting' AND t.sent_at IS NULL AND t.upstream_task_id='' AND t.upstream_request_id=''
         AND t.user_id=$3 AND t.api_key_id=$4 AND t.group_id=$5 AND t.account_id=$6
         AND t.upstream_site_fingerprint=$7 AND t.upstream_credential_fingerprint=$8 AND t.upstream_route_fingerprint=$9
-        AND EXISTS (SELECT 1 FROM users u JOIN api_keys k ON k.user_id=u.id JOIN groups g ON g.id=k.group_id
+        AND EXISTS (SELECT 1 FROM (SELECT `+mediaActorFields+` FROM `+mediaActorSources+` AND x.id=$3) u
+            JOIN api_keys k ON k.user_id=u.id JOIN groups g ON g.id=k.group_id
             WHERE u.id=t.user_id AND k.id=t.api_key_id AND g.id=t.group_id
             AND u.deleted_at IS NULL AND u.status='active' AND u.concurrency=$10 AND u.restrict_public_groups=$11
+            AND COALESCE(u.enterprise_id,u.id)=COALESCE(t.payer_id,t.user_id)
+            AND (u.enterprise_id IS NULL OR u.concurrency>0)
+            AND (u.member_groups IS NULL OR g.id=ANY(u.member_groups))
             AND k.deleted_at IS NULL AND k.status IN ('active','quota_exhausted') AND (k.expires_at IS NULL OR k.expires_at>stamp.at)
             AND COALESCE(NULLIF(k.ip_whitelist,'null'::jsonb),'[]'::jsonb)=$12::jsonb
             AND COALESCE(NULLIF(k.ip_blacklist,'null'::jsonb),'[]'::jsonb)=$13::jsonb
             AND g.deleted_at IS NULL AND g.status='active' AND g.platform IN ('openai','composite') AND g.allow_image_generation
-            AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id))
+            AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=COALESCE(u.enterprise_id,u.id) AND ug.group_id=g.id))
             AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=t.account_id AND ag.group_id=g.id))
         RETURNING `+videoRelayColumns, claim.TaskID, claim.TrackingLease, claim.UserID, claim.APIKeyID, claim.GroupID, claim.AccountID,
 		claim.SiteFingerprint, claim.CredentialFingerprint, claim.RouteFingerprint, sources.User.Concurrency, sources.User.RestrictPublicGroups, string(white), string(black), claim.QueuedInlineLength, claim.QueuedPayload, snapshot, admission))
@@ -179,6 +183,21 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
 	return sent, nil
 }
 
+// Keep the source read and the final send grant on the same policy. A
+// member can use a narrower set of groups than the paying account.
+const mediaActorFields = `x.id,x.status,x.deleted_at,x.enterprise_id,m.group_ids AS member_groups,
+    CASE WHEN x.enterprise_id IS NULL THEN x.concurrency
+         WHEN x.enterprise_id=x.id THEN ` + enterpriseRemaining + `
+         ELSE COALESCE(NULLIF(m.concurrency,0),e.member_concurrency) END AS concurrency,
+    COALESCE(owner.restrict_public_groups,x.restrict_public_groups) AS restrict_public_groups`
+
+const mediaActorSources = `users x
+    LEFT JOIN enterprises e ON e.owner_id=x.enterprise_id
+    LEFT JOIN enterprise_members m ON m.user_id=x.id AND x.id<>x.enterprise_id
+    LEFT JOIN users owner ON owner.id=e.owner_id AND owner.deleted_at IS NULL
+    WHERE (x.enterprise_id IS NULL OR (owner.id IS NOT NULL AND NOT e.company_disabled
+        AND ((x.id=owner.id AND NOT e.owner_api_disabled) OR m.user_id IS NOT NULL)))`
+
 // Dependencies ensure the task and authority rows are locked in order.
 // Do not select the customer's API key, password, balance, or the price card.
 const videoRelayQueueSourcesTemplate = `
@@ -186,7 +205,7 @@ const videoRelayQueueSourcesTemplate = `
             SELECT t.task_id{{gate_projection}} FROM video_relay_tasks t WHERE t.task_id=$1 AND next_check_at=$2 AND next_check_at>clock_timestamp() AND queued_payload IS NOT NULL{{inline_match}}
             {{task_lock}}
         ), u AS MATERIALIZED (
-            SELECT x.id,x.status,x.deleted_at,x.concurrency,x.restrict_public_groups FROM users x CROSS JOIN target WHERE x.id=$3 {{key_lock}}
+            SELECT ` + mediaActorFields + ` FROM ` + mediaActorSources + ` AND x.id=$3 AND EXISTS(SELECT 1 FROM target) {{key_lock}}
         ), k AS MATERIALIZED (
             SELECT x.id,x.user_id,x.group_id,x.status,x.deleted_at,x.expires_at,x.ip_whitelist,x.ip_blacklist FROM api_keys x CROSS JOIN u WHERE x.id=$4 {{key_lock}}
         ), g AS MATERIALIZED (
@@ -202,7 +221,8 @@ const videoRelayQueueSourcesTemplate = `
             SELECT x.id,x.platform,x.type,x.status,x.auto_pause_on_expired,x.expires_at,x.temp_unschedulable_until
             FROM accounts x JOIN a ON x.id=a.parent_account_id WHERE x.deleted_at IS NULL {{source_lock}}
         ), ug AS MATERIALIZED (
-            SELECT x.user_id FROM user_allowed_groups x CROSS JOIN a WHERE x.user_id=$3 AND x.group_id=$5 {{key_lock}}
+            SELECT x.user_id FROM user_allowed_groups x CROSS JOIN a CROSS JOIN u
+            WHERE x.user_id=COALESCE(u.enterprise_id,u.id) AND x.group_id=$5 {{key_lock}}
         ), ag AS MATERIALIZED (
             SELECT x.account_id FROM account_groups x CROSS JOIN a WHERE x.account_id=$6 AND x.group_id=$5 {{key_lock}}
         ), ch AS MATERIALIZED (
@@ -285,8 +305,25 @@ func readVideoRelayQueueSources(ctx context.Context, q videoRelayQueueSourceQuer
 		return nil, service.ErrVideoRelayQueuePermission
 	}
 	out.User = &service.User{ID: user.ID, Status: user.Status, Concurrency: user.Concurrency, RestrictPublicGroups: user.RestrictPublicGroups}
+	if user.EnterpriseID != nil {
+		out.User.EnterpriseID = *user.EnterpriseID
+	}
+	if out.User.BalancePayerID() != claim.BalancePayerID() {
+		return nil, service.ErrVideoRelayQueuePermission
+	}
 	if out.AllowedGroup {
 		out.User.AllowedGroups = []int64{claim.GroupID}
+	}
+	if out.User.IsEnterpriseMember() {
+		var scope struct {
+			Groups []int64 `json:"member_groups"`
+		}
+		if err := json.Unmarshal(ur, &scope); err != nil {
+			return nil, err
+		}
+		out.User.EnterpriseKeyAccess = &service.EnterpriseKeyAccess{
+			MemberGroups: scope.Groups, CompanyGroups: out.User.AllowedGroups, Restricted: user.RestrictPublicGroups,
+		}
 	}
 	out.Key = &service.APIKey{ID: key.ID, UserID: key.UserID, GroupID: key.GroupID, Status: key.Status, ExpiresAt: key.ExpiresAt, IPWhitelist: key.IPWhitelist, IPBlacklist: key.IPBlacklist, User: out.User}
 	out.Group = &service.Group{ID: group.ID, Status: group.Status, Platform: group.Platform, SubscriptionType: group.SubscriptionType, IsExclusive: group.IsExclusive, AllowImageGeneration: group.AllowImageGeneration, RequirePrivacySet: group.RequirePrivacySet}

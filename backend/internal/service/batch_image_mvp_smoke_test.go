@@ -42,7 +42,7 @@ func TestBatchImageMVPFlow(t *testing.T) {
 		OutputRetentionAfterTerminalHours: 72,
 	}}
 	registry := NewBatchImageProviderRegistry(provider)
-	billing := &fakeBatchImageBillingRepo{}
+	billing := &fakeBatchImageBillingRepo{repo: repo}
 	pricing := &fakeBatchImagePricingResolver{unitPrice: 0.25}
 	owner := testBatchImageOwner()
 

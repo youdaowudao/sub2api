@@ -279,6 +279,7 @@ func (s *AuthService) RegisterEmail(ctx context.Context, email, password, verify
 
 	if enterpriseID > 0 {
 		user.EnterpriseID = enterpriseID
+		user.EnterpriseRegistrationVerified = attempt.emailVerified
 		user.EnterpriseRole = EnterpriseMember
 	}
 	if err := s.createUserAndClaimInvitation(attempt.creationContext(ctx), user, invitationRedeemCode, enterpriseCode); err != nil {
@@ -746,6 +747,9 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 		return "", nil, ErrUserNotActive
 	}
 
+	if err := s.CheckEnterpriseLogin(ctx, user); err != nil {
+		return "", nil, err
+	}
 	// 尽力补全：当用户名为空时，使用第三方返回的用户名回填。
 	if user.Username == "" && username != "" {
 		user.Username = username
@@ -1837,6 +1841,11 @@ type TokenPairWithUser struct {
 // GenerateTokenPair 生成Access Token和Refresh Token对
 // familyID: 可选的Token家族ID，用于Token轮转时保持家族关系
 func (s *AuthService) GenerateTokenPair(ctx context.Context, user *User, familyID string) (*TokenPair, error) {
+	if familyID == "" && user != nil && user.EnterpriseID > 0 && !hasEnterpriseLoginProof(ctx, user) {
+		if err := s.CheckEnterpriseLogin(ctx, user); err != nil {
+			return nil, err
+		}
+	}
 	// 检查 refreshTokenCache 是否可用
 	if s.refreshTokenCache == nil {
 		return nil, errors.New("refresh token cache not configured")

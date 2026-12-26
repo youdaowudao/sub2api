@@ -253,9 +253,11 @@ type StartIdentityBindingRequest struct {
 }
 
 type BindEmailIdentityRequest struct {
-	Email      string `json:"email" binding:"required,email"`
-	VerifyCode string `json:"verify_code" binding:"required"`
-	Password   string `json:"password" binding:"required"`
+	EnterpriseToken string `json:"enterprise_token"`
+	EnterpriseCode  string `json:"enterprise_code"`
+	Email           string `json:"email" binding:"required,email"`
+	VerifyCode      string `json:"verify_code" binding:"required"`
+	Password        string `json:"password" binding:"required"`
 }
 
 type SendEmailBindingCodeRequest struct {
@@ -291,6 +293,10 @@ func (h *UserHandler) StartIdentityBinding(c *gin.Context) {
 // BindEmailIdentity verifies and binds a local email identity for the current user.
 // POST /api/v1/user/account-bindings/email
 func (h *UserHandler) BindEmailIdentity(c *gin.Context) {
+	h.bindEmailIdentity(c, nil)
+}
+
+func (h *UserHandler) bindEmailIdentity(c *gin.Context, totp *service.TotpService) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
@@ -307,8 +313,26 @@ func (h *UserHandler) BindEmailIdentity(c *gin.Context) {
 		return
 	}
 
+	ctx := c.Request.Context()
+	if subject.EnterpriseID > 0 && req.EnterpriseToken != "" && totp != nil {
+		session, err := totp.GetLoginSession(ctx, req.EnterpriseToken)
+		if err != nil {
+			response.ErrorFrom(c, service.ErrServiceUnavailable)
+			return
+		}
+		user, err := h.userService.GetByID(ctx, subject.UserID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if err := totp.VerifyEnterpriseSession(ctx, session, user, req.EnterpriseToken, req.EnterpriseCode, service.EnterpriseChangeEmail); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		ctx = service.WithEnterpriseLoginProof(ctx, user)
+	}
 	updatedUser, err := h.authService.BindEmailIdentity(
-		c.Request.Context(),
+		ctx,
 		subject.UserID,
 		req.Email,
 		req.VerifyCode,

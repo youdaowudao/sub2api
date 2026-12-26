@@ -134,7 +134,8 @@ func (h *APIKeyHandler) List(c *gin.Context) {
 		}
 	}
 
-	keys, result, err := h.apiKeyService.List(c.Request.Context(), subject.UserID, params, filters)
+	ctx := service.WithMemberKeyViewer(c.Request.Context(), subject.UserID, subject.EnterpriseID)
+	keys, result, err := h.apiKeyService.List(ctx, subject.UserID, params, filters)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -162,7 +163,8 @@ func (h *APIKeyHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	key, err := h.apiKeyService.GetByID(c.Request.Context(), keyID)
+	ctx := service.WithMemberKeyViewer(c.Request.Context(), subject.UserID, subject.EnterpriseID)
+	key, err := h.apiKeyService.GetByID(ctx, keyID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -284,7 +286,8 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		}
 	}
 
-	key, err := h.apiKeyService.Update(c.Request.Context(), keyID, subject.UserID, svcReq)
+	ctx := service.WithMemberKeyViewer(c.Request.Context(), subject.UserID, subject.EnterpriseID)
+	key, err := h.apiKeyService.Update(ctx, keyID, subject.UserID, svcReq)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -372,6 +375,15 @@ func (h *APIKeyHandler) GetUserGroupRates(c *gin.Context) {
 		return
 	}
 
+	if subject.EnterpriseID > 0 && subject.EnterpriseID != subject.UserID {
+		_, rates, err := h.apiKeyService.MemberGroupPrices(c.Request.Context(), subject.UserID, subject.EnterpriseID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, rates)
+		return
+	}
 	rates, err := h.apiKeyService.GetUserGroupRates(c.Request.Context(), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)

@@ -183,9 +183,13 @@
       </button>
     </template>
   </AuthLayout>
+  <RegistrationVerification v-if="challenge" :challenge="challenge" :redirect="pendingRedirect || '/dashboard'" />
 </template>
 
 <script setup lang="ts">
+import RegistrationVerification from '@/features/enterprise/RegistrationVerification.vue'
+import { isTotp2FARequired } from '@/api/auth'
+import type { TotpLoginResponse } from '@/types'
 import { autoConnectPath } from '@/features/brand/autoConnectRequest'
 import { captchaConfiguredFlags, captchaSceneFlags } from '@/utils/captchaScenes'
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
@@ -224,6 +228,7 @@ const { t, locale } = useI18n()
 
 const router = useRouter()
 const authStore = useAuthStore()
+const challenge = ref<TotpLoginResponse>()
 const appStore = useAppStore()
 
 // ==================== State ====================
@@ -777,7 +782,7 @@ async function handleVerify(): Promise<void> {
       authStore.clearPendingAuthSession?.()
     } else {
       // Register with verification code
-      await authStore.register({
+      const result = await authStore.register({
         email: email.value,
         password: password.value,
         verify_code: verifyCode.value.trim(),
@@ -792,11 +797,13 @@ async function handleVerify(): Promise<void> {
         invitation_code: invitationCode.value || undefined,
         ...(affCode.value ? { aff_code: affCode.value } : {})
       })
+      if (result && isTotp2FARequired(result)) challenge.value = result
     }
 
     // Clear session data
     sessionStorage.removeItem('register_data')
     clearAllAffiliateReferralCodes()
+    if (challenge.value) return
 
     // Show success toast
     appStore.showSuccess(t('auth.accountCreatedSuccess', { siteName: siteName.value }))

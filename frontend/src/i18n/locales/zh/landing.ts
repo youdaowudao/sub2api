@@ -172,6 +172,9 @@ export default {
     limitMonthly: '月限额',
     // Detail rows
     remainingQuota: '剩余额度',
+    keyRemaining: 'Key 剩余额度',
+    effectiveRemaining: '实际可用额度',
+    exhausted: '额度已用尽',
     expiresAt: '过期时间',
     todayExpires: '(今日到期)',
     daysLeft: '({days} 天)',

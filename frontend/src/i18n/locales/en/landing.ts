@@ -172,6 +172,9 @@ export default {
     limitMonthly: 'Monthly Limit',
     // Detail rows
     remainingQuota: 'Remaining Quota',
+    keyRemaining: 'Key remaining quota',
+    effectiveRemaining: 'Available quota',
+    exhausted: 'Quota exhausted',
     expiresAt: 'Expires At',
     todayExpires: '(expires today)',
     daysLeft: '({days} days)',

@@ -746,6 +746,10 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 			err = service.ErrNoAvailableAccounts
 		}
 		if err != nil {
+			if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+				googleError(c, http.StatusForbidden, service.ErrEnterpriseFallbackGroup.Message)
+				return
+			}
 			if failoverClientGone(c) {
 				reqLog.Info("gemini.account_select_aborted_client_disconnected", zap.Error(err))
 				return

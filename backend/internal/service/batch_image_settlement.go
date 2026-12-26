@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 )
 
@@ -58,7 +59,7 @@ type BatchImageSettlementService struct {
 	Ops          *AsyncTaskErrorRecorder
 	Repo         BatchImageRepository
 	BillingRepo  UsageBillingRepository
-	UsageLogRepo UsageLogRepository
+	BillingCache *BillingCacheService
 	Pricing      BatchImagePricingResolver
 	AuthCache    APIKeyAuthCacheInvalidator
 	Config       *config.Config
@@ -110,7 +111,12 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 	// 重试耗尽检查必须先于各类可重复失败的校验（counts/manifest/定价/超冻结），
 	// 否则这些错误路径会绕过耗尽出口，settling job 无限 requeue、冻结余额永不释放。
 	if isBatchImageSettlementRetryExhausted(job) {
-		return nil, s.failExhaustedSettlement(ctx, job, "settlement retry limit reached: "+batchImageDerefString(job.LastErrorCode))
+		err := s.failExhaustedSettlement(ctx, job, "settlement retry limit reached: "+batchImageDerefString(job.LastErrorCode))
+		if !errors.Is(err, ErrBatchImageAlreadySettled) {
+			return nil, err
+		}
+		// An old task was charged before its status was saved. Finish the
+		// missing state and usage record through the original capture ID.
 	}
 	if job.SuccessCount < 0 || job.FailCount < 0 || job.ItemCount < 0 || job.SuccessCount+job.FailCount > job.ItemCount {
 		if failErr := s.recordSettlementFailure(ctx, job, "SETTLEMENT_INVALID_COUNTS",
@@ -137,6 +143,9 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		return nil, err
 	}
 	actualCost := float64(job.SuccessCount) * unitPrice
+	if job.PricingSnapshotVersion >= 2 {
+		actualCost = batchImageAmount(unitPrice, job.SuccessCount)
+	}
 	result.ActualCost = actualCost
 	holdAmount := job.EstimatedCost
 	if job.HoldAmount != nil {
@@ -150,18 +159,13 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		return nil, ErrBatchImageSettlementCostExceedsHold
 	}
 
-	if err := captureBatchImageBalanceHold(ctx, s.BillingRepo, job, actualCost, manifestHash); err != nil {
-		msg := truncateBatchImageMessage(err.Error(), batchImageMaxErrorMessageLength)
-		if failErr := s.recordSettlementFailure(ctx, job, "SETTLEMENT_BILLING_FAILED", msg); failErr != nil {
-			return nil, failErr
-		}
+	cmd, err := buildBatchImageHoldCommand(job, result.RequestID, actualCost, manifestHash)
+	if err != nil {
 		return nil, err
 	}
-	s.invalidateAuthCache(ctx, job.UserID)
-
 	now := time.Now()
 	outputExpiresAt := now.Add(s.outputRetentionAfterTerminal())
-	if err := s.Repo.MarkBatchImageJobSettled(ctx, MarkBatchImageJobSettledParams{
+	cmd.SettleJob = &MarkBatchImageJobSettledParams{
 		BatchID:         job.BatchID,
 		ActualCost:      actualCost,
 		ManifestHash:    manifestHash,
@@ -175,11 +179,28 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 			"actual_cost":   actualCost,
 			"manifest_hash": manifestHash,
 		},
-	}); err != nil {
-		return nil, err
 	}
-	s.recordUsageLog(ctx, job, actualCost, result.RequestID, now)
-
+	cmd.Usage = batchImageUsageLog(job, actualCost, result.RequestID, now)
+	if _, err := s.BillingRepo.CaptureBatchImageBalance(ctx, cmd); err != nil {
+		if errors.Is(err, ErrBatchImageCommitUncertain) || errors.Is(err, ErrBatchImageAlreadySettled) {
+			check, cancel := context.WithTimeout(context.WithoutCancel(ctx), postUsageBillingTimeout)
+			defer cancel()
+			current, readErr := s.Repo.GetBatchImageJobByBatchID(check, batchID)
+			if readErr != nil || current.Status != BatchImageJobStatusCompleted || batchImageDerefString(current.ManifestHash) != manifestHash {
+				return nil, ErrBatchImageSettlementBillingFailed.WithCause(err)
+			}
+			result.AlreadySettled = true
+		} else {
+			msg := truncateBatchImageMessage(err.Error(), batchImageMaxErrorMessageLength)
+			if failErr := s.recordSettlementFailure(ctx, job, "SETTLEMENT_BILLING_FAILED", msg); failErr != nil {
+				return nil, failErr
+			}
+			return nil, ErrBatchImageSettlementBillingFailed.WithCause(err)
+		}
+	}
+	if actualCost < holdAmount || job.PayerID == 0 {
+		syncBatchFunds(ctx, s.BillingCache, s.AuthCache, job, false, true)
+	}
 	return result, nil
 }
 
@@ -218,25 +239,11 @@ func (s *BatchImageSettlementService) failExhaustedSettlement(ctx context.Contex
 	if s == nil || s.Repo == nil {
 		return ErrBatchImageSettlementBillingFailed
 	}
-	// 释放指纹必须与其余所有释放点（processor/Cancel/recovery）一致地使用 RequestHash：
-	// 它们共享同一 request id，payloadHash 不同会触发 ErrUsageBillingRequestConflict，
-	// 导致后续 Cancel/重试永远失败、terminal job 变成毒消息。
-	if err := releaseBatchImageBalanceHold(ctx, s.BillingRepo, job, batchImageDerefString(job.RequestHash)); err != nil {
-		msg := truncateBatchImageMessage(err.Error(), batchImageMaxErrorMessageLength)
-		if _, recordErr := s.Repo.SetBatchImageJobSettlementFailed(ctx, job.BatchID, "SETTLEMENT_RELEASE_FAILED", msg); recordErr != nil {
-			logger.L().Warn("batch_image.settlement_release_failure_record_failed",
-				zap.String("batch_id", job.BatchID),
-				zap.Error(recordErr),
-			)
-		}
-		return ErrBatchImageSettlementBillingFailed.WithCause(err)
-	}
-	s.invalidateAuthCache(ctx, job.UserID)
 	msg := strings.TrimSpace(message)
 	if msg == "" {
 		msg = "settlement billing retry limit reached"
 	}
-	if err := s.Repo.TransitionBatchImageJobStatus(ctx, job.BatchID, BatchImageJobStatusFailed, BatchImageTransitionOptions{
+	end := &BatchImageTerminalTransition{Status: BatchImageJobStatusFailed, Options: BatchImageTransitionOptions{
 		ErrorCode:    batchImageStringPtr("SETTLEMENT_BILLING_RETRY_EXHAUSTED"),
 		ErrorMessage: batchImageStringPtr(msg),
 		EventType:    "settlement_retry_exhausted",
@@ -244,16 +251,25 @@ func (s *BatchImageSettlementService) failExhaustedSettlement(ctx context.Contex
 			"batch_id":    job.BatchID,
 			"retry_count": job.RetryCount,
 		},
-	}); err != nil {
-		return err
+	}}
+	_, err := releaseBatchImageBalanceHold(ctx, s.BillingRepo, job, end)
+	if err == nil || errors.Is(err, ErrBatchImageCommitUncertain) {
+		syncBatchFunds(ctx, s.BillingCache, s.AuthCache, job, false, true)
+	}
+	if err != nil {
+		if errors.Is(err, ErrBatchImageAlreadySettled) {
+			return err
+		}
+		return ErrBatchImageSettlementBillingFailed.WithCause(err)
 	}
 	s.Ops.Report(ctx, nil, batchImageOpsEntry(job, "settlement", "SETTLEMENT_BILLING_RETRY_EXHAUSTED", msg, 0))
 	return ErrBatchImageSettlementBillingFailed
 }
 
-func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *BatchImageJob, actualCost float64, requestID string, createdAt time.Time) {
-	if s == nil || s.UsageLogRepo == nil || job == nil || job.APIKeyID == nil || job.AccountID == nil {
-		return
+func batchImageUsageLog(job *BatchImageJob, actualCost float64, requestID string, createdAt time.Time) *UsageLog {
+	model := job.Model
+	if chars := []rune(model); len(chars) > 100 {
+		model = string(chars[:100])
 	}
 	billingMode := string(BillingModeImage)
 	accountRateMultiplier := job.AccountRateMultiplier
@@ -265,8 +281,8 @@ func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *B
 		APIKeyID:              *job.APIKeyID,
 		AccountID:             *job.AccountID,
 		RequestID:             strings.TrimSpace(requestID),
-		Model:                 job.Model,
-		RequestedModel:        job.Model,
+		Model:                 model,
+		RequestedModel:        model,
 		InboundEndpoint:       &inboundEndpoint,
 		UpstreamEndpoint:      &upstreamEndpoint,
 		ImageCount:            job.SuccessCount,
@@ -282,13 +298,11 @@ func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *B
 		SessionID:             job.SessionID,
 		CreatedAt:             createdAt,
 	}
-	writeUsageLogBestEffort(ctx, s.UsageLogRepo, usageLog, "service.batch_image_settlement")
+	return usageLog
 }
 
-func (s *BatchImageSettlementService) invalidateAuthCache(ctx context.Context, userID int64) {
-	if s != nil && s.AuthCache != nil && userID > 0 {
-		s.AuthCache.InvalidateAuthCacheByUserID(ctx, userID)
-	}
+func batchImageAmount(unitPrice float64, count int) float64 {
+	return decimal.NewFromFloat(unitPrice).Mul(decimal.NewFromInt(int64(count))).Round(UsageBillingMonetaryScale).InexactFloat64()
 }
 
 func (s *BatchImageSettlementService) settlementUnitPrice(ctx context.Context, job *BatchImageJob) (float64, error) {

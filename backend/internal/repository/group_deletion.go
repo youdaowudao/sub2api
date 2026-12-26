@@ -156,8 +156,18 @@ func readGroupDeletionKeys(ctx context.Context, exec sqlExecutor, query string, 
 func migrateGroupKeys(ctx context.Context, exec sqlExecutor, sourceID int64, target *service.Group) ([]string, int64, error) {
 	// Freeze the precise set and owners, not merely the preview count. NO KEY
 	// UPDATE leaves usage-log FKs compatible while preventing Key changes.
-	rows, err := exec.QueryContext(ctx, `/* group_delete_key_lock */ SELECT id, user_id, key FROM api_keys
-		WHERE group_id=$1 AND deleted_at IS NULL ORDER BY id FOR NO KEY UPDATE`, sourceID)
+	rows, err := exec.QueryContext(ctx, `/* group_delete_key_lock */ SELECT k.id, k.user_id, k.key,
+		u.enterprise_id IS NOT NULL,
+		CASE WHEN u.enterprise_id IS NULL THEN true
+			ELSE owner.id IS NOT NULL AND (u.id=owner.id OR m.user_id IS NOT NULL)
+				AND (m.group_ids IS NULL OR $2=ANY(m.group_ids))
+				AND ((NOT $3 AND NOT owner.restrict_public_groups) OR EXISTS(
+					SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=owner.id AND ug.group_id=$2))
+		END
+		FROM api_keys k JOIN users u ON u.id=k.user_id
+		LEFT JOIN users owner ON owner.id=u.enterprise_id AND owner.deleted_at IS NULL
+		LEFT JOIN enterprise_members m ON m.user_id=u.id
+		WHERE k.group_id=$1 AND k.deleted_at IS NULL ORDER BY k.id FOR NO KEY UPDATE OF k`, sourceID, target.ID, target.IsExclusive)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -167,12 +177,17 @@ func migrateGroupKeys(ctx context.Context, exec sqlExecutor, sourceID int64, tar
 	for rows.Next() {
 		var id, userID int64
 		var key string
-		if err := rows.Scan(&id, &userID, &key); err != nil {
+		var enterprise, allowed bool
+		if err := rows.Scan(&id, &userID, &key, &enterprise, &allowed); err != nil {
 			_ = rows.Close()
 			return nil, 0, err
 		}
+		if !allowed {
+			_ = rows.Close()
+			return nil, 0, service.ErrEnterpriseGroup
+		}
 		keys = append(keys, key)
-		if _, ok := seen[userID]; !ok {
+		if _, ok := seen[userID]; !enterprise && !ok {
 			seen[userID] = struct{}{}
 			owners = append(owners, userID)
 		}

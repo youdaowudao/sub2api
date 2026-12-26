@@ -1602,7 +1602,16 @@ func (s *ContentModerationService) UnbanUser(ctx context.Context, userID int64) 
 		}
 		return nil, fmt.Errorf("get content moderation unban user: %w", err)
 	}
-	if user.Status != StatusActive {
+	if user.EnterpriseRole == EnterpriseOwner {
+		repo, ok := s.userRepo.(EnterpriseRepository)
+		if !ok {
+			return nil, ErrEnterpriseForbidden
+		}
+		disabled := false
+		if err := repo.SaveEnterpriseControls(ctx, user.ID, EnterpriseControlChange{OwnerAPIDisabled: &disabled}); err != nil {
+			return nil, err
+		}
+	} else if user.Status != StatusActive {
 		user.Status = StatusActive
 		if err := s.userRepo.Update(ctx, user, UserUpdateFields{Status: true}); err != nil {
 			return nil, fmt.Errorf("update content moderation unban user: %w", err)
@@ -1613,7 +1622,7 @@ func (s *ContentModerationService) UnbanUser(ctx context.Context, userID int64) 
 	}
 	return &ContentModerationUnbanUserResult{
 		UserID: userID,
-		Status: StatusActive,
+		Status: user.Status,
 	}, nil
 }
 
@@ -2247,7 +2256,18 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 			// TODO: Disable the triggering API key instead when API key mutation is available here.
 			return false
 		}
-		if user.Status != StatusDisabled {
+		if user.EnterpriseRole == EnterpriseOwner {
+			repo, ok := s.userRepo.(EnterpriseRepository)
+			if !ok {
+				return false
+			}
+			disabled := true
+			if err := repo.SaveEnterpriseControls(ctx, user.ID, EnterpriseControlChange{OwnerAPIDisabled: &disabled}); err != nil {
+				slog.Warn("content_moderation.ban_update_user_failed", "user_id", user.ID, "error", err)
+				return false
+			}
+			autoBanJustApplied = true
+		} else if user.Status != StatusDisabled || user.IsEnterpriseMember() {
 			user.Status = StatusDisabled
 			if err := s.userRepo.Update(ctx, user, UserUpdateFields{Status: true}); err != nil {
 				slog.Warn("content_moderation.ban_update_user_failed", "user_id", *log.UserID, "error", err)

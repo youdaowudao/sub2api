@@ -603,7 +603,15 @@
 
               <!-- Toggle Status Button (not for admin) -->
               <button
-                v-if="row.role !== 'admin'"
+                v-if="row.enterprise_role === 'owner'"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-dark-700"
+                @click="enterpriseUser = row"
+              >
+                <Icon name="edit" size="sm" />
+                <span class="text-xs">{{ t('enterprise.controls') }}</span>
+              </button>
+              <button
+                v-else-if="row.role !== 'admin'"
                 @click="handleToggleStatus(row)"
                 :class="[
                   'flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors',
@@ -796,7 +804,7 @@
 
               <!-- Delete (not for admin) -->
               <button
-                v-if="user.role !== 'admin'"
+                v-if="user.role !== 'admin' && user.enterprise_role !== 'owner'"
                 @click="handleDelete(user); closeActionMenu()"
                 class="flex w-full items-center gap-2 px-4 py-2 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20"
               >
@@ -822,6 +830,9 @@
     />
     <UserCreateModal :show="showCreateModal" @close="showCreateModal = false" @success="loadUsers" />
     <UserInviterModal v-if="inviterUser" :key="inviterUser.id" :user="inviterUser" @close="inviterUser = null" />
+    <ConfirmDialog v-if="siteBanTarget" :show="true" :title="t('enterprise.suspended')" :message="t('enterprise.siteBanHint')"
+      :confirm-text="t('admin.users.disable')" danger @confirm="handleToggleStatus(siteBanTarget, true)" @cancel="siteBanTarget = null" />
+    <EnterpriseControls v-if="enterpriseUser" :user-id="enterpriseUser.id" @close="enterpriseUser = null" />
     <UserEditModal :show="showEditModal" :user="editingUser" @close="closeEditModal" @success="loadUsers" />
     <BulkEditUserModal
       :show="showBulkEditModal"
@@ -868,6 +879,7 @@ import type { PlatformQuotaItem } from '@/api/admin/users'
 import type { Column } from '@/components/common/types'
 import type { SelectOption } from '@/components/common/Select.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import EnterpriseControls from '@/features/enterprise/EnterpriseControls.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -1405,6 +1417,8 @@ const bulkDeleting = ref(false)
 const showApiKeysModal = ref(false)
 const showAttributesModal = ref(false)
 const showPlatformQuotaModal = ref(false)
+const enterpriseUser = ref<AdminUser | null>(null)
+const siteBanTarget = ref<AdminUser | null>(null)
 const editingUser = ref<AdminUser | null>(null)
 const deletingUser = ref<AdminUser | null>(null)
 const viewingUser = ref<AdminUser | null>(null)
@@ -1985,13 +1999,14 @@ const closeEditModal = () => {
   editingUser.value = null
 }
 
-const handleToggleStatus = async (user: AdminUser) => {
-  const newStatus = user.status === 'active' ? 'disabled' : 'active'
+const handleToggleStatus = async (user: AdminUser, ban = false) => {
+  const newStatus = ban || user.status === 'active' ? 'disabled' : 'active'
+  siteBanTarget.value = null
   try {
     const updated = await adminAPI.users.toggleStatus(user.id, newStatus)
-    appStore.showSuccess(
-      newStatus === 'active' ? t('admin.users.userEnabled') : t('admin.users.userDisabled')
-    )
+    appStore.showSuccess(newStatus === 'active' && updated.status === 'disabled'
+      ? t('enterprise.siteRestored')
+      : t(newStatus === 'active' ? 'admin.users.userEnabled' : 'admin.users.userDisabled'))
     if (loading.value) {
       // 与本次更新并发的列表请求可能读到更新前的状态，重新拉取保证一致。
       loadUsers()
@@ -2004,7 +2019,11 @@ const handleToggleStatus = async (user: AdminUser) => {
       row.updated_at = updated.updated_at
     }
   } catch (error: any) {
-    appStore.showError(error.response?.data?.detail || t('admin.users.failedToToggle'))
+    if (error.reason === 'ENTERPRISE_MEMBER_SUSPENDED') {
+      siteBanTarget.value = user
+      return
+    }
+    appStore.showError(error.message || t('admin.users.failedToToggle'))
     console.error('Error toggling user status:', error)
   }
 }

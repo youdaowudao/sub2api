@@ -21,7 +21,7 @@ func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTas
 	if u == nil || k == nil || g == nil || a == nil || !u.IsActive() || k.UserID != claim.UserID || k.GroupID == nil || *k.GroupID != claim.GroupID ||
 		k.Status != StatusActive && k.Status != StatusAPIKeyQuotaExhausted || k.ExpiresAt != nil && !sources.Now.Before(*k.ExpiresAt) ||
 		!g.IsActive() || !isVideoRelayGroupPlatform(g.Platform) || !GroupAllowsImageGeneration(g) || s.CheckSubmitMode(k) != nil ||
-		!u.CanBindGroup(g.ID, g.IsExclusive) || !sources.BoundAccount || a.ID != claim.AccountID || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey ||
+		!u.CanUseKeyGroup(g) || !sources.BoundAccount || a.ID != claim.AccountID || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey ||
 		g.RequirePrivacySet && !a.IsPrivacySet() || !a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
 		return nil, ErrVideoRelayQueuePermission
 	}
@@ -131,6 +131,9 @@ func validateQueuedDynamicVideoSnapshot(claim *VideoRelayTask, snap *VideoRelayB
 // and inline preparation. On partial acquisition the caller still owns and
 // must release the returned user slot.
 func (s *VideoRelayService) acquireQueueSlots(ctx context.Context, releaseContext func() context.Context, claim *VideoRelayTask, sources *VideoRelayQueueSources, route *videoRelayRoute) (releaseUser, releaseAccount func(), err error) {
+	if sources.User.HasNoEnterpriseSlots() {
+		return nil, nil, ErrVideoRelayQueueUserBusy
+	}
 	concurrency := s.gateway.concurrencyService
 	if concurrency == nil {
 		if sources.User.Concurrency > 0 || route.account.Concurrency > 0 {

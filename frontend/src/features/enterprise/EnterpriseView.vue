@@ -13,8 +13,11 @@ import UFormField from './ui/UFormField.vue'
 import UBadge from './ui/UBadge.vue'
 import UTabs from './ui/UTabs.vue'
 import MembersPanel from './MembersPanel.vue'
+import LoginPolicy from './LoginPolicy.vue'
+import EnterpriseNotices from './EnterpriseNotices.vue'
 import PreviewPanels from './PreviewPanels.vue'
-import { enterprise, errorText, type Summary } from './api'
+import UsagePanel from './UsagePanel.vue'
+import { enterprise, errorText, type Summary, type EnterpriseStatus } from './api'
 import './enterprise.css'
 
 const { t } = useI18n()
@@ -27,6 +30,8 @@ const tabs = computed(() => sections.map(value => ({ value, label: t('enterprise
 const active = computed(() => sections.find(x => x === route.query.tab) || 'overview')
 const period = computed(() => ['today', 'week', 'month'].find(x => x === route.query.period) || 'week')
 const info = ref<Summary>()
+const status = ref<EnterpriseStatus>()
+const loginSettings = ref(false)
 const company = ref('')
 const failed = ref(false)
 const rename = ref(false)
@@ -36,8 +41,8 @@ const issue = ref('')
 const roles = ['owner', 'admin', 'member'] as const
 let generation = 0
 
-function select(value: string | number, role?: string) {
-  void router.push({ query: { tab: String(value), period: period.value, role } })
+function select(value: string | number) {
+  void router.push({ query: { tab: String(value), period: period.value } })
 }
 async function load() {
   const current = ++generation
@@ -46,6 +51,7 @@ async function load() {
     const result = await enterprise.summary()
     if (current === generation) {
       info.value = result
+      status.value = result
       company.value = result.name
     }
   } catch {
@@ -56,6 +62,8 @@ watch([() => auth.user?.id, () => auth.user?.enterprise_id, () => auth.user?.ent
   generation++
   company.value = ''
   info.value = undefined
+  status.value = undefined
+  loginSettings.value = false
   rename.value = false
   if (!manager.value) void router.replace('/dashboard')
 }, { immediate: true })
@@ -93,13 +101,13 @@ async function saveName() {
         <h2 class="[overflow-wrap:anywhere]">{{ company || t('enterprise.enterprise') }}</h2>
         <UBadge class="shrink-0" :label="t('enterprise.' + auth.user?.enterprise_role)" />
       </div>
-      <!-- 公司停用、本人受限和登录验证待补设的提示位 -->
-      <div role="status" class="empty:hidden" data-enterprise-notices></div>
+      <EnterpriseNotices :status="status || auth.user || undefined" />
       <div class="enterprise-nav">
         <UTabs :items="tabs" :model-value="active" :ui="{ list: 'overflow-x-auto whitespace-nowrap scrollbar-hide', trigger: 'shrink-0' }" @update:model-value="select" />
       </div>
-      <MembersPanel v-if="active === 'members'" :key="auth.user?.id" @company="company = $event" />
-      <PreviewPanels v-else-if="active === 'finance' || active === 'usage'" :section="active" :period="period" />
+      <MembersPanel v-if="active === 'members'" :key="auth.user?.id" @company="company = $event" @status="status = $event" />
+      <PreviewPanels v-else-if="active === 'finance'" />
+      <UsagePanel v-else-if="active === 'usage'" :period="period" />
       <div v-else-if="failed" class="ent-card ent-empty" role="alert">
         {{ t('enterprise.failed') }} <UButton :label="t('enterprise.retry')" @click="load" />
       </div>
@@ -136,20 +144,7 @@ async function saveName() {
             </div>
           </section>
         </div>
-        <section class="ent-card space-y-4">
-          <div class="ent-heading">
-            <h3>{{ t('enterprise.totalUsage') }} <span class="ml-2 font-normal text-gray-400">—</span></h3>
-            <select class="input ent-select" :value="period" :aria-label="t('enterprise.period')" @change="router.replace({ query: { ...route.query, period: ($event.target as HTMLSelectElement).value } })">
-              <option v-for="item in ['today','week','month']" :key="item" :value="item">{{ t('enterprise.' + item) }}</option>
-            </select>
-          </div>
-          <div class="ent-sub">{{ t('enterprise.usagePending') }}</div>
-          <button v-for="role in roles" :key="role" class="ent-row ent-usage-row" @click="select('usage',role)">
-            <span>{{ t('enterprise.' + role) }}</span>
-            <span>—</span>
-            <span class="ent-link">{{ t('enterprise.details') }} →</span>
-          </button>
-        </section>
+        <UsagePanel overview :period="period" />
       </template>
       <template v-else>
         <section class="ent-card space-y-5">
@@ -158,8 +153,6 @@ async function saveName() {
             <UButton v-if="info.self.role === 'owner'" color="neutral" variant="outline" :label="t('enterprise.nameChange')" @click="name = info.name; issue = ''; rename = true" />
           </div>
           <div class="ent-row"><span>{{ t('enterprise.company') }}</span><b class="[overflow-wrap:anywhere]">{{ info.name }}</b></div>
-          <!-- 公司停用和总账户本人受限的提示位 -->
-          <div role="status" class="empty:hidden" data-enterprise-notices></div>
           <div class="ent-row"><span>{{ t('enterprise.owner') }}</span><b class="break-all">{{ info.owner_email }}</b></div>
           <div class="ent-row"><span>{{ t('enterprise.created') }}</span><b>{{ formatDateTimeToMinute(info.created_at) }}</b></div>
         </section>
@@ -171,13 +164,17 @@ async function saveName() {
               <p class="ent-sub">{{ t('enterprise.verifyMethod') }}</p>
               <p v-if="info.self.role === 'admin'" class="ent-sub">{{ t('enterprise.ownerOnly') }}</p>
             </div>
-            <UButton color="neutral" disabled :label="t('enterprise.pending')" />
+            <div class="flex flex-wrap items-center gap-2">
+              <UBadge :color="info.login_required ? 'success' : 'neutral'" :label="t(info.login_required ? 'enterprise.loginOn' : 'enterprise.loginOff')" />
+              <UButton v-if="info.self.role === 'owner'" color="neutral" variant="outline" :label="t(info.login_required ? 'enterprise.disableLogin' : 'enterprise.enableLogin')" @click="loginSettings = true" />
+            </div>
           </div>
           <div class="ent-row">
             <span>{{ t('enterprise.reminder') }}</span>
             <UButton color="neutral" disabled :label="t('enterprise.pending')" />
           </div>
         </section>
+        <LoginPolicy v-if="loginSettings" :enabled="!!info.login_required" @close="loginSettings = false" @saved="info.login_required = false" />
         <BaseDialog :show="rename" :title="t('enterprise.nameChange')" @close="rename = false">
           <form class="space-y-4" @submit.prevent="saveName">
             <UFormField :label="t('enterprise.company')" :error="issue" required>

@@ -237,6 +237,7 @@ export default {
     noGroup: 'No group',
     searchGroup: 'Search groups...',
     noGroupFound: 'No groups found',
+    unavailableGroup: 'Assigned group unavailable',
     created: 'Created',
     copyToClipboard: 'Copy to clipboard',
     clickToCopy: 'Copy key',

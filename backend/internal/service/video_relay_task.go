@@ -48,6 +48,8 @@ type VideoRelayTask struct {
 	LateRefundCorrectionApplied   bool   `json:"-"`
 	TaskID                        string
 	UserID                        int64
+	PayerID                       int64
+	QuotaExceeded                 bool
 	APIKeyID                      int64
 	GroupID                       int64
 	AccountID                     int64
@@ -125,6 +127,17 @@ type VideoRelayTask struct {
 }
 
 const VideoRelayConfirmationWindow = 30 * time.Minute
+
+func (task *VideoRelayTask) BalancePayerID() int64 {
+	if task.PayerID > 0 {
+		return task.PayerID
+	}
+	return task.UserID
+}
+
+func (task *VideoRelayTask) IsEnterpriseMember() bool {
+	return task.BalancePayerID() != task.UserID
+}
 
 func (task *VideoRelayTask) UsageRequestID() string {
 	return "video_relay:" + task.TaskID
@@ -243,9 +256,10 @@ type VideoRelaySettlement struct {
 }
 
 type VideoRelayBillingSources struct {
-	User    User
-	Key     APIKey
-	Account Account
+	User       User
+	Key        APIKey
+	Account    Account
+	KeyDeleted bool
 }
 
 type VideoRelayAdminFilter struct {

@@ -1533,10 +1533,29 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 		apiKey.GroupID = nil
 		apiKey.Group = nil
 	} else {
-		// 验证目标分组存在且状态为 active
-		group, err := s.groupRepo.GetByID(ctx, *groupID)
+		// For a member, use the group count query's place to read the
+		// company's authorization instead. Binding must never grant access
+		// to the entire company as a side effect.
+		var group *Group
+		if apiKey.User != nil && apiKey.User.EnterpriseID != 0 {
+			loader, ok := s.userRepo.(interface {
+				LoadEnterpriseKeyAccess(context.Context, *User) error
+			})
+			if !ok {
+				return nil, ErrEnterpriseForbidden
+			}
+			group, err = s.groupRepo.GetByIDLite(ctx, *groupID)
+			if err == nil {
+				err = loader.LoadEnterpriseKeyAccess(ctx, apiKey.User)
+			}
+		} else {
+			group, err = s.groupRepo.GetByID(ctx, *groupID)
+		}
 		if err != nil {
 			return nil, err
+		}
+		if apiKey.User != nil && apiKey.User.EnterpriseID != 0 && !apiKey.User.CanUseKeyGroup(group) {
+			return nil, ErrEnterpriseGroup
 		}
 		if group.Status != StatusActive {
 			return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
@@ -1559,7 +1578,7 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 		apiKey.Group = group
 
 		// 专属标准分组：使用事务保证「添加分组权限」与「更新 API Key」的原子性
-		if group.IsExclusive && !group.IsSubscriptionType() {
+		if group.IsExclusive && !group.IsSubscriptionType() && (apiKey.User == nil || apiKey.User.EnterpriseID == 0) {
 			opCtx := ctx
 			var tx *dbent.Tx
 			if s.entClient == nil {
@@ -1644,8 +1663,21 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 		return nil, infraerrors.BadRequest("SAME_GROUP", "old and new group must be different")
 	}
 
-	// 验证新分组存在且为活跃的专属标准分组
-	newGroup, err := s.groupRepo.GetByID(ctx, newGroupID)
+	// The old account-count query is unnecessary for a group replacement.
+	// Use its place to check if the target is within the company grant.
+	var newGroup *Group
+	var err error
+	actor := &User{ID: userID}
+	if loader, ok := s.userRepo.(interface {
+		LoadEnterpriseKeyAccess(context.Context, *User) error
+	}); ok {
+		newGroup, err = s.groupRepo.GetByIDLite(ctx, newGroupID)
+		if err == nil {
+			err = loader.LoadEnterpriseKeyAccess(ctx, actor)
+		}
+	} else {
+		newGroup, err = s.groupRepo.GetByID(ctx, newGroupID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1657,6 +1689,9 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 	}
 	if newGroup.IsSubscriptionType() {
 		return nil, infraerrors.BadRequest("GROUP_IS_SUBSCRIPTION", "subscription groups are not supported for replacement")
+	}
+	if actor.EnterpriseID != 0 && !actor.CanUseKeyGroup(newGroup) {
+		return nil, ErrEnterpriseGroup
 	}
 
 	// 事务保证原子性
@@ -1671,8 +1706,10 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 	opCtx := dbent.NewTxContext(ctx, tx)
 
 	// 1. 授予新分组权限
-	if err := s.userRepo.AddGroupToAllowedGroups(opCtx, userID, newGroupID); err != nil {
-		return nil, fmt.Errorf("add new group to allowed groups: %w", err)
+	if actor.EnterpriseID == 0 {
+		if err := s.userRepo.AddGroupToAllowedGroups(opCtx, userID, newGroupID); err != nil {
+			return nil, fmt.Errorf("add new group to allowed groups: %w", err)
+		}
 	}
 
 	// 2. 迁移绑定旧分组的 Key 到新分组
@@ -1682,8 +1719,10 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 	}
 
 	// 3. 移除旧分组权限
-	if err := s.userRepo.RemoveGroupFromUserAllowedGroups(opCtx, userID, oldGroupID); err != nil {
-		return nil, fmt.Errorf("remove old group from allowed groups: %w", err)
+	if actor.EnterpriseID == 0 {
+		if err := s.userRepo.RemoveGroupFromUserAllowedGroups(opCtx, userID, oldGroupID); err != nil {
+			return nil, fmt.Errorf("remove old group from allowed groups: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

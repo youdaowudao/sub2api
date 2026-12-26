@@ -222,6 +222,25 @@ func (h *ConcurrencyHelper) DecrementAccountWaitCount(ctx context.Context, accou
 	h.concurrencyService.DecrementAccountWaitCount(ctx, accountID)
 }
 
+// Enterprise voice and search requests share the user's ordinary slots across
+// keys and upstream accounts. Hold one slot for the entire request, including failover.
+func (h *ConcurrencyHelper) acquireEnterpriseUserSlot(ctx context.Context, user *service.User) (func(), error) {
+	if user == nil || user.EnterpriseID == 0 {
+		return func() {}, nil
+	}
+	if h == nil || h.concurrencyService == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	release, acquired, err := h.TryAcquireUserSlot(ctx, user.ID, user.Concurrency)
+	if err != nil {
+		return nil, err
+	}
+	if !acquired {
+		return nil, &ConcurrencyError{SlotType: "user"}
+	}
+	return wrapReleaseOnDone(ctx, release), nil
+}
+
 // TryAcquireUserSlot 尝试立即获取用户并发槽位。
 // 返回值: (releaseFunc, acquired, error)
 func (h *ConcurrencyHelper) TryAcquireUserSlot(ctx context.Context, userID int64, maxConcurrency int) (func(), bool, error) {

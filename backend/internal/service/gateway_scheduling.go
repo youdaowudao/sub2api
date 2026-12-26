@@ -975,6 +975,20 @@ func (s *GatewayService) ResolveGroupByID(ctx context.Context, groupID int64) (*
 	return s.resolveGroupByID(ctx, groupID)
 }
 
+// The prompt-length fallback may itself redirect to another group. Resolve
+// that chain before reserving RPM, pricing or recording usage against it.
+func (s *GatewayService) ResolveEnterpriseFallback(ctx context.Context, user *User, fallback *Group) (*Group, error) {
+	ctx = WithEnterpriseGatewayUser(s.withGroupContext(ctx, fallback), user)
+	group, _, err := s.resolveGatewayGroup(ctx, &fallback.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !group.IsActive() || group.IsSubscriptionType() {
+		return nil, ErrEnterpriseFallbackGroup
+	}
+	return group, nil
+}
+
 // modelRoutingAppliesToPlatform 判定模型路由规则是否适用于本次请求。
 //
 // 路由规则的存储与查表（Group.ModelRouting / GetRoutingAccountIDs）本身与平台无关，
@@ -1046,8 +1060,12 @@ func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64
 		if err != nil {
 			return nil, nil, err
 		}
-
 		if !group.ClaudeCodeOnly || IsClaudeCodeClient(ctx) {
+			// Only the selected group is used. An intermediate group can
+			// redirect the request without ever scheduling an account.
+			if actor := enterpriseGatewayUser(ctx); actor.IsEnterpriseMember() && !actor.CanUseKeyGroup(group) {
+				return nil, nil, ErrEnterpriseFallbackGroup
+			}
 			return group, &currentID, nil
 		}
 

@@ -109,6 +109,10 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 	for {
 		account, err := h.gatewayService.SelectAccountForModelWithExclusions(c.Request.Context(), apiKey.GroupID, "", "", failedAccountIDs)
 		if err != nil {
+			if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+				h.errorResponse(c, http.StatusForbidden, "permission_error", service.ErrEnterpriseFallbackGroup.Message)
+				return
+			}
 			if c.Request.Context().Err() != nil {
 				return
 			}

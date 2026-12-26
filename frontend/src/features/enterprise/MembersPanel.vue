@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { formatBalance } from '@/utils/dashboardMetrics'
+import { formatQuotaAmount, remainingQuota } from './quota'
 import { useRoute } from 'vue-router'
 import { useAuthStore, useAppStore } from '@/stores'
 import DataTable from '@/components/common/DataTable.vue'
@@ -19,7 +19,7 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const app = useAppStore()
 const route = useRoute()
-const emit = defineEmits<{ company: [name: string] }>()
+const emit = defineEmits<{ company: [name: string]; status: [members: Members] }>()
 const owner = computed(() => auth.user?.enterprise_role === 'owner')
 const filters = reactive({ email: '', role: '', status: '', group_id: 0 })
 const paging = reactive({ page: 1, page_size: 20 })
@@ -39,8 +39,28 @@ const columns = computed(() => ['email', 'status', 'limits', 'concurrency', 'gro
   label: key === 'limits' ? t('enterprise.daily') + ' / ' + t('enterprise.total') : t('enterprise.' + (key === 'actions' ? 'operation' : key)),
   wrapText: true,
 })))
-const money = (amount: number | null) => amount == null ? t('enterprise.unlimited') : '¥' + formatBalance(amount)
+const money = (amount: number | null) => amount == null ? t('enterprise.unlimited') : formatQuotaAmount(amount)
 const editable = (m: Member) => m.role === 'member' || (owner.value && m.role === 'admin')
+const suspension = ref<Member>()
+const changingStatus = ref(false)
+async function saveStatus() {
+  const member = suspension.value
+  if (!member || changingStatus.value) return
+  const suspended = !member.suspended_by_company
+  changingStatus.value = true
+  try {
+    await enterprise.suspend(member.id, suspended)
+    edit.value = undefined
+    suspension.value = undefined
+    app.showSuccess(t('enterprise.saved'))
+    await load()
+  } catch (error) {
+    app.showError(errorText(error, t('common.tryAgain')))
+    suspension.value = undefined
+  } finally {
+    changingStatus.value = false
+  }
+}
 async function load() {
   const current = ++generation
   loading.value = true
@@ -50,6 +70,7 @@ async function load() {
     if (current === generation) {
       rows.value = result
       emit('company', result.name)
+      emit('status', result)
     }
   } catch {
     if (current === generation) failed.value = true
@@ -119,13 +140,14 @@ function saved(member: Member) {
     rows.value.items.splice(rows.value.items.indexOf(previous), 1)
     rows.value.total--
   }
-  app.showSuccess(t('enterprise.effects'))
+  app.showSuccess(t('enterprise.saved'))
 }
 watch(() => auth.user?.id, () => {
   rows.value = undefined
   groups.value = undefined
   edit.value = undefined
   change.value = undefined
+  suspension.value = undefined
   void load()
 }, { immediate: true })
 </script>
@@ -167,11 +189,25 @@ watch(() => auth.user?.id, () => {
         <UBadge class="mt-1" size="xs" :color="row.role === 'member' ? 'neutral' : 'primary'" :label="t('enterprise.' + row.role)" />
       </template>
       <template #cell-status="{ row }">
-        <UBadge :color="row.status === 'active' ? 'success' : 'neutral'" :label="t(row.status === 'active' ? 'common.active' : 'common.disabled')" />
+        <UBadge :color="row.status === 'active' ? 'success' : 'neutral'" :label="t(row.status === 'active' ? 'common.active' : row.suspended_by_company && row.site_disabled ? 'enterprise.bothSuspended' : row.suspended_by_company ? 'enterprise.suspended' : 'enterprise.siteSuspended')" />
       </template>
       <template #cell-limits="{ row }">
         <span v-if="row.role === 'owner'">—</span>
-        <span v-else>{{ money(row.daily_limit) }} / {{ money(row.total_limit) }}</span>
+        <div v-else class="whitespace-normal tabular-nums">
+          <div>{{ money(row.daily_limit) }} / {{ money(row.total_limit) }}</div>
+          <div v-if="row.daily_limit !== null || row.total_limit !== null" class="text-xs text-gray-500 dark:text-dark-400">
+            {{ t('enterprise.used') }}
+            <span :class="{ 'text-red-600 dark:text-red-400': row.daily_limit !== null && remainingQuota(row.daily_limit, row.daily_used, row.held) === 0 }">
+              {{ row.daily_limit === null || !Number.isFinite(row.daily_used) ? '—' : money(row.daily_used) }}
+            </span> /
+            <span :class="{ 'text-red-600 dark:text-red-400': row.total_limit !== null && remainingQuota(row.total_limit, row.total_used, row.held) === 0 }">
+              {{ row.total_limit === null || !Number.isFinite(row.total_used) ? '—' : money(row.total_used) }}
+            </span>
+          </div>
+          <div v-if="row.held" class="text-xs text-gray-500 dark:text-dark-400">
+            {{ t('enterprise.held') }} {{ money(row.held) }}
+          </div>
+        </div>
       </template>
       <template #cell-concurrency="{ row }">
         {{ row.effective }}
@@ -180,16 +216,22 @@ watch(() => auth.user?.id, () => {
       </template>
       <template #cell-groups="{ row }"><div class="whitespace-normal [overflow-wrap:anywhere] md:max-w-44">{{ groupSummary(row) }}</div></template>
       <template #cell-actions="{ row }">
-        <div v-if="editable(row)" class="flex flex-wrap gap-1">
-          <UButton variant="soft" size="sm" :label="t('enterprise.configure')" @click="edit = row; loadGroups()" />
-          <UButton v-if="owner" variant="ghost" size="sm" color="neutral" :label="t(row.role === 'member' ? 'enterprise.appoint' : 'enterprise.remove')" @click="change = row" />
+        <div class="flex flex-wrap gap-1">
+          <template v-if="editable(row)">
+            <UButton variant="soft" size="sm" :label="t('enterprise.configure')" @click="edit = row; loadGroups()" />
+            <UButton v-if="owner" variant="ghost" size="sm" color="neutral" :label="t(row.role === 'member' ? 'enterprise.appoint' : 'enterprise.remove')" @click="change = row" />
+          </template>
+          <UButton variant="ghost" size="sm" :to="{ path: '/enterprise', query: { tab: 'usage', person: row.id, period: route.query.period } }" :label="t('enterprise.keyUsage')" />
         </div>
-        <span v-else class="ent-no-actions hidden md:inline">—</span>
       </template>
     </DataTable>
     <Pagination class="ent-pagination" v-if="rows?.total && !failed" :total="rows.total" :page="paging.page" :page-size="paging.page_size" :persist-page-size="false" @update:page="paging.page = $event; load()" @update:page-size="paging.page_size = $event; filter()" />
   </section>
-  <MemberSettings v-if="edit && rows" :member="edit" :groups="groups" :remaining="rows.remaining" :member-default="rows.member_default" @close="edit = undefined" @saved="saved" />
+  <MemberSettings v-if="edit && rows" @suspend="suspension = $event" :member="edit" :groups="groups" :remaining="rows.remaining" :member-default="rows.member_default" @close="edit = undefined" @saved="saved" />
+  <ConfirmDialog :show="!!suspension" :danger="!suspension?.suspended_by_company"
+    :title="t(suspension?.suspended_by_company ? 'enterprise.resume' : 'enterprise.suspend')"
+    :message="(suspension?.email || '') + ' · ' + t(suspension?.site_disabled ? 'enterprise.siteRemains' : suspension?.suspended_by_company ? 'enterprise.resumeHint' : 'enterprise.suspendHint')"
+    @confirm="saveStatus" @cancel="suspension = undefined" />
   <ConfirmDialog :show="!!change" :title="t(change?.role === 'admin' ? 'enterprise.remove' : 'enterprise.appoint')" :message="(change?.email || '') + ' · ' + t(change?.role === 'admin' ? 'enterprise.removeHint' : 'enterprise.appointHint')" @cancel="change = undefined" @confirm="changeRole" />
   <BaseDialog :show="invitations" :title="t('enterprise.invite')" width="wide" @close="invitations = false">
     <InvitationsPanel v-if="invitations" />

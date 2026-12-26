@@ -234,6 +234,7 @@ export async function batchUpdateLimits(
 
 /** Active non-admin user whose inbox identity matches a blacklisted email. */
 export interface BlacklistedEmailUser {
+  enterprise_owner?: boolean
   id: number
   email: string
   username: string

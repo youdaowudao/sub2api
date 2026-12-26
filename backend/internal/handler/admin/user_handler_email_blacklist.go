@@ -16,9 +16,10 @@ type FindBlacklistedEmailUsersRequest struct {
 
 // BlacklistedEmailUser 收件箱身份命中黑名单、仍处于启用状态的普通用户
 type BlacklistedEmailUser struct {
-	ID       int64  `json:"id"`
-	Email    string `json:"email"`
-	Username string `json:"username"`
+	EnterpriseOwner bool   `json:"enterprise_owner,omitempty"`
+	ID              int64  `json:"id"`
+	Email           string `json:"email"`
+	Username        string `json:"username"`
 }
 
 // BatchDisableUsersRequest 批量禁用用户
@@ -46,7 +47,7 @@ func (h *UserHandler) FindBlacklistedEmailUsers(c *gin.Context) {
 	}
 	items := make([]BlacklistedEmailUser, 0, len(users))
 	for _, user := range users {
-		items = append(items, BlacklistedEmailUser{ID: user.ID, Email: user.Email, Username: user.Username})
+		items = append(items, BlacklistedEmailUser{ID: user.ID, Email: user.Email, Username: user.Username, EnterpriseOwner: user.EnterpriseRole == service.EnterpriseOwner})
 	}
 	response.Success(c, gin.H{"items": items, "total": len(items)})
 }

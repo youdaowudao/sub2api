@@ -259,6 +259,22 @@ func TestRefreshOpenAIWSTurnBillingAPIKey(t *testing.T) {
 		})
 	}
 
+	t.Run("enterprise restrictions survive a group change", func(t *testing.T) {
+		enterprise := *conn
+		enterprise.User = &service.User{ID: 9, EnterpriseID: 9, Concurrency: 50}
+		got := refreshOpenAIWSTurnBillingAPIKey(context.Background(), wsTurnAPIKeyLookupFunc(func(context.Context, string) (*service.APIKey, error) {
+			return latestWith(func(k *service.APIKey) {
+				k.GroupID = nil
+				k.User.EnterpriseID = 9
+				k.User.EnterpriseAPIRestricted = true
+				k.User.Concurrency = 0
+			}), nil
+		}), &enterprise)
+		require.True(t, got.User.EnterpriseAPIRestricted)
+		require.True(t, got.User.HasNoEnterpriseSlots())
+		require.Same(t, enterprise.Group, got.Group)
+		require.False(t, enterprise.User.EnterpriseAPIRestricted)
+	})
 	t.Run("no credential or no group skips the lookup", func(t *testing.T) {
 		called := false
 		lookup := wsTurnAPIKeyLookupFunc(func(ctx context.Context, key string) (*service.APIKey, error) {

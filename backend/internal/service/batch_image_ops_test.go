@@ -69,12 +69,6 @@ func TestBatchImagePartialFailureUsesItemEvidence(t *testing.T) {
 	}
 }
 
-type batchImageFailureUpdateRepo struct{ *fakeBatchImageRepository }
-
-func (r *batchImageFailureUpdateRepo) RecordBatchImageJobSubmitFailure(context.Context, string, string, string, bool) error {
-	return errors.New("fixture failed-state update failed")
-}
-
 func TestBatchImageSubmitAndSettlementFailuresRemainIndependent(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,34 +95,19 @@ func TestBatchImageSubmitAndSettlementFailuresRemainIndependent(t *testing.T) {
 	require.Len(t, billing.reserves, 1)
 	require.Len(t, billing.releases, 1)
 	require.Len(t, entries, 2)
-	byFact := map[string]*OpsInsertErrorLogInput{}
-	for _, entry := range entries {
-		byFact[entry.AsyncTask.Fact] = entry
+	// Keep the failed provider response independent of the rolled-back release.
+	for _, job := range baseRepo.jobs {
+		require.Equal(t, BatchImageJobStatusUploading, job.Status)
 	}
-	require.NotNil(t, byFact["generation"])
-	require.NotNil(t, byFact["settlement"])
-	require.Equal(t, http.StatusTooManyRequests, *byFact["generation"].UpstreamStatusCode)
-	require.EqualValues(t, 101, *byFact["generation"].AccountID)
-	require.Equal(t, "fixture-provider-request", byFact["generation"].AsyncTask.ObservedRequestID)
-	require.Equal(t, "internal", byFact["settlement"].ErrorPhase)
-	require.Nil(t, byFact["settlement"].UpstreamStatusCode)
-	require.NotEqual(t, byFact["generation"].AsyncTask.DedupeKey, byFact["settlement"].AsyncTask.DedupeKey)
-	// The same provider response and release failure with an unsuccessful task UPDATE.
-	svc.Repo = &batchImageFailureUpdateRepo{fakeBatchImageRepository: baseRepo}
-	entries = nil
-	_, err = svc.Submit(ctx, testBatchImageOwner(), validBatchImageSubmitRequest(), "")
-	require.ErrorIs(t, err, ErrBatchImageBillingHoldFailed)
-	require.Len(t, entries, 2)
 	require.NotNil(t, entries[0].AsyncTask)
 	require.Equal(t, "settlement", entries[0].AsyncTask.Fact)
 	require.Equal(t, "unknown", entries[0].AsyncTask.ResultState)
+	require.Equal(t, "internal", entries[0].ErrorPhase)
+	require.Nil(t, entries[0].UpstreamStatusCode)
 	require.Nil(t, entries[1].AsyncTask)
 	require.Equal(t, 429, *entries[1].UpstreamStatusCode)
 	require.EqualValues(t, 101, *entries[1].AccountID)
 	require.Equal(t, "fixture-provider-request", entries[1].UpstreamErrors[0].UpstreamRequestID)
-	require.EqualValues(t, 4, calls.Load())
-	require.Len(t, billing.reserves, 2)
-	require.Len(t, billing.releases, 2)
 }
 
 func TestBatchImageUnconfirmedStateKeepsActualProviderEvidence(t *testing.T) {

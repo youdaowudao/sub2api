@@ -102,6 +102,8 @@ export async function sendEmailBindingCode(email: string): Promise<void> {
 }
 
 export async function bindEmailIdentity(payload: {
+  enterprise_token?: string
+  enterprise_code?: string
   email: string
   verify_code: string
   password: string

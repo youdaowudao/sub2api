@@ -21,13 +21,14 @@ const listActiveUsersByEmailAliasProbeKeysSQL = `
 WITH probes AS (
 	SELECT DISTINCT unnest($1::text[]) AS probe
 ), candidates AS (
-	SELECT id, email, username,
+	SELECT id, email, username, COALESCE(enterprise_role,'') AS enterprise_role,
 		split_part(RTRIM(LOWER(TRIM(email)), '.'), '@', 1) AS local_part,
 		split_part(RTRIM(LOWER(TRIM(email)), '.'), '@', 2) AS domain_part
 	FROM users
-	WHERE deleted_at IS NULL AND status = $2 AND role <> $3
+	WHERE deleted_at IS NULL AND role <> $3
+	AND (status=$2 OR EXISTS (SELECT 1 FROM enterprise_members WHERE user_id=users.id AND suspended_by_company AND NOT site_disabled))
 )
-SELECT c.id, c.email, c.username
+SELECT c.id, c.email, c.username, c.enterprise_role
 FROM candidates c
 JOIN probes p ON p.probe =
 	REPLACE(
@@ -53,7 +54,7 @@ func (r *userRepository) ListActiveUsersByEmailAliasProbeKeys(ctx context.Contex
 	users := make([]service.User, 0)
 	for rows.Next() {
 		var user service.User
-		if err := rows.Scan(&user.ID, &user.Email, &user.Username); err != nil {
+		if err := rows.Scan(&user.ID, &user.Email, &user.Username, &user.EnterpriseRole); err != nil {
 			return nil, fmt.Errorf("scan user by email alias probe: %w", err)
 		}
 		user.Status = service.StatusActive
@@ -91,7 +92,7 @@ func (r *userRepository) BatchDisableUsers(ctx context.Context, userIDs []int64)
 		return nil, fmt.Errorf("sql executor is not configured")
 	}
 
-	disabled, err := batchDisableUserRows(txCtx, exec, userIDs)
+	disabled, restricted, err := batchDisableUserRows(txCtx, exec, userIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -108,30 +109,44 @@ func (r *userRepository) BatchDisableUsers(ctx context.Context, userIDs []int64)
 			return nil, err
 		}
 	}
-	return disabled, nil
+	affected := append(disabled, restricted...)
+	slices.Sort(affected)
+	return affected, nil
 }
 
-func batchDisableUserRows(ctx context.Context, exec sqlQueryExecutor, userIDs []int64) ([]int64, error) {
+func batchDisableUserRows(ctx context.Context, exec sqlQueryExecutor, userIDs []int64) ([]int64, []int64, error) {
 	rows, err := exec.QueryContext(ctx, `
+WITH restricted AS (
+    UPDATE enterprises SET owner_api_disabled=true
+    WHERE owner_id IN (SELECT id FROM users WHERE id=ANY($2) AND deleted_at IS NULL AND role<>$3 AND enterprise_role='owner')
+    AND NOT owner_api_disabled RETURNING owner_id
+), disabled AS (
 UPDATE users SET status = $1, updated_at = NOW()
-WHERE id = ANY($2) AND deleted_at IS NULL AND role <> $3 AND status <> $1
-RETURNING id`, service.StatusDisabled, pq.Array(userIDs), service.RoleAdmin)
+WHERE id = ANY($2) AND deleted_at IS NULL AND role <> $3 AND enterprise_role IS DISTINCT FROM 'owner'
+AND (status <> $1 OR EXISTS (SELECT 1 FROM enterprise_members WHERE user_id=users.id AND suspended_by_company AND NOT site_disabled))
+RETURNING id
+) SELECT id, false FROM disabled UNION ALL SELECT owner_id,true FROM restricted`, service.StatusDisabled, pq.Array(userIDs), service.RoleAdmin)
 	if err != nil {
-		return nil, fmt.Errorf("batch disable users: %w", err)
+		return nil, nil, fmt.Errorf("batch disable users: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
 	disabled := make([]int64, 0, len(userIDs))
+	var restricted []int64
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan disabled user id: %w", err)
+		var owner bool
+		if err := rows.Scan(&id, &owner); err != nil {
+			return nil, nil, fmt.Errorf("scan disabled user id: %w", err)
 		}
-		disabled = append(disabled, id)
+		if owner {
+			restricted = append(restricted, id)
+		} else {
+			disabled = append(disabled, id)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate disabled user ids: %w", err)
+		return nil, nil, fmt.Errorf("iterate disabled user ids: %w", err)
 	}
-	slices.Sort(disabled)
-	return disabled, nil
+	return disabled, restricted, nil
 }

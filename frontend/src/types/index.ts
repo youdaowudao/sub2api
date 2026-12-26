@@ -86,6 +86,8 @@ export interface User {
   wechat_bound?: boolean
   role: 'admin' | 'user' // User role for authorization
   enterprise_id?: number
+  company_disabled?: boolean
+  owner_api_disabled?: boolean
   enterprise_role?: 'owner' | 'admin' | 'member'
   balance: number // User balance for API usage
   frozen_balance?: number // Balance currently held by async batch jobs
@@ -2688,6 +2690,8 @@ export interface TotpVerificationMethod {
 
 export interface TotpLoginResponse {
   requires_2fa: boolean
+  email_code?: boolean
+  login_required?: boolean
   temp_token?: string
   user_email_masked?: string
 }

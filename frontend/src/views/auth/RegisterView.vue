@@ -374,9 +374,13 @@
       </p>
     </template>
   </AuthLayout>
+  <RegistrationVerification v-if="challenge" :challenge="challenge" :redirect="helperReturn || '/dashboard'" />
 </template>
 
 <script setup lang="ts">
+import RegistrationVerification from '@/features/enterprise/RegistrationVerification.vue'
+import { isTotp2FARequired } from '@/api/auth'
+import type { TotpLoginResponse } from '@/types'
 import { autoConnectPath } from '@/features/brand/autoConnectRequest'
 import { captchaConfiguredFlags, captchaSceneFlags } from '@/utils/captchaScenes'
 import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
@@ -449,6 +453,7 @@ async function checkInvitation() {
 watch(enterpriseCode, checkInvitation, { immediate: true })
 const helperReturn = computed(() => route.query.redirect === autoConnectPath ? autoConnectPath : undefined)
 const authStore = useAuthStore()
+const challenge = ref<TotpLoginResponse>()
 const appStore = useAppStore()
 
 // ==================== State ====================
@@ -1135,7 +1140,7 @@ async function handleRegister(): Promise<void> {
     }
 
     // Otherwise, directly register
-    await authStore.register({
+    const result = await authStore.register({
       email: formData.email,
       password: formData.password,
       enterprise_invitation: enterpriseCode.value || undefined,
@@ -1148,6 +1153,10 @@ async function handleRegister(): Promise<void> {
       ...(affCode ? { aff_code: affCode } : {})
     })
     clearAffiliateReferralCode()
+    if (result && isTotp2FARequired(result)) {
+      challenge.value = result
+      return
+    }
 
     // Show success toast
     appStore.showSuccess(t('auth.accountCreatedSuccess', { siteName: siteName.value }))

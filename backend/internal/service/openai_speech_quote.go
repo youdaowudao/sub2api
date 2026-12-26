@@ -74,7 +74,7 @@ func (s *OpenAIGatewayService) PrepareOpenAISpeechQuote(ctx context.Context, key
 	if pricingAt.IsZero() {
 		pricingAt = timezone.Now()
 	}
-	base := s.ResolveUserGroupRateMultiplier(ctx, key.User.ID, group.ID, group.RateMultiplier)
+	base := s.ResolveUserGroupRateMultiplier(ctx, key.User.BalancePayerID(), group.ID, group.RateMultiplier)
 	multiplier, _ := computePeakAwareMultipliers(key, base, pricingAt)
 	if !videoRelayFiniteNonnegative(base) || !videoRelayFiniteNonnegative(multiplier) {
 		return ctx, nil, ErrOpenAISpeechPricingUnavailable

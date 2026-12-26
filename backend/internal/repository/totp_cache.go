@@ -104,6 +104,15 @@ func (c *TotpCache) SetLoginSession(ctx context.Context, tempToken string, sessi
 }
 
 // DeleteLoginSession deletes a TOTP login session
+func (c *TotpCache) ReserveEnterpriseEmail(ctx context.Context, userID int64, ttl time.Duration) (bool, error) {
+	return c.rdb.SetNX(ctx, fmt.Sprintf("totp:enterprise:send:%d", userID), 1, ttl).Result()
+}
+
+func (c *TotpCache) ConsumeEnterpriseVerification(ctx context.Context, token string) (bool, error) {
+	removed, err := c.rdb.Del(ctx, totpLoginKeyPrefix+token).Result()
+	return removed == 1, err
+}
+
 func (c *TotpCache) DeleteLoginSession(ctx context.Context, tempToken string) error {
 	key := totpLoginKeyPrefix + tempToken
 	return c.rdb.Del(ctx, key).Err()

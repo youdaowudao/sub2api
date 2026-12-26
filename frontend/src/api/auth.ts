@@ -172,8 +172,9 @@ export async function login2FA(request: TotpLogin2FARequest): Promise<AuthRespon
  * @param userData - Registration data (username, email, password)
  * @returns Authentication response with token and user data
  */
-export async function register(userData: RegisterRequest): Promise<AuthResponse> {
-  const { data } = await apiClient.post<AuthResponse>('/auth/register', userData)
+export async function register(userData: RegisterRequest): Promise<LoginResponse> {
+  const { data } = await apiClient.post<LoginResponse>('/auth/register', userData)
+  if (isTotp2FARequired(data)) return data
 
   // Store token and user data
   setAuthToken(data.access_token)

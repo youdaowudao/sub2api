@@ -88,11 +88,37 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 	return translatePersistenceError(translateGroupBindingError(err), nil, service.ErrAPIKeyExists)
 }
 
+// Filter the existing eager-load for a member. The key itself remains visible
+// and editable even when the assigned group can no longer be used.
+func visibleKeyGroup(ctx context.Context) func(*dbent.GroupQuery) {
+	return func(q *dbent.GroupQuery) {
+		viewer, ok := service.MemberKeyViewer(ctx)
+		if !ok {
+			return
+		}
+		q.Where(func(s *entsql.Selector) {
+			s.Where(entsql.P(func(b *entsql.Builder) {
+				b.WriteString(`groups.subscription_type<>'subscription' AND EXISTS (
+					SELECT 1 FROM enterprise_members m JOIN users u ON u.id=m.user_id
+					JOIN users owner ON owner.id=u.enterprise_id WHERE m.user_id=`)
+				b.Arg(viewer.UserID)
+				b.WriteString(" AND owner.id=")
+				b.Arg(viewer.CompanyID)
+				b.WriteString(` AND owner.deleted_at IS NULL
+					AND (m.group_ids IS NULL OR groups.id=ANY(m.group_ids))
+					AND ((NOT groups.is_exclusive AND NOT owner.restrict_public_groups)
+						OR EXISTS(SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=owner.id AND ug.group_id=groups.id))
+				)`)
+			}))
+		})
+	}
+}
+
 func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIKey, error) {
 	m, err := r.activeQuery().
 		Where(apikey.IDEQ(id)).
 		WithUser().
-		WithGroup().
+		WithGroup(visibleKeyGroup(ctx)).
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
@@ -166,6 +192,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				user.FieldUsername,
 				user.FieldStatus,
 				user.FieldRole,
+				user.FieldEnterpriseID,
 				user.FieldBalance,
 				user.FieldConcurrency,
 				user.FieldBalanceNotifyEnabled,
@@ -179,9 +206,6 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				user.FieldLastActiveAt,
 				user.FieldRpmLimit,
 			)
-			q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
-				gq.Select(group.FieldID)
-			})
 		}).
 		WithGroup(func(q *dbent.GroupQuery) {
 			q.Select(
@@ -259,7 +283,22 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	keyForAuth := apiKeyEntityToService(m)
+	if keyForAuth.User == nil {
+		return keyForAuth, nil
+	}
+	if keyForAuth.User.EnterpriseID != 0 {
+		if err := loadEnterpriseKeyAccess(ctx, r.sql, keyForAuth.User); err != nil {
+			return nil, err
+		}
+	} else {
+		ids, err := m.Edges.User.QueryAllowedGroups().IDs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		keyForAuth.User.AllowedGroups = ids
+	}
+	return keyForAuth, nil
 }
 
 func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fields service.APIKeyUpdateFields) error {
@@ -323,6 +362,16 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 		if key.GroupID != nil {
 			builder.SetGroupID(*key.GroupID)
 		} else {
+			if key.User.IsEnterpriseMember() {
+				// Keep the binding when ungrouped routing would bypass a
+				// company or member restriction. Check in the original UPDATE.
+				builder.Where(func(s *entsql.Selector) {
+					s.Where(entsql.ExprP(`EXISTS (SELECT 1 FROM enterprise_members m
+						JOIN users u ON u.id=m.user_id JOIN users owner ON owner.id=u.enterprise_id
+						WHERE m.user_id=api_keys.user_id AND m.group_ids IS NULL
+						AND owner.deleted_at IS NULL AND NOT owner.restrict_public_groups)`))
+				})
+			}
 			builder.ClearGroupID()
 		}
 	}
@@ -355,6 +404,9 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 		return translateGroupBindingError(err)
 	}
 	if affected == 0 {
+		if fields.GroupID && key.GroupID == nil && key.User.IsEnterpriseMember() {
+			return service.ErrEnterpriseGroup
+		}
 		// 更新影响行数为 0，说明记录不存在或已被软删除。
 		return service.ErrAPIKeyNotFound
 	}
@@ -484,7 +536,7 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 	}
 
 	keysQuery := q.
-		WithGroup().
+		WithGroup(visibleKeyGroup(ctx)).
 		Offset(params.Offset()).
 		Limit(params.Limit())
 	for _, order := range apiKeyListOrder(params) {
@@ -509,7 +561,7 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 
 func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, filters service.APIKeyListFilters) ([]service.APIKey, error) {
 	keys, err := r.apiKeyListByUserIDQuery(userID, filters).
-		WithGroup().
+		WithGroup(visibleKeyGroup(ctx)).
 		Order(dbent.Asc(apikey.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -874,10 +926,12 @@ func (r *apiKeyRepository) ResetRateLimitWindows(ctx context.Context, id int64) 
 	return err
 }
 
+const apiKeyUsageColumns = `quota_used, usage_5h, usage_1d, usage_7d, window_5h_start, window_1d_start, window_7d_start`
+
 // GetRateLimitData returns the current rate limit usage and window start times for an API key.
 func (r *apiKeyRepository) GetRateLimitData(ctx context.Context, id int64) (result *service.APIKeyRateLimitData, err error) {
 	rows, err := r.sql.QueryContext(ctx, `
-		SELECT quota_used, usage_5h, usage_1d, usage_7d, window_5h_start, window_1d_start, window_7d_start
+		SELECT `+apiKeyUsageColumns+`
 		FROM api_keys
 		WHERE id = $1 AND deleted_at IS NULL`,
 		id)

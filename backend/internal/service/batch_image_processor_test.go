@@ -306,7 +306,7 @@ func TestBatchImageProviderProcessor_StatusFlow(t *testing.T) {
 		repo.jobs["imgbatch_flow"].HoldAmount = &holdAmount
 		provider := &fakeProcessorProvider{status: &BatchProviderStatus{InternalState: BatchProviderStateCancelled, RawState: "CANCELLED"}}
 		processor := newTestBatchImageProcessor(repo, provider)
-		billing := &fakeBatchImageBillingRepo{}
+		billing := &fakeBatchImageBillingRepo{repo: repo}
 		processor.BillingRepo = billing
 		got, err := processor.Process(ctx, "imgbatch_flow")
 		require.NoError(t, err)
@@ -403,6 +403,7 @@ func (r *fakeBatchImageRepository) CreateBatchImageJob(_ context.Context, params
 	job := &BatchImageJob{
 		BatchID:                 params.BatchID,
 		UserID:                  params.UserID,
+		PayerID:                 params.PayerID,
 		APIKeyID:                params.APIKeyID,
 		AccountID:               params.AccountID,
 		Status:                  params.Status,
@@ -518,6 +519,9 @@ func (r *fakeBatchImageRepository) TransitionBatchImageJobStatus(_ context.Conte
 	if !ok {
 		return ErrBatchImageJobNotFound
 	}
+	if opts.UnsubmittedOnly && (job.ProviderJobName != nil || (job.Status != BatchImageJobStatusCreated && job.Status != BatchImageJobStatusUploading)) {
+		return ErrBatchImageInvalidTransition
+	}
 	if !CanTransitionBatchImageJob(job.Status, toStatus) {
 		return ErrBatchImageInvalidTransition
 	}
@@ -600,6 +604,9 @@ func (r *fakeBatchImageRepository) RecordBatchImageJobSubmitFailure(_ context.Co
 	if !ok {
 		return ErrBatchImageJobNotFound
 	}
+	if !markFailed && job.Status != BatchImageJobStatusSubmitted {
+		return nil
+	}
 	if markFailed {
 		job.Status = BatchImageJobStatusFailed
 	}
@@ -610,6 +617,14 @@ func (r *fakeBatchImageRepository) RecordBatchImageJobSubmitFailure(_ context.Co
 		eventType = "queue_failed"
 	}
 	r.events[batchID] = append(r.events[batchID], eventType)
+	return nil
+}
+
+func (r *fakeBatchImageRepository) ClearBatchImageQueueFailure(_ context.Context, batchID string) error {
+	job := r.jobs[batchID]
+	if batchImageDerefString(job.LastErrorCode) == "QUEUE_FAILED" {
+		job.LastErrorCode, job.LastErrorMessage = nil, nil
+	}
 	return nil
 }
 
@@ -824,6 +839,10 @@ func (r *fakeBatchImageRepository) ListStaleUnsubmittedBatchImageJobs(_ context.
 	for _, job := range r.jobs {
 		if len(jobs) >= limit {
 			break
+		}
+		if job.Status == BatchImageJobStatusSubmitted && batchImageDerefString(job.LastErrorCode) == "QUEUE_FAILED" {
+			jobs = append(jobs, job)
+			continue
 		}
 		if job.Status != BatchImageJobStatusCreated && job.Status != BatchImageJobStatusUploading {
 			continue

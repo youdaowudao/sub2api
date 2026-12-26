@@ -158,12 +158,19 @@ func (s *ModelPlazaService) videoPanelChannelLoader(ctx context.Context) func(in
 		return c.lookupGroupChannel(WithResolvedTargetPlatform(ctx, PlatformOpenAI), id), nil
 	}
 }
-func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *APIKeyService, userID int64, allowedGroups []int64, restrict bool) ([]VideoCatalogGroup, error) {
+func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *APIKeyService, user *User) ([]VideoCatalogGroup, error) {
 	groups, err := s.videoPanelGroups(ctx, false)
 	if err != nil {
 		return nil, err
 	}
-	allowed, restrict, err := keyService.GetUserGroupVisibilityFromAuth(ctx, userID, allowedGroups, restrict)
+	var allowed map[int64]struct{}
+	var rates map[int64]float64
+	restrict := true
+	if user.IsEnterpriseMember() {
+		allowed, rates, err = keyService.MemberGroupPrices(ctx, user.ID, user.EnterpriseID)
+	} else {
+		allowed, restrict, err = keyService.GetUserGroupVisibilityFromAuth(ctx, user.ID, user.AllowedGroups, user.RestrictPublicGroups)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -179,9 +186,8 @@ func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *AP
 		candidates = append(candidates, g)
 		needRate = needRate || !g.VideoRateIndependent
 	}
-	var rates map[int64]float64
-	if needRate {
-		rates, err = keyService.GetUserGroupRates(ctx, userID)
+	if needRate && !user.IsEnterpriseMember() {
+		rates, err = keyService.GetUserGroupRates(ctx, user.ID)
 		if err != nil {
 			return nil, err
 		}

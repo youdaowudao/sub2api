@@ -4,19 +4,29 @@ import type { User } from '@/types'
 export type Role = NonNullable<User['enterprise_role']>
 export type Identity = Pick<User, 'enterprise_id' | 'enterprise_role'>
 export interface Member {
+  suspended_by_company?: boolean
+  site_disabled?: boolean
   id: number
   email: string
   role: Role
   status: string
   total_limit: number | null
   daily_limit: number | null
+  total_used: number
+  daily_used: number
+  held?: number
   monthly_reset: boolean
   concurrency: number
   effective: number
   group_ids: number[] | null
   group_names?: string[]
 }
-export interface Summary {
+export interface EnterpriseStatus {
+  company_disabled?: boolean
+  owner_api_disabled?: boolean
+}
+export interface Summary extends EnterpriseStatus {
+  login_required?: boolean
   name: string
   owner_email?: string
   created_at: string
@@ -34,7 +44,7 @@ export interface Group {
   name: string
   platform: string
 }
-export interface Members {
+export interface Members extends EnterpriseStatus {
   name: string
   items: Member[]
   member_default: number
@@ -83,7 +93,19 @@ export const enterprise = {
     return (await apiClient.get<Group[]>('/enterprise/groups')).data
   },
   async saveMember(id: number, settings: Partial<Member>) {
-    await apiClient.put(`/enterprise/members/` + id, settings)
+    type Spending = Pick<Member, 'daily_limit' | 'daily_used' | 'total_limit' | 'total_used' | 'held'>
+    return (await apiClient.put<Spending>(`/enterprise/members/` + id, settings)).data
+  },
+  async suspend(id: number, suspended: boolean) {
+    await apiClient.put(`/enterprise/members/${id}/status`, { suspended })
+  },
+  async verify(purpose: 'enable' | 'disable' | 'email', password: string) {
+    return (await apiClient.post<{ temp_token: string; user_email_masked: string; email_code: boolean }>(
+      '/enterprise/verification', { purpose, password },
+    )).data
+  },
+  async changeLogin(purpose: 'enable' | 'disable', temp_token: string, code: string) {
+    await apiClient.put('/enterprise/verification', { purpose, temp_token, code })
   },
   async role(id: number, role: Role) {
     await apiClient.put(`/enterprise/members/` + id + '/role', { role })

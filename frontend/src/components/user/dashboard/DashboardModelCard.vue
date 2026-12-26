@@ -1,6 +1,6 @@
 <template>
   <section class="card mcard relative">
-    <div class="card-h"><h3>{{ t('dashboard.modelDistribution') }}</h3><div class="right"><router-link to="/usage" class="ic-btn" :title="t('dashboard.viewAllUsage')"><Icon name="externalLink" size="sm" /></router-link></div></div>
+    <div class="card-h"><h3>{{ t('dashboard.modelDistribution') }}</h3><div v-if="!hideUsageLink" class="right"><router-link to="/usage" class="ic-btn" :title="t('dashboard.viewAllUsage')"><Icon name="externalLink" size="sm" /></router-link></div></div>
     <p v-if="error" role="alert" class="p-5 text-red-600 dark:text-red-400">{{ t('dashboard.chartsLoadFailed') }}</p>
     <div v-else-if="!models.length" class="flex min-h-36 items-center justify-center faint">{{ t('dashboard.noDataAvailable') }}</div>
     <div v-else class="mc-in">
@@ -14,7 +14,7 @@
         <div class="m-total"><span class="big num">{{ formatTokens(total) }} Token</span><span class="muted">{{ t('dashboard.redesign.modelCount', { models: models.length, requests: formatNumber(requests) }) }}</span></div>
       </div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>{{ t('dashboard.model') }}</th><th>{{ t('dashboard.requests') }}</th><th>Token</th><th>{{ t('dashboard.redesign.cost') }}</th></tr></thead>
-        <tbody><tr v-for="(model, i) in models" :key="model.model"><td class="mn" :title="model.model"><i class="dot model-dot" :style="modelColor(i)" />{{ model.model }}</td><td>{{ formatNumber(model.requests) }}</td><td>{{ formatTokens(model.total_tokens) }}</td><td :title="`¥${model.actual_cost.toFixed(4)} / $${model.cost.toFixed(4)}`"><b class="act">¥{{ formatBalance(model.actual_cost) }}</b><span class="faint"> / ${{ formatBalance(model.cost) }}</span></td></tr></tbody>
+        <tbody><tr v-for="(model, i) in models" :key="model.model"><td class="mn" :title="model.model"><i class="dot model-dot" :style="modelColor(i)" />{{ model.model }}</td><td>{{ formatNumber(model.requests) }}</td><td>{{ formatTokens(model.total_tokens) }}</td><td :title="actualOnly ? '¥' + model.actual_cost.toFixed(4) : `¥${model.actual_cost.toFixed(4)} / $${model.cost.toFixed(4)}`"><b class="act">¥{{ formatBalance(model.actual_cost) }}</b><span v-if="!actualOnly" class="faint"> / ${{ formatBalance(model.cost) }}</span></td></tr></tbody>
       </table></div>
     </div>
     <div v-if="loading" class="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-white/50 backdrop-blur-sm dark:bg-dark-800/50"><LoadingSpinner /></div>
@@ -27,7 +27,7 @@ import type { ModelStat } from '@/types'
 import Icon from '@/components/icons/Icon.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { formatBalance, formatNumber, formatTokens } from '@/utils/dashboardMetrics'
-const props = defineProps<{ models: ModelStat[]; loading: boolean; error: boolean }>()
+const props = defineProps<{ models: ModelStat[]; loading: boolean; error: boolean; hideUsageLink?: boolean; actualOnly?: boolean }>()
 const { t } = useI18n()
 const lightColors = ['rgb(var(--p600))', 'rgb(var(--p400))', 'var(--aux1)', 'var(--aux2)', 'var(--aux3)']
 const darkColors = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16']

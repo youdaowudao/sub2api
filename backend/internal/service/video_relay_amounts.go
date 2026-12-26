@@ -225,6 +225,15 @@ func videoRelayReservationQuote(hold float64, hasRef bool, rules []VideoRelayPri
 
 func videoRelayBalanceFailure(quote *VideoRelayReservationQuote, err error) *VideoRelayError {
 	failure := &VideoRelayError{Status: http.StatusPaymentRequired, Code: "insufficient_balance", Message: "Your available balance is too low for this video. The request was not sent. 余额不足，本次未提交、未扣费。"}
+	if errors.Is(err, ErrEnterpriseBalanceInsufficient) {
+		failure.Message = ErrEnterpriseBalanceInsufficient.Message
+		if quote != nil {
+			q := *quote
+			q.AvailableBalance, q.Shortfall = nil, nil
+			failure.BillingDetail = &q
+		}
+		return failure
+	}
 	var balance *VideoRelayInsufficientBalance
 	if quote == nil || !errors.As(err, &balance) {
 		return failure

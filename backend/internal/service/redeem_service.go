@@ -469,6 +469,9 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	if user.EnterpriseID != 0 && redeemCode.Type == RedeemTypeSubscription {
 		return nil, ErrEnterpriseForbidden
 	}
+	if user.EnterpriseID != 0 && redeemCode.Type == RedeemTypeConcurrency {
+		return nil, infraerrors.BadRequest("ENTERPRISE_CONCURRENCY_REDEEM", "企业并发由公司统一分配，无法兑换个人并发。兑换码未使用。")
+	}
 
 	// 使用数据库事务保证兑换码标记与权益发放的原子性
 	tx, err := s.entClient.Tx(ctx)

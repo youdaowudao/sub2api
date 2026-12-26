@@ -24,6 +24,9 @@ const videoRelayTrackingEligibleSQL = `(billing_state='held' OR (
 const videoRelayTrackingRemovalSQL = `
 	CASE
 		WHEN video_relay_tasks.billing_state <> 'held' THEN ''
+		WHEN NOT EXISTS (SELECT 1 FROM users u WHERE u.id=COALESCE(video_relay_tasks.payer_id,video_relay_tasks.user_id) AND u.deleted_at IS NULL) THEN 'user_deleted'
+		WHEN video_relay_tasks.payer_id<>video_relay_tasks.user_id AND video_relay_tasks.sent_at IS NOT NULL
+			THEN CASE WHEN NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id=video_relay_tasks.account_id AND a.deleted_at IS NULL) THEN 'account_deleted' ELSE '' END
 		WHEN NOT EXISTS (SELECT 1 FROM users u WHERE u.id=video_relay_tasks.user_id AND u.deleted_at IS NULL) THEN 'user_deleted'
 		WHEN NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.id=video_relay_tasks.api_key_id AND k.deleted_at IS NULL) THEN 'api_key_deleted'
 		WHEN NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id=video_relay_tasks.account_id AND a.deleted_at IS NULL) THEN 'account_deleted'
@@ -156,6 +159,9 @@ func (r *videoRelayRepository) FinishClaim(ctx context.Context, claim *service.V
 func lockVideoRelayBillingSources(ctx context.Context, tx *sql.Tx, task *service.VideoRelayTask, readChargeFields bool) (service.VideoRelayBillingSources, string, error) {
 	var sources service.VideoRelayBillingSources
 	sources.User.ID = task.UserID
+	if task.IsEnterpriseMember() {
+		sources.User.EnterpriseID = task.PayerID
+	}
 	sources.Key.ID = task.APIKeyID
 	sources.Account.ID = task.AccountID
 
@@ -163,15 +169,21 @@ func lockVideoRelayBillingSources(ctx context.Context, tx *sql.Tx, task *service
 	var notifyEmails string
 	userFields := `deleted_at IS NOT NULL`
 	userDest := []any{&deleted}
-	if readChargeFields {
+	if readChargeFields && !task.IsEnterpriseMember() {
 		userFields += `,email,COALESCE(username,''),balance,total_recharged,balance_notify_enabled,
 			balance_notify_threshold_type,balance_notify_threshold,balance_notify_extra_emails`
 		userDest = append(userDest, &sources.User.Email, &sources.User.Username, &sources.User.Balance,
 			&sources.User.TotalRecharged, &sources.User.BalanceNotifyEnabled, &sources.User.BalanceNotifyThresholdType,
 			&sources.User.BalanceNotifyThreshold, &notifyEmails)
 	}
+	// Company payments already serialize on the wallet. A brief wait here
+	// avoids postponing a completed video for an entire tracking interval.
+	walletLock := " FOR NO KEY UPDATE NOWAIT"
+	if task.IsEnterpriseMember() {
+		walletLock = " FOR NO KEY UPDATE"
+	}
 	err := tx.QueryRowContext(ctx, `SELECT `+userFields+`
-		FROM users WHERE id=$1 FOR NO KEY UPDATE NOWAIT`, task.UserID).Scan(userDest...)
+		FROM users WHERE id=$1`+walletLock, task.BalancePayerID()).Scan(userDest...)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return sources, "", service.ErrUserNotFound
@@ -180,7 +192,7 @@ func lockVideoRelayBillingSources(ctx context.Context, tx *sql.Tx, task *service
 	case deleted:
 		return sources, service.VideoRelayUserDeleted, nil
 	}
-	if readChargeFields {
+	if readChargeFields && !task.IsEnterpriseMember() {
 		sources.User.BalanceNotifyExtraEmails = service.ParseNotifyEmails(notifyEmails)
 	}
 
@@ -195,7 +207,12 @@ func lockVideoRelayBillingSources(ctx context.Context, tx *sql.Tx, task *service
 		FROM api_keys WHERE id=$1 FOR NO KEY UPDATE NOWAIT`, task.APIKeyID).Scan(keyDest...)
 	switch {
 	case errors.Is(err, sql.ErrNoRows), err == nil && deleted:
-		return sources, service.VideoRelayAPIKeyDeleted, nil
+		if task.IsEnterpriseMember() && task.SentAt != nil {
+			sources.KeyDeleted = true
+			sources.Key.UserID = task.UserID
+		} else {
+			return sources, service.VideoRelayAPIKeyDeleted, nil
+		}
 	case err != nil:
 		return sources, "", err
 	}

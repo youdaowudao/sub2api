@@ -343,6 +343,21 @@ describe('user KeysView column settings', () => {
     routerReplace.mockReset()
   })
 
+  it('renames a key whose group was withdrawn without resubmitting its group ID', async () => {
+    const key = { ...createApiKey(), group_id: 73 }
+    listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+    updateKey.mockResolvedValue({ ...key, name: 'Renamed' })
+    const wrapper = await mountView()
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    await wrapper.get('[data-tour="key-form-name"]').setValue('Renamed')
+    await wrapper.get('#key-form').trigger('submit')
+    await flushPromises()
+    expect(updateKey).toHaveBeenCalledOnce()
+    expect(updateKey.mock.calls[0]?.[1]).toMatchObject({ name: 'Renamed' })
+    expect(updateKey.mock.calls[0]?.[1]).not.toHaveProperty('group_id')
+    wrapper.unmount()
+  })
+
   it.each([
     { initialStatus: 'quota_exhausted', status: 'active', formStatus: 'active' },
     { initialStatus: 'inactive', status: 'inactive', formStatus: 'inactive' },

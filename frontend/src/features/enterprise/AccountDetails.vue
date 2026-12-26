@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { formatBalance } from '@/utils/dashboardMetrics'
+import { formatQuotaAmount, remainingQuota } from './quota'
 import { useAuthStore } from '@/stores/auth'
 import { enterprise, type Summary } from './api'
 import UBadge from './ui/UBadge.vue'
+import EnterpriseNotices from './EnterpriseNotices.vue'
 import UButton from './ui/UButton.vue'
 
 defineProps<{ compact?: boolean }>()
@@ -13,7 +14,20 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const info = ref<Summary>()
 const failed = ref(false)
-const money = (amount: number | null) => amount == null ? t('enterprise.unlimited') : '¥' + formatBalance(amount)
+const money = (amount: number | null) => amount == null ? t('enterprise.unlimited') : formatQuotaAmount(amount)
+function quotaDetails(limit: number | null, used: number, held = 0) {
+  if (limit === null) return [t('enterprise.remaining') + ' ' + t('enterprise.unlimited')]
+  if (!Number.isFinite(used)) return [t('enterprise.used') + ' —', t('enterprise.remaining') + ' —']
+  return [t('enterprise.used') + ' ' + money(used), t('enterprise.remaining') + ' ' + money(remainingQuota(limit, used, held))]
+}
+const quotas = computed(() => {
+  const self = info.value?.self
+  if (!self) return []
+  return [
+    { label: t('enterprise.totalLimit'), amount: money(self.total_limit), details: quotaDetails(self.total_limit, self.total_used, self.held) },
+    { label: t('enterprise.dailyLimit'), amount: money(self.daily_limit), details: quotaDetails(self.daily_limit, self.daily_used, self.held) },
+  ]
+})
 let generation = 0
 async function load() {
   const current = ++generation
@@ -38,17 +52,17 @@ watch([() => auth.user?.id, () => auth.user?.enterprise_id, () => auth.user?.ent
         <span class="font-medium">{{ t('enterprise.quota') }}</span>
         <span class="[overflow-wrap:anywhere]">{{ info.name }}</span>
       </div>
+      <p v-if="info.self.held" class="text-xs">{{ t('enterprise.held') }} {{ money(info.self.held) }}</p>
       <div class="grid grid-cols-2 gap-3 text-sm">
-        <div>
-          <span class="text-xs opacity-80">{{ t('enterprise.totalLimit') }}</span>
-          <div class="hero-amt num !text-xl font-semibold [overflow-wrap:anywhere]">{{ money(info.self.total_limit) }}</div>
-        </div>
-        <div>
-          <span class="text-xs opacity-80">{{ t('enterprise.dailyLimit') }}</span>
-          <div class="hero-amt num !text-xl font-semibold [overflow-wrap:anywhere]">{{ money(info.self.daily_limit) }}</div>
+        <div v-for="quota in quotas" :key="quota.label" class="min-w-0">
+          <span class="text-xs opacity-80">{{ quota.label }}</span>
+          <div class="hero-amt num !text-xl font-semibold [overflow-wrap:anywhere]">{{ quota.amount }}</div>
+          <div class="flex flex-wrap gap-x-2 text-xs opacity-80">
+            <span v-for="text in quota.details" :key="text" class="max-w-full [overflow-wrap:anywhere]">{{ text }}</span>
+          </div>
         </div>
       </div>
-      <div class="hero-acts items-center text-sm">
+      <div class="hero-acts items-center justify-between text-sm">
         <span>{{ t('enterprise.effectiveConcurrency') }} {{ info.self.effective }}</span>
         <router-link v-if="info.self.role === 'admin'" to="/enterprise" class="btn btn-o btn-sm">{{ t('enterprise.manage') }}</router-link>
         <router-link v-else to="/usage" class="btn btn-o btn-sm">{{ t('enterprise.selfUsage') }}</router-link>
@@ -62,18 +76,21 @@ watch([() => auth.user?.id, () => auth.user?.enterprise_id, () => auth.user?.ent
         <UButton v-if="info.self.role !== 'member'" class="ml-auto" to="/enterprise" :label="t('enterprise.manage')" />
       </div>
       <!-- 公司停用、本人受限和登录验证待补设的提示位 -->
-      <div role="status" class="empty:hidden" data-enterprise-notices></div>
+      <EnterpriseNotices :status="info" />
       <template v-if="info.self.role !== 'owner'">
         <h3 class="font-semibold">{{ t('enterprise.quota') }}</h3>
+        <p v-if="info.self.held" class="ent-sub">{{ t('enterprise.held') }} {{ money(info.self.held) }}</p>
         <div class="grid grid-cols-2 gap-4 text-sm sm:grid-cols-3">
-          <div v-for="metric in ['total', 'daily', 'concurrency']" :key="metric">
-            <div class="text-gray-500 dark:text-dark-400">{{ t('enterprise.' + (metric === 'concurrency' ? 'effectiveConcurrency' : metric + 'Limit')) }}</div>
-            <div class="mt-1 text-lg font-semibold tabular-nums">
-              {{ metric === 'concurrency' ? info.self.effective : money(metric === 'total' ? info.self.total_limit : info.self.daily_limit) }}
+          <div v-for="quota in quotas" :key="quota.label" class="min-w-0">
+            <div class="text-gray-500 dark:text-dark-400">{{ quota.label }}</div>
+            <div class="mt-1 text-lg font-semibold tabular-nums [overflow-wrap:anywhere]">{{ quota.amount }}</div>
+            <div class="flex flex-wrap gap-x-2 text-xs text-gray-500 dark:text-dark-400">
+              <span v-for="text in quota.details" :key="text" class="max-w-full [overflow-wrap:anywhere]">{{ text }}</span>
             </div>
-            <span v-if="metric !== 'concurrency'" class="text-xs text-gray-500 dark:text-dark-400">
-              {{ t('enterprise.used') }} — · {{ t('enterprise.remaining') }} —
-            </span>
+          </div>
+          <div>
+            <div class="text-gray-500 dark:text-dark-400">{{ t('enterprise.effectiveConcurrency') }}</div>
+            <div class="mt-1 text-lg font-semibold tabular-nums">{{ info.self.effective }}</div>
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2 text-sm">
@@ -83,14 +100,13 @@ watch([() => auth.user?.id, () => auth.user?.enterprise_id, () => auth.user?.ent
             <span v-if="!info.groups?.length">{{ t('enterprise.noGroups') }}</span>
           </template>
           <template v-else>
-            {{ t('enterprise.groups') }}
+            {{ t('enterprise.groupScope') }}
             <span v-if="info.self.group_ids === null">{{ t('enterprise.defaultGroups') }}</span>
             <span v-else-if="!info.self.group_ids.length">{{ t('enterprise.noGroups') }}</span>
-            <UBadge v-for="name in info.self.group_names" :key="name" color="neutral" :label="name" />
+            <UBadge v-for="name in info.self.group_names?.length ? info.self.group_names : info.self.group_ids?.map(id => '#' + id)" :key="name" color="neutral" :label="name" />
           </template>
         </div>
         <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-3 text-sm dark:border-dark-700">
-          <span class="text-gray-500 dark:text-dark-400">{{ t('enterprise.quotaPending') }}</span>
           <div class="flex gap-4 text-primary-600 dark:text-primary-400">
             <router-link to="/keys">{{ t('nav.apiKeys') }}</router-link>
             <router-link to="/usage">{{ t('enterprise.selfUsage') }}</router-link>

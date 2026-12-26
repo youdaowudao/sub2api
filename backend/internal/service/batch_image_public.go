@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 )
 
@@ -93,6 +94,7 @@ type BatchImagePublicService struct {
 	ProviderRegistry  *BatchImageProviderRegistry
 	Pricing           BatchImagePricingResolver
 	BillingRepo       UsageBillingRepository
+	BillingCache      *BillingCacheService
 	AuthCache         APIKeyAuthCacheInvalidator
 	Config            *config.Config
 }
@@ -204,6 +206,15 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	if !s.enabled() {
 		return nil, ErrBatchImageDisabled
 	}
+	payerID := owner.UserID
+	enterprise := false
+	if actor := enterpriseGatewayUser(ctx); actor != nil && actor.ID == owner.UserID {
+		enterprise = actor.EnterpriseID > 0
+		payerID = actor.BalancePayerID()
+		if actor.HasNoEnterpriseSlots() {
+			return nil, ErrEnterpriseNoConcurrency
+		}
+	}
 	normalized, err := s.validateSubmitRequest(req)
 	if err != nil {
 		return nil, err
@@ -221,10 +232,9 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 			if batchImageDerefString(existing.RequestHash) != requestHash {
 				return nil, ErrBatchImageIdempotencyConflict
 			}
-			if existing.Status == BatchImageJobStatusSubmitted && s.Queue != nil {
-				if enqueueErr := s.Queue.Enqueue(ctx, existing.BatchID); enqueueErr != nil && !errors.Is(enqueueErr, ErrBatchImageAlreadyQueued) {
-					_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, existing.BatchID, "QUEUE_FAILED", sanitizeBatchImagePublicMessage(enqueueErr.Error()), false)
-					return nil, ErrBatchImageQueueFailed
+			if existing.Status == BatchImageJobStatusSubmitted {
+				if err := s.enqueueSubmitted(ctx, existing); err != nil {
+					return nil, err
 				}
 			}
 			return BatchImageJobToPublic(existing), nil
@@ -260,7 +270,8 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	accountID := account.ID
 	holdID := BatchImageHoldRequestID(batchID)
 	holdAmount := pricingSnapshot.HoldAmount
-	job, err := s.Repo.CreateBatchImageJob(ctx, CreateBatchImageJobParams{
+	params := CreateBatchImageJobParams{
+		PayerID:                 payerID,
 		BatchID:                 batchID,
 		GroupID:                 owner.GroupID,
 		UserID:                  owner.UserID,
@@ -281,37 +292,41 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 		HoldMultiplier:          pricingSnapshot.HoldMultiplier,
 		BillableUnitPrice:       pricingSnapshot.BillableUnitPrice,
 		HoldUnitPrice:           pricingSnapshot.HoldUnitPrice,
-		PricingSnapshotVersion:  1,
+		PricingSnapshotVersion:  2,
 		Currency:                "USD",
 		HoldID:                  &holdID,
 		IdempotencyKey:          batchImageOptionalStringPtr(idempotencyKey),
 		RequestHash:             batchImageStringPtr(requestHash),
 		SessionID:               normalized.SessionID,
-	})
-	if err != nil {
-		return nil, err
 	}
-	if err := reserveBatchImageBalanceHold(ctx, s.BillingRepo, job, requestHash); err != nil {
+	reservation, err := reserveBatchImageBalanceHold(ctx, s.BillingRepo, params)
+	if errors.Is(err, ErrBatchImageCommitUncertain) {
+		// The original submitter owns this new batch ID. Continue only when
+		// its reservation committed and it is still waiting for its items.
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), postUsageBillingTimeout)
+		defer cancel()
+		persisted, readErr := s.Repo.GetBatchImageJobByBatchIDForOwner(check, owner.UserID, owner.APIKeyID, batchID)
+		if readErr == nil {
+			if persisted.Status != BatchImageJobStatusCreated {
+				return BatchImageJobToPublic(persisted), nil
+			}
+			reservation = &BatchImageBalanceHoldResult{Job: persisted, QuotaExceeded: true}
+			err = nil
+		}
+	}
+	if err != nil {
 		code := "BILLING_HOLD_FAILED"
-		if errors.Is(err, ErrBatchImageInsufficientBalance) {
+		if errors.Is(err, ErrBatchImageInsufficientBalance) || errors.Is(err, ErrEnterpriseBalanceInsufficient) {
 			code = "INSUFFICIENT_BALANCE"
 		}
-		if recordErr := s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, code, sanitizeBatchImagePublicMessage(err.Error()), true); batchImageSubmitFailureRecorded(recordErr) {
-			reportBatchImageSubmitFailure(ctx, job, code, sanitizeBatchImagePublicMessage(err.Error()), nil, true)
-		}
-		s.hidePreUpstreamSubmitFailure(ctx, owner, job)
+		failed := &BatchImageJob{BatchID: batchID, UserID: owner.UserID, APIKeyID: &apiKeyID, GroupID: owner.GroupID, Model: params.Model, ItemCount: params.ItemCount}
+		reportBatchImageSubmitFailure(ctx, failed, code, sanitizeBatchImagePublicMessage(err.Error()), nil, false)
 		return nil, err
 	}
-	s.invalidateAuthCache(ctx, owner.UserID)
+	job := reservation.Job
+	syncBatchFunds(ctx, s.BillingCache, s.AuthCache, job, reservation.QuotaExceeded, false)
 	if err := s.createPendingItems(ctx, job.BatchID, requestHash, normalized.Items); err != nil {
-		if _, releaseErr := s.releaseFailedSubmitHold(ctx, job, requestHash); releaseErr != nil {
-			return nil, releaseErr
-		}
-		if recordErr := s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "ITEM_CREATE_FAILED", sanitizeBatchImagePublicMessage(err.Error()), true); batchImageSubmitFailureRecorded(recordErr) {
-			reportBatchImageSubmitFailure(ctx, job, "ITEM_CREATE_FAILED", sanitizeBatchImagePublicMessage(err.Error()), nil, true)
-		}
-		s.hidePreUpstreamSubmitFailure(ctx, owner, job)
-		return nil, ErrBatchImageQueueFailed
+		return nil, s.failSubmit(ctx, owner, job, "ITEM_CREATE_FAILED", sanitizeBatchImagePublicMessage(err.Error()), nil, ErrBatchImageQueueFailed)
 	}
 
 	input := BatchImageInput{
@@ -340,20 +355,17 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	// 会被 stale 恢复扫描误判为滞留并退款。提交前转入 uploading 刷新时间戳，
 	// 提交期间用心跳持续续期。
 	if err := s.Repo.TransitionBatchImageJobStatus(ctx, job.BatchID, BatchImageJobStatusUploading, BatchImageTransitionOptions{
-		EventType:    "upload_started",
-		EventPayload: map[string]any{"batch_id": job.BatchID},
+		CheckMemberAccess: enterprise,
+		EventType:         "upload_started",
+		EventPayload:      map[string]any{"batch_id": job.BatchID},
 	}); err != nil {
-		if _, releaseErr := s.releaseFailedSubmitHold(ctx, job, requestHash); releaseErr != nil {
-			return nil, releaseErr
+		if errors.Is(err, ErrBatchImageInvalidTransition) {
+			return nil, err
 		}
-		// 并发 Cancel 等导致的非法转换：job 已处于终态，不再覆盖其状态。
-		if !errors.Is(err, ErrBatchImageInvalidTransition) {
-			if recordErr := s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "UPLOAD_TRANSITION_FAILED", sanitizeBatchImagePublicMessage(err.Error()), true); batchImageSubmitFailureRecorded(recordErr) {
-				reportBatchImageSubmitFailure(ctx, job, "UPLOAD_TRANSITION_FAILED", sanitizeBatchImagePublicMessage(err.Error()), nil, true)
-			}
-			s.hidePreUpstreamSubmitFailure(ctx, owner, job)
+		if errors.Is(err, ErrBatchImagePermissionChanged) {
+			return nil, s.failSubmit(ctx, owner, job, "BATCH_IMAGE_PERMISSION_CHANGED", ErrBatchImagePermissionChanged.Message, nil, err)
 		}
-		return nil, err
+		return nil, s.failSubmit(ctx, owner, job, "UPLOAD_TRANSITION_FAILED", sanitizeBatchImagePublicMessage(err.Error()), nil, err)
 	}
 	job.Status = BatchImageJobStatusUploading
 
@@ -366,26 +378,16 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	if err != nil {
 		publicErr := batchImageProviderSubmitPublicError(err)
 		reason := batchImageProviderSubmitRecordCode(publicErr)
-		if recorded, releaseErr := s.releaseFailedSubmitHold(ctx, job, requestHash); releaseErr != nil {
-			reportBatchImageSubmitFailure(ctx, job, reason, sanitizeBatchImagePublicMessage(err.Error()), err, recorded)
-			return nil, releaseErr
-		}
-		recordErr := s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, reason, sanitizeBatchImagePublicMessage(err.Error()), true)
-		reportBatchImageSubmitFailure(ctx, job, reason, sanitizeBatchImagePublicMessage(err.Error()), err, batchImageSubmitFailureRecorded(recordErr))
-		s.hidePreUpstreamSubmitFailure(ctx, owner, job)
-		return nil, publicErr
+		return nil, s.failSubmit(ctx, owner, job, reason, sanitizeBatchImagePublicMessage(err.Error()), err, publicErr)
 	}
 	if providerJob == nil || strings.TrimSpace(providerJob.ProviderJobName) == "" {
-		if recorded, releaseErr := s.releaseFailedSubmitHold(ctx, job, requestHash); releaseErr != nil {
-			reportBatchImageSubmitFailure(ctx, job, "PROVIDER_SUBMIT_FAILED", "provider job name missing", nil, recorded)
-			return nil, releaseErr
-		}
-		recordErr := s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "PROVIDER_SUBMIT_FAILED", "provider job name missing", true)
-		reportBatchImageSubmitFailure(ctx, job, "PROVIDER_SUBMIT_FAILED", "provider job name missing", nil, batchImageSubmitFailureRecorded(recordErr))
-		s.hidePreUpstreamSubmitFailure(ctx, owner, job)
-		return nil, ErrBatchImageProviderSubmitFailed
+		return nil, s.failSubmit(ctx, owner, job, "PROVIDER_SUBMIT_FAILED", "provider job name missing", nil, ErrBatchImageProviderSubmitFailed)
 	}
 
+	// Once the provider has accepted the request, a disconnected client
+	// must not prevent durable recording of its job ID and the queue handoff.
+	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), postUsageBillingTimeout)
+	defer stop()
 	if err := s.Repo.UpdateBatchImageJobProviderSubmit(ctx, UpdateBatchImageJobProviderSubmitParams{
 		BatchID:           job.BatchID,
 		ProviderJobName:   providerJob.ProviderJobName,
@@ -395,25 +397,34 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 		GCSOutputURI:      batchImageGCSRef(provider.Name(), providerJob.ProviderOutputRef),
 		EventPayload:      map[string]any{"provider": provider.Name()},
 	}); err != nil {
-		// job 可能已被恢复扫描转 failed 并退款：上游批任务已创建成功，
-		// 必须尽力取消并清理输入，否则上游照常产生成本（孤儿任务）。
-		reportedJob := *job
-		reportedJob.ProviderJobName = &providerJob.ProviderJobName
-		reportBatchImageSubmitFailure(ctx, &reportedJob, "PROVIDER_STATE_SAVE_FAILED", "Provider accepted the batch but its state could not be saved", nil, true)
-		s.abortOrphanProviderJob(ctx, provider, job, account, providerJob)
-		return nil, err
-	}
-
-	if s.Queue != nil {
-		if err := s.Queue.Enqueue(ctx, job.BatchID); err != nil && !errors.Is(err, ErrBatchImageAlreadyQueued) {
-			_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "QUEUE_FAILED", sanitizeBatchImagePublicMessage(err.Error()), false)
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), postUsageBillingTimeout)
+		defer cancel()
+		persisted, readErr := s.Repo.GetBatchImageJobByBatchID(check, job.BatchID)
+		if readErr != nil || batchImageDerefString(persisted.ProviderJobName) != providerJob.ProviderJobName {
 			reportedJob := *job
 			reportedJob.ProviderJobName = &providerJob.ProviderJobName
-			reportBatchImageSubmitFailure(ctx, &reportedJob, "QUEUE_FAILED", "Accepted image batch could not be enqueued", nil, true)
-			return nil, ErrBatchImageQueueFailed
+			reportBatchImageSubmitFailure(check, &reportedJob, "PROVIDER_STATE_SAVE_FAILED", "Provider accepted the batch but its state could not be saved", nil, true)
+			if readErr == nil {
+				s.abortOrphanProviderJob(check, provider, job, account, providerJob)
+			}
+			return nil, err
 		}
+		if persisted.Status != BatchImageJobStatusSubmitted {
+			return BatchImageJobToPublic(persisted), nil
+		}
+		ctx = check
 	}
 
+	job.ProviderJobName = &providerJob.ProviderJobName
+	job.Status = BatchImageJobStatusSubmitted
+	if err := s.enqueueSubmitted(ctx, job); err != nil {
+		return nil, err
+	}
+	// The queue timeout may outlast the original post-submit deadline.
+	// A confirmed handoff or recovery marker is already an accepted order.
+	if ctx.Err() != nil || batchImageDerefString(job.LastErrorCode) == "QUEUE_FAILED" {
+		return BatchImageJobToPublic(job), nil
+	}
 	created, err := s.Repo.GetBatchImageJobByBatchID(ctx, job.BatchID)
 	if err != nil {
 		return nil, err
@@ -421,16 +432,58 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	return BatchImageJobToPublic(created), nil
 }
 
-func (s *BatchImagePublicService) releaseFailedSubmitHold(ctx context.Context, job *BatchImageJob, requestHash string) (bool, error) {
-	if err := releaseBatchImageBalanceHold(ctx, s.BillingRepo, job, requestHash); err != nil {
-		recordErr := s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "BILLING_RELEASE_FAILED", sanitizeBatchImagePublicMessage(err.Error()), true)
-		recorded := batchImageSubmitFailureRecorded(recordErr)
-		reportBatchImageSubmitFailure(ctx, job, "BILLING_RELEASE_FAILED", sanitizeBatchImagePublicMessage(err.Error()), nil, recorded)
-		s.enqueueBillingRetry(ctx, job.BatchID)
-		return recorded, ErrBatchImageBillingHoldFailed
+// An accepted job must keep its original ID and hold. On a queue outage
+// the recovery scan will retry the handoff without re-submitting upstream.
+func (s *BatchImagePublicService) enqueueSubmitted(ctx context.Context, job *BatchImageJob) error {
+	if s.Queue == nil {
+		return nil
 	}
-	s.invalidateAuthCache(ctx, job.UserID)
-	return false, nil
+	handoff, stop := context.WithTimeout(context.WithoutCancel(ctx), postUsageBillingTimeout)
+	defer stop()
+	err := s.Queue.Enqueue(handoff, job.BatchID)
+	if err == nil || errors.Is(err, ErrBatchImageAlreadyQueued) {
+		return nil
+	}
+	if batchImageDerefString(job.LastErrorCode) == "QUEUE_FAILED" {
+		return nil
+	}
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), postUsageBillingTimeout)
+	defer cancel()
+	recordErr := s.Repo.RecordBatchImageJobSubmitFailure(save, job.BatchID, "QUEUE_FAILED", sanitizeBatchImagePublicMessage(err.Error()), false)
+	recorded := batchImageSubmitFailureRecorded(recordErr)
+	reportBatchImageSubmitFailure(save, job, "QUEUE_FAILED", "Accepted image batch could not be enqueued", nil, recorded)
+	if !recorded {
+		return ErrBatchImageQueueFailed.WithCause(recordErr)
+	}
+	job.LastErrorCode = batchImageStringPtr("QUEUE_FAILED")
+	return nil
+}
+
+func (s *BatchImagePublicService) failSubmit(ctx context.Context, owner BatchImageOwner, job *BatchImageJob, code, message string, providerErr, publicErr error) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), postUsageBillingTimeout)
+	defer cancel()
+	end := &BatchImageTerminalTransition{Status: BatchImageJobStatusFailed, Options: BatchImageTransitionOptions{
+		UnsubmittedOnly: true, EventType: "submit_failed", EventPayload: map[string]any{"error_code": code},
+		ErrorCode: &code, ErrorMessage: &message,
+	}}
+	applied, err := releaseBatchImageBalanceHold(cleanup, s.BillingRepo, job, end)
+	if errors.Is(err, ErrBatchImageCommitUncertain) {
+		syncBatchFunds(cleanup, s.BillingCache, s.AuthCache, job, false, true)
+	}
+	if err != nil {
+		// The stale scan can retry a rolled-back transition. Never replace a
+		// concurrent cancellation or an accepted upstream job with a failure.
+		if errors.Is(err, ErrBatchImageInvalidTransition) {
+			return publicErr
+		}
+		reportBatchImageSubmitFailure(cleanup, job, "BILLING_RELEASE_FAILED", sanitizeBatchImagePublicMessage(err.Error()), nil, false)
+		reportBatchImageSubmitFailure(cleanup, job, code, message, providerErr, false)
+		return ErrBatchImageBillingHoldFailed.WithCause(err)
+	}
+	reportBatchImageSubmitFailure(cleanup, job, code, message, providerErr, applied)
+	syncBatchFunds(cleanup, s.BillingCache, s.AuthCache, job, false, true)
+	s.hidePreUpstreamSubmitFailure(cleanup, owner, job)
+	return publicErr
 }
 
 // runSubmitHeartbeat 在 provider.Submit 期间周期性刷新 job 的 updated_at，
@@ -733,57 +786,63 @@ func (s *BatchImagePublicService) Cancel(ctx context.Context, owner BatchImageOw
 	}
 	if isBatchImageProcessorDoneStatus(job.Status) {
 		if job.Status == BatchImageJobStatusFailed || job.Status == BatchImageJobStatusCancelled {
-			if err := releaseBatchImageBalanceHold(ctx, s.BillingRepo, job, batchImageDerefString(job.RequestHash)); err != nil {
+			applied, err := releaseBatchImageBalanceHold(ctx, s.BillingRepo, job, nil)
+			if err != nil {
 				s.enqueueBillingRetry(ctx, job.BatchID)
 				return nil, ErrBatchImageCancelFailed
 			}
-			s.invalidateAuthCache(ctx, owner.UserID)
+			if applied {
+				syncBatchFunds(ctx, s.BillingCache, s.AuthCache, job, false, true)
+			}
 		}
 		return BatchImageJobToPublic(job), nil
 	}
-	if job.ProviderJobName != nil && strings.TrimSpace(*job.ProviderJobName) != "" {
-		provider, ok := s.ProviderRegistry.Get(job.Provider)
-		if !ok || provider == nil {
-			return nil, ErrBatchImageUnsupportedProvider
+	if job.ProviderJobName == nil || strings.TrimSpace(*job.ProviderJobName) == "" {
+		end := &BatchImageTerminalTransition{Status: BatchImageJobStatusCancelled, Options: BatchImageTransitionOptions{
+			UnsubmittedOnly: true, EventType: "job_cancelled", EventPayload: map[string]any{"batch_id": job.BatchID},
+		}}
+		_, err := releaseBatchImageBalanceHold(ctx, s.BillingRepo, job, end)
+		if err == nil || errors.Is(err, ErrBatchImageCommitUncertain) {
+			syncBatchFunds(ctx, s.BillingCache, s.AuthCache, job, false, true)
+		} else if !errors.Is(err, ErrBatchImageInvalidTransition) {
+			return nil, ErrBatchImageCancelFailed.WithCause(err)
 		}
-		if job.AccountID == nil {
-			return nil, ErrBatchImageCancelFailed
-		}
-		account, err := s.AccountRepo.GetByID(ctx, *job.AccountID)
-		if err != nil {
-			return nil, ErrBatchImageCancelFailed
-		}
-		if err := provider.Cancel(ctx, job, account); err != nil {
-			return nil, ErrBatchImageCancelFailed
-		}
-		if eventErr := s.Repo.AppendBatchImageEvent(ctx, job.BatchID, "job_cancel_requested", map[string]any{"batch_id": job.BatchID}); eventErr != nil {
-			logger.L().Warn("batch_image.cancel_event_failed",
-				zap.String("batch_id", job.BatchID),
-				zap.Error(eventErr),
-			)
-		}
-		if s.Queue != nil {
-			if err := s.Queue.Enqueue(ctx, job.BatchID); err != nil && !errors.Is(err, ErrBatchImageAlreadyQueued) {
-				return nil, ErrBatchImageCancelFailed
-			}
-		}
-		updated, err := s.Repo.GetBatchImageJobByBatchIDForOwner(ctx, owner.UserID, owner.APIKeyID, batchID)
+		job, err = s.Repo.GetBatchImageJobByBatchIDForOwner(ctx, owner.UserID, owner.APIKeyID, batchID)
 		if err != nil {
 			return nil, err
 		}
-		return BatchImageJobToPublic(updated), nil
+		if isBatchImageProcessorDoneStatus(job.Status) {
+			return BatchImageJobToPublic(job), nil
+		}
+		if job.ProviderJobName == nil || strings.TrimSpace(*job.ProviderJobName) == "" {
+			return nil, ErrBatchImageCancelFailed
+		}
 	}
-	if err := s.Repo.TransitionBatchImageJobStatus(ctx, job.BatchID, BatchImageJobStatusCancelled, BatchImageTransitionOptions{
-		EventType:    "job_cancelled",
-		EventPayload: map[string]any{"batch_id": job.BatchID},
-	}); err != nil {
-		return nil, err
+	provider, ok := s.ProviderRegistry.Get(job.Provider)
+	if !ok || provider == nil {
+		return nil, ErrBatchImageUnsupportedProvider
 	}
-	if err := releaseBatchImageBalanceHold(ctx, s.BillingRepo, job, batchImageDerefString(job.RequestHash)); err != nil {
-		s.enqueueBillingRetry(ctx, job.BatchID)
+	if job.AccountID == nil {
 		return nil, ErrBatchImageCancelFailed
 	}
-	s.invalidateAuthCache(ctx, owner.UserID)
+	account, err := s.AccountRepo.GetByID(ctx, *job.AccountID)
+	if err != nil {
+		return nil, ErrBatchImageCancelFailed
+	}
+	if err := provider.Cancel(ctx, job, account); err != nil {
+		return nil, ErrBatchImageCancelFailed
+	}
+	if eventErr := s.Repo.AppendBatchImageEvent(ctx, job.BatchID, "job_cancel_requested", map[string]any{"batch_id": job.BatchID}); eventErr != nil {
+		logger.L().Warn("batch_image.cancel_event_failed",
+			zap.String("batch_id", job.BatchID),
+			zap.Error(eventErr),
+		)
+	}
+	if s.Queue != nil {
+		if err := s.Queue.Enqueue(ctx, job.BatchID); err != nil && !errors.Is(err, ErrBatchImageAlreadyQueued) {
+			return nil, ErrBatchImageCancelFailed
+		}
+	}
 	updated, err := s.Repo.GetBatchImageJobByBatchIDForOwner(ctx, owner.UserID, owner.APIKeyID, batchID)
 	if err != nil {
 		return nil, err
@@ -1043,7 +1102,7 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		}
 		effectiveGroupMultiplier := groupDefaultMultiplier
 		if s.UserGroupRateRepo != nil {
-			userRate, rateErr := s.UserGroupRateRepo.GetByUserAndGroup(ctx, owner.UserID, group.ID)
+			userRate, rateErr := s.UserGroupRateRepo.GetByUserAndGroup(ctx, gatewayRateUserID(ctx, owner.UserID), group.ID)
 			if rateErr != nil {
 				return nil, ErrBatchImageSettlementPricingMissing
 			}
@@ -1096,9 +1155,11 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	if accountMultiplier < 0 {
 		accountMultiplier = 0
 	}
-	standardUnitPrice := unit * groupMultiplier * accountMultiplier
-	billableUnitPrice := standardUnitPrice * discountMultiplier
-	holdUnitPrice := standardUnitPrice * holdMultiplier
+	// Match the stored NUMERIC(20,10) unit prices before computing either
+	// total. A full batch must still fit the hold after a database round trip.
+	standardUnitPrice := decimal.NewFromFloat(unit).Mul(decimal.NewFromFloat(groupMultiplier)).Mul(decimal.NewFromFloat(accountMultiplier))
+	billableUnitPrice := standardUnitPrice.Mul(decimal.NewFromFloat(discountMultiplier)).Round(10).InexactFloat64()
+	holdUnitPrice := standardUnitPrice.Mul(decimal.NewFromFloat(holdMultiplier)).Round(10).InexactFloat64()
 	return &BatchImagePricingSnapshot{
 		BaseUnitPrice:           unit,
 		GroupRateMultiplier:     groupMultiplier,
@@ -1107,19 +1168,13 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		HoldMultiplier:          holdMultiplier,
 		BillableUnitPrice:       billableUnitPrice,
 		HoldUnitPrice:           holdUnitPrice,
-		EstimatedCost:           billableUnitPrice * float64(len(req.Items)),
-		HoldAmount:              holdUnitPrice * float64(len(req.Items)),
+		EstimatedCost:           batchImageAmount(billableUnitPrice, len(req.Items)),
+		HoldAmount:              batchImageAmount(holdUnitPrice, len(req.Items)),
 	}, nil
 }
 
 func (s *BatchImagePublicService) enabled() bool {
 	return s != nil && s.Repo != nil && s.AccountRepo != nil && s.Config != nil && s.Config.BatchImage.Enabled
-}
-
-func (s *BatchImagePublicService) invalidateAuthCache(ctx context.Context, userID int64) {
-	if s != nil && s.AuthCache != nil && userID > 0 {
-		s.AuthCache.InvalidateAuthCacheByUserID(ctx, userID)
-	}
 }
 
 func (s *BatchImagePublicService) maxItems() int {

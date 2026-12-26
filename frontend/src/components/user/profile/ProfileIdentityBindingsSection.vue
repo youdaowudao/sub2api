@@ -132,6 +132,12 @@
                   :disabled="isBindingEmail"
                   @input="isEmailBindingFormDirty = true"
                 />
+                <label v-if="oldEmailProof" class="block text-sm sm:col-span-2">
+                  {{ oldEmailProof.email_code ? t('enterprise.emailCode', { email: oldEmailProof.user_email_masked }) : t('profile.totp.loginHint') }}
+                  <input v-model.trim="oldEmailCode" class="input mt-1" :disabled="isBindingEmail" inputmode="numeric" autocomplete="one-time-code" maxlength="6" />
+                  <button v-if="oldEmailProof.email_code" type="button" class="mt-2 text-primary-600 dark:text-primary-400"
+                    :disabled="isBindingEmail" @click="verifyOldEmail">{{ t('auth.resendCode') }}</button>
+                </label>
                 <button
                   data-testid="profile-binding-email-submit"
                   type="button"
@@ -194,6 +200,7 @@
 </template>
 
 <script setup lang="ts">
+import { enterprise, errorText } from '@/features/enterprise/api'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -248,6 +255,17 @@ const authStore = useAuthStore()
 const localUser = ref<User | null>(null)
 const isSendingEmailCode = ref(false)
 const isBindingEmail = ref(false)
+const oldEmailProof = ref<{ temp_token: string; user_email_masked: string; email_code: boolean }>()
+const oldEmailCode = ref('')
+async function verifyOldEmail() {
+  try {
+    oldEmailProof.value = await enterprise.verify('email', emailBindingForm.password)
+    oldEmailCode.value = ''
+    appStore.showInfo(oldEmailProof.value.email_code ? t('enterprise.emailCode', { email: oldEmailProof.value.user_email_masked }) : t('profile.totp.loginHint'))
+  } catch (error) {
+    appStore.showError(errorText(error, t('common.tryAgain')))
+  }
+}
 const isEmailBindingFormDirty = ref(false)
 const isEmailFormExpanded = ref(!props.compact)
 const unbindingProvider = ref<BindableProvider | null>(null)
@@ -258,6 +276,8 @@ const emailBindingForm = reactive({
 })
 
 function resetEmailBindingForm(user: User | null): void {
+  oldEmailProof.value = undefined
+  oldEmailCode.value = ''
   emailBindingForm.email =
     typeof user?.email === 'string' && !user.email.endsWith('.invalid') ? user.email : ''
   emailBindingForm.verifyCode = ''
@@ -641,10 +661,16 @@ async function bindEmail(): Promise<void> {
     return
   }
 
+  if (oldEmailProof.value && !/^\d{6}$/.test(oldEmailCode.value)) {
+    appStore.showError(t('enterprise.codeRequired'))
+    return
+  }
   isEmailBindingFormDirty.value = true
   isBindingEmail.value = true
   try {
     const user = await bindEmailIdentity({
+      enterprise_token: oldEmailProof.value?.temp_token,
+      enterprise_code: oldEmailProof.value ? oldEmailCode.value : undefined,
       email: emailBindingForm.email,
       verify_code: emailBindingForm.verifyCode,
       password: emailBindingForm.password,
@@ -661,7 +687,16 @@ async function bindEmail(): Promise<void> {
         : t('profile.authBindings.bindSuccess')
     )
   } catch (error) {
-    appStore.showError((error as { message?: string }).message || t('common.tryAgain'))
+    const reason = (error as { reason?: string }).reason
+    if (reason === 'ENTERPRISE_LOGIN_REQUIRED') {
+      await verifyOldEmail()
+      return
+    }
+    if (reason === 'ENTERPRISE_VERIFICATION_EXPIRED') {
+      oldEmailProof.value = undefined
+      oldEmailCode.value = ''
+    }
+    appStore.showError(errorText(error, t('common.tryAgain')))
   } finally {
     isBindingEmail.value = false
   }

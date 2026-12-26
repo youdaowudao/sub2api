@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -125,6 +126,10 @@ func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user
 	tokenPair, err := authService.GenerateTokenPair(c.Request.Context(), user, "")
 	if err != nil {
 		slog.Error("failed to generate token pair", "error", err, "user_id", user.ID)
+		if user.EnterpriseID > 0 {
+			response.ErrorFrom(c, err)
+			return
+		}
 		// 回退到只返回Access Token
 		token, tokenErr := authService.GenerateToken(c.Request.Context(), user)
 		if tokenErr != nil {
@@ -211,6 +216,13 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
+	if user.EnterpriseID > 0 {
+		if user.EnterpriseRegistrationVerified {
+			c.Request = c.Request.WithContext(service.WithEnterpriseLoginProof(c.Request.Context(), user))
+		} else if h.enterpriseLoginChallenge(c, user, false, true) {
+			return
+		}
+	}
 	h.respondWithTokenPair(c, user)
 }
 
@@ -264,7 +276,11 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	// Check if TOTP 2FA is enabled for this user
-	if h.totpService != nil && h.settingSvc.IsTotpEnabled(c.Request.Context()) && user.TotpEnabled {
+	useTotp := h.totpService != nil && h.settingSvc.IsTotpEnabled(c.Request.Context()) && user.TotpEnabled
+	if user.EnterpriseID > 0 && h.enterpriseLoginChallenge(c, user, useTotp, false) {
+		return
+	}
+	if useTotp {
 		// Create a temporary login session for 2FA
 		tempToken, err := h.totpService.CreateLoginSession(c.Request.Context(), user.ID, user.Email)
 		if err != nil {
@@ -288,6 +304,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 // TotpLoginResponse represents the response when 2FA is required
 type TotpLoginResponse struct {
 	Requires2FA     bool   `json:"requires_2fa"`
+	EmailCode       bool   `json:"email_code,omitempty"`
 	TempToken       string `json:"temp_token,omitempty"`
 	UserEmailMasked string `json:"user_email_masked,omitempty"`
 }
@@ -329,17 +346,23 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 		"user_id", session.UserID,
 		"email", session.Email)
 
-	// Verify the TOTP code
-	if err := h.totpService.VerifyCode(c.Request.Context(), session.UserID, req.TotpCode); err != nil {
-		slog.Debug("login_2fa_verify_failed",
-			"user_id", session.UserID,
-			"error", err)
-		response.ErrorFrom(c, err)
-		return
-	}
+	if session.Enterprise == nil {
+		// Verify the TOTP code
+		if err := h.totpService.VerifyCode(c.Request.Context(), session.UserID, req.TotpCode); err != nil {
+			slog.Debug("login_2fa_verify_failed",
+				"user_id", session.UserID,
+				"error", err)
+			response.ErrorFrom(c, err)
+			return
+		}
 
+	}
 	// Get the user (before session deletion so we can check backend mode)
-	user, err := h.userService.GetByID(c.Request.Context(), session.UserID)
+	ctx := c.Request.Context()
+	if session.Enterprise != nil {
+		ctx = service.WithEnterpriseStatus(ctx)
+	}
+	user, err := h.userService.GetByID(ctx, session.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -354,7 +377,18 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 		return
 	}
 
+	if session.Enterprise != nil {
+		if err := h.totpService.VerifyEnterpriseSession(c.Request.Context(), session, user, req.TempToken, req.TotpCode, service.EnterpriseLogin); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		c.Request = c.Request.WithContext(service.WithEnterpriseLoginProof(c.Request.Context(), user))
+	}
 	if session.PendingOAuthBind != nil {
+		if err := h.authService.CheckEnterpriseLogin(c.Request.Context(), user); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
 		pendingSvc, err := h.pendingIdentityService()
 		if err != nil {
 			response.ErrorFrom(c, err)
@@ -416,7 +450,9 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 	}
 
 	// Delete the login session (only after all checks pass)
-	_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
+	if session.Enterprise == nil {
+		_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
+	}
 
 	if session.PendingOAuthBind == nil {
 		h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
@@ -434,7 +470,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		return
 	}
 
-	user, err := h.userService.GetByID(c.Request.Context(), subject.UserID)
+	user, err := h.userService.GetByID(service.WithEnterpriseStatus(c.Request.Context()), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

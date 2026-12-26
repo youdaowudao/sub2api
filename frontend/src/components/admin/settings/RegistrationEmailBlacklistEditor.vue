@@ -231,6 +231,7 @@
           <li v-for="user in matchedUsers" :key="user.id" class="flex items-center justify-between gap-3 px-3 py-1.5 text-sm">
             <span class="min-w-0 truncate font-mono text-gray-800 dark:text-gray-200" :title="user.email">{{ user.email }}</span>
             <span class="shrink-0 text-xs text-gray-500 dark:text-gray-400">
+              <template v-if="user.enterprise_owner">{{ t('enterprise.disableOwner') }} · </template>
               <template v-if="user.username">{{ user.username }} · </template>#{{ user.id }}
             </span>
           </li>

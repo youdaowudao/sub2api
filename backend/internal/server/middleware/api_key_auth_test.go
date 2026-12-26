@@ -2025,6 +2025,45 @@ func TestWSGenerationAuthorizationPolicy(t *testing.T) {
 	})
 }
 
+func TestEnterpriseRestrictedGateway(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		method, route, path string
+		status              int
+	}{
+		{"GET", "/v1/usage", "/v1/usage", 200},
+		{"GET", "/v1/videos/:id", "/v1/videos/1", 200},
+		{"DELETE", "/v1/images/batches/:id", "/v1/images/batches/1", 200},
+		{"POST", "/v1/images/batches/:id/cancel", "/v1/images/batches/1/cancel", 200},
+		{"DELETE", "/files/:file_id", "/files/1", 200},
+		{"DELETE", "/v1/files/:file_id", "/v1/files/1", 200},
+		{"DELETE", "/api/v3/contents/generations/tasks/:task_id", "/api/v3/contents/generations/tasks/1", 200},
+		{"DELETE", "/v3/contents/generations/tasks/:task_id", "/v3/contents/generations/tasks/1", 200},
+		{"DELETE", "/v1/contents/generations/tasks/:task_id", "/v1/contents/generations/tasks/1", 200},
+		{"DELETE", "/contents/generations/tasks/:task_id", "/contents/generations/tasks/1", 200},
+		{"DELETE", "/v1/custom-voices/:voice_id", "/v1/custom-voices/1", 403},
+		{"DELETE", "/v1beta/cachedContents/:cacheID", "/v1beta/cachedContents/1", 403},
+		{"POST", "/v1/images/batches", "/v1/images/batches", 403},
+		{"POST", "/v1/messages", "/v1/messages", 403},
+		{"GET", "/v1/responses", "/v1/responses", 403},
+		{"GET", "/v1/realtime", "/v1/realtime", 403},
+		{"GET", "/v1/live/:call_id", "/v1/live/1", 403},
+	} {
+		cfg := &config.Config{RunMode: config.RunModeSimple}
+		repo := &stubApiKeyRepo{getByKey: func(context.Context, string) (*service.APIKey, error) {
+			return &service.APIKey{ID: 1, UserID: 1, Status: service.StatusActive, User: &service.User{ID: 1, Status: service.StatusActive, EnterpriseID: 1, EnterpriseAPIRestricted: true}}, nil
+		}}
+		svc := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
+		engine := gin.New()
+		engine.Handle(tc.method, tc.route, apiKeyAuthWithSubscription(svc, nil, cfg), func(c *gin.Context) { c.Status(200) })
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer fixture-key")
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, tc.status, rec.Code, tc.path)
+	}
+}
+
 func TestWSGenerationAuthorizationRefreshDecision(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	makeKey := func() *service.APIKey {
@@ -2041,6 +2080,12 @@ func TestWSGenerationAuthorizationRefreshDecision(t *testing.T) {
 	}{
 		{"current identity", func() *service.APIKey { k := makeKey(); k.User.Concurrency = 3; k.Group.RateMultiplier = 2; return k }, nil, ""},
 		{"denied identity", func() *service.APIKey { k := makeKey(); k.Status = service.StatusDisabled; return k }, nil, "API_KEY_DISABLED"},
+		{"company suspended", func() *service.APIKey {
+			k := makeKey()
+			k.User.EnterpriseID = 2
+			k.User.EnterpriseAPIRestricted = true
+			return k
+		}, nil, "ENTERPRISE_API_RESTRICTED"},
 		{"denied generation", func() *service.APIKey { k := makeKey(); k.User.Balance = 0; return k }, nil, "INSUFFICIENT_BALANCE"},
 		{"lookup unavailable", func() *service.APIKey { return nil }, errors.New("fixture lookup unavailable"), "API_KEY_AUTH_OVERLOADED"},
 		{"incompatible group", func() *service.APIKey { k := makeKey(); k.Group.Platform = service.PlatformGrok; return k }, nil, "RECONNECT_REQUIRED"},

@@ -115,13 +115,14 @@ type BillingCacheService struct {
 	circuitBreaker        *billingCircuitBreaker
 	userPlatformQuotaRepo UserPlatformQuotaRepository
 
-	cacheWriteChan     chan cacheWriteTask
-	cacheWriteWg       sync.WaitGroup
-	cacheWriteStopOnce sync.Once
-	cacheWriteMu       sync.RWMutex
-	stopped            atomic.Bool
-	balanceLoadSF      singleflight.Group
-	quotaLoadSF        singleflight.Group
+	cacheWriteChan          chan cacheWriteTask
+	cacheWriteWg            sync.WaitGroup
+	cacheWriteStopOnce      sync.Once
+	cacheWriteMu            sync.RWMutex
+	stopped                 atomic.Bool
+	balanceLoadSF           singleflight.Group
+	quotaLoadSF             singleflight.Group
+	enterpriseQuotaFailures sync.Map
 	// 丢弃日志节流计数器（减少高负载下日志噪音）
 	cacheWriteDropFullCount     uint64
 	cacheWriteDropFullLastLog   int64
@@ -320,7 +321,10 @@ func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) 
 	if err == nil {
 		return balance, nil
 	}
+	return s.loadUserBalance(userID)
+}
 
+func (s *BillingCacheService) loadUserBalance(userID int64) (float64, error) {
 	// 缓存未命中：singleflight 合并同一 userID 的并发回源请求。
 	value, err, _ := s.balanceLoadSF.Do(strconv.FormatInt(userID, 10), func() (any, error) {
 		loadCtx, cancel := context.WithTimeout(context.Background(), balanceLoadTimeout)
@@ -755,15 +759,21 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 		}
 		return nil
 	}
-	if s.circuitBreaker != nil && !s.circuitBreaker.Allow() {
+	// 判断计费模式
+	isSubscriptionMode := group != nil && group.IsSubscriptionType() && subscription != nil
+	// Only the existing balance/subscription paths report a probe outcome.
+	// An employee quota check must not consume a shared half-open slot.
+	enterpriseBalance := !isSubscriptionMode && user.IsEnterpriseMember()
+	if !enterpriseBalance && s.circuitBreaker != nil && !s.circuitBreaker.Allow() {
 		return ErrBillingServiceUnavailable
 	}
 
-	// 判断计费模式
-	isSubscriptionMode := group != nil && group.IsSubscriptionType() && subscription != nil
-
 	if isSubscriptionMode {
 		if err := s.checkSubscriptionEligibility(ctx, user.ID, group, subscription); err != nil {
+			return err
+		}
+	} else if enterpriseBalance {
+		if err := s.checkEnterpriseBalance(ctx, user); err != nil {
 			return err
 		}
 	} else {
@@ -810,12 +820,12 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 	}
 	subscriptionBill := group != nil && group.IsSubscriptionType() && subscription != nil
 	if !subscriptionBill {
-		balance, err := s.GetUserBalance(ctx, user.ID)
+		balance, err := s.GetUserBalance(ctx, user.BalancePayerID())
 		if err != nil {
 			return nil, ErrBillingServiceUnavailable.WithCause(err)
 		}
 		if balance < amount {
-			return nil, ErrInsufficientBalance
+			return nil, user.insufficientBalanceError()
 		}
 	}
 	res, err := s.reserveInflight(ctx, user, group, subscription, amount, false, false)

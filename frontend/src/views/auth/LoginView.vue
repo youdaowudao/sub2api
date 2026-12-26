@@ -217,6 +217,7 @@
     ref="totpModalRef"
     :temp-token="totpTempToken"
     :user-email-masked="totpUserEmailMasked"
+    :email-code="emailCode"
     @verify="handle2FAVerify"
     @cancel="handle2FACancel"
   />
@@ -328,6 +329,7 @@ const captchaEnabled = computed(
 
 // 2FA state
 const show2FAModal = ref<boolean>(false)
+const emailCode = ref(false)
 const totpTempToken = ref<string>('')
 const totpUserEmailMasked = ref<string>('')
 const totpModalRef = ref<InstanceType<typeof TotpLoginModal> | null>(null)
@@ -599,6 +601,7 @@ async function handleLogin(): Promise<void> {
     // Check if 2FA is required
     if (isTotp2FARequired(response)) {
       const totpResponse = response as TotpLoginResponse
+      emailCode.value = !!totpResponse.email_code
       totpTempToken.value = totpResponse.temp_token || ''
       totpUserEmailMasked.value = totpResponse.user_email_masked || ''
       show2FAModal.value = true
@@ -735,6 +738,7 @@ async function handle2FAVerify(code: string): Promise<void> {
 }
 
 function handle2FACancel(): void {
+  emailCode.value = false
   show2FAModal.value = false
   totpTempToken.value = ''
   totpUserEmailMasked.value = ''

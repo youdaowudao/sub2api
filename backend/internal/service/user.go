@@ -1,30 +1,37 @@
 package service
 
 import (
+	"slices"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
 type User struct {
-	ID             int64
-	EnterpriseID   int64
-	EnterpriseRole string
-	Email          string
-	Username       string
-	Notes          string
-	AvatarURL      string
-	AvatarSource   string
-	AvatarMIME     string
-	AvatarByteSize int
-	AvatarSHA256   string
-	PasswordHash   string
-	Role           string
-	Balance        float64
-	FrozenBalance  float64
-	Concurrency    int
-	Status         string
-	AllowedGroups  []int64
+	ID                             int64
+	EnterpriseID                   int64
+	EnterpriseRole                 string
+	EnterpriseKeyAccess            *EnterpriseKeyAccess
+	EnterpriseLoginRequired        bool
+	CompanyDisabled                bool
+	OwnerAPIDisabled               bool
+	EnterpriseAPIRestricted        bool
+	EnterpriseRegistrationVerified bool
+	Email                          string
+	Username                       string
+	Notes                          string
+	AvatarURL                      string
+	AvatarSource                   string
+	AvatarMIME                     string
+	AvatarByteSize                 int
+	AvatarSHA256                   string
+	PasswordHash                   string
+	Role                           string
+	Balance                        float64
+	FrozenBalance                  float64
+	Concurrency                    int
+	Status                         string
+	AllowedGroups                  []int64
 	// RestrictPublicGroups narrows the public groups this user may bind to the
 	// ones listed in AllowedGroups. False keeps the default, where every public
 	// group is bindable.
@@ -73,6 +80,19 @@ type User struct {
 	Subscriptions []UserSubscription
 }
 
+// The owner pays from the existing account. Only invited users have a
+// different payer, regardless of their current enterprise management role.
+func (u *User) IsEnterpriseMember() bool {
+	return u != nil && u.EnterpriseID > 0 && u.EnterpriseID != u.ID
+}
+
+func (u *User) BalancePayerID() int64 {
+	if u.IsEnterpriseMember() {
+		return u.EnterpriseID
+	}
+	return u.ID
+}
+
 func (u *User) IsAdmin() bool {
 	return u.Role == RoleAdmin
 }
@@ -87,18 +107,17 @@ func (u *User) IsActive() bool {
 //     RestrictPublicGroups set, in which case the group must be in AllowedGroups
 //   - Exclusive groups: only users with the group in AllowedGroups can bind
 func (u *User) CanBindGroup(groupID int64, isExclusive bool) bool {
+	return canBindGroup(u.AllowedGroups, u.RestrictPublicGroups, groupID, isExclusive)
+}
+
+func canBindGroup(allowed []int64, restricted bool, groupID int64, isExclusive bool) bool {
 	// 公开分组（非专属）：默认所有用户都可以绑定；仅当该用户开启了公开分组
 	// 限制时，才需要落在 AllowedGroups 中。
-	if !isExclusive && !u.RestrictPublicGroups {
+	if !isExclusive && !restricted {
 		return true
 	}
 	// 专属分组，以及受限用户的公开分组：需要在 AllowedGroups 中
-	for _, id := range u.AllowedGroups {
-		if id == groupID {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(allowed, groupID)
 }
 
 func (u *User) SetPassword(password string) error {

@@ -2520,7 +2520,15 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSTurnAP
 		return conn
 	}
 	latest, err := lookup.GetByKey(ctx, conn.Key)
-	if err != nil || latest == nil || latest.ID != conn.ID || latest.GroupID == nil || *latest.GroupID != *conn.GroupID {
+	if err != nil || latest == nil || latest.ID != conn.ID {
+		return conn
+	}
+	if conn.User != nil && conn.User.EnterpriseID > 0 && latest.User != nil {
+		current := *conn
+		current.User = latest.User
+		conn = &current
+	}
+	if latest.GroupID == nil || *latest.GroupID != *conn.GroupID {
 		return conn
 	}
 	group := latest.Group
@@ -3105,6 +3113,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	wsForwardModel := openAIChannelForwardModel(channelMappingWS, wsRouteModel)
 
 	standardMode := h.cfg != nil && h.cfg.RunMode == config.RunModeStandard
+	var ungroupedChanged <-chan struct{}
+	ungroupedKey := apiKey
+	if !standardMode && (apiKey.GroupID == nil || apiKey.Group == nil) && apiKey.User.EnterpriseID > 0 {
+		var unwatch func()
+		ungroupedChanged, unwatch = h.apiKeyService.WatchEnterpriseKey(apiKey)
+		defer unwatch()
+	}
 	var logicalAdmission openAIWSLogicalTurnAdmission
 	attemptBase := 0
 	rejectAdmission := func(status int, code, message string, retryAfter int, temporary bool) error {
@@ -3144,6 +3159,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 必须尽早注册，确保任何 early return 都能释放已获取的并发槽位。
 	defer releaseTurnSlots()
 
+	if apiKey.User.HasNoEnterpriseSlots() {
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "all company concurrency slots are allocated")
+		return
+	}
 	userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlot(ctx, subject, apiKey.ID)
 	if err != nil {
 		reqLog.Warn("openai.websocket_user_slot_acquire_failed", zap.Error(err))
@@ -3187,6 +3206,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	if err := h.billingCacheService.CheckBillingEligibility(ctx, apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai.websocket_billing_eligibility_check_failed", zap.Error(err))
+		if errors.Is(err, service.ErrEnterpriseQuotaUnavailable) {
+			closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "member quota unavailable, please retry later")
+			return
+		}
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 		return
 	}
@@ -3748,7 +3771,26 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnBillingCtx = withOpenAIWSTurnBillingGroup(wsAttemptCtx, turnKey)
 					turnAt = rec.pricingAt
 				} else {
-					turnBillingCtx = turnBillingAPIKeys.begin(wsAttemptCtx, h.apiKeyService, turn, apiKey)
+					if ungroupedChanged != nil {
+						select {
+						case <-ungroupedChanged:
+							latest, err := h.apiKeyService.GetByKey(wsAttemptCtx, apiKey.Key)
+							if err != nil || latest == nil || latest.User == nil || latest.ID != apiKey.ID {
+								return rejectAdmission(503, "billing_service_error", "Generation authorization unavailable", 0, false)
+							}
+							current := *apiKey
+							current.User = latest.User
+							ungroupedKey = &current
+						default:
+						}
+					}
+					turnBillingCtx = turnBillingAPIKeys.begin(wsAttemptCtx, h.apiKeyService, turn, ungroupedKey)
+					if apiKey.User != nil && apiKey.User.EnterpriseID > 0 {
+						turnKey = turnBillingAPIKeys.forTurn(turn, apiKey)
+						if turnKey.User.EnterpriseAPIRestricted || !turnKey.User.IsActive() {
+							return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.ErrEnterpriseAPIRestricted.Message, nil)
+						}
+					}
 				}
 				turnCtx := turnBillingCtx
 				if turnAt.IsZero() {
@@ -3781,10 +3823,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				runningWS.begin(ctx, attemptBase+turn, obsKey, obsModel, true)
 				// 非首轮 turn 需要重新抢占并发槽位，避免长连接空闲占槽。
 				userConcurrency := subject.Concurrency
-				if standardMode {
+				if standardMode || turnKey.User.EnterpriseID > 0 {
 					userConcurrency = turnKey.User.Concurrency
 				}
 				turnSubject := subject
+				if turnKey.User.HasNoEnterpriseSlots() {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "all company concurrency slots are allocated", service.ErrEnterpriseNoConcurrency)
+				}
 				turnSubject.Concurrency = userConcurrency
 				userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlot(ctx, turnSubject, turnKey.ID)
 				if err != nil {
@@ -4992,7 +5037,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIWSUserSlot(ctx context.Context, subj
 	}
 	var concurrencyErr *ConcurrencyError
 	var queueFullErr *WaitQueueFullError
-	if errors.As(err, &concurrencyErr) || errors.As(err, &queueFullErr) || ctx.Err() != nil {
+	if errors.Is(err, service.ErrEnterpriseNoConcurrency) || errors.As(err, &concurrencyErr) || errors.As(err, &queueFullErr) || ctx.Err() != nil {
 		return nil, false, nil
 	}
 	return nil, false, err

@@ -44,9 +44,9 @@ async function collapsedPanel() {
   return panel({ totalRequests: 11 })
 }
 
-async function panel(props: { employee?: boolean; companyOwner?: boolean; totalApiKeys?: number; totalRequests?: number; balance?: number; accountId?: number; statsAccountId?: number; accountCreatedAt?: string } = {}) {
+async function panel(props: { employee?: boolean; companyOwner?: boolean; totalApiKeys?: number; totalRequests?: number; balance?: number; accountId?: number; statsAccountId?: number } = {}) {
   const w = mount(UserDashboardQuickStart, {
-    props: { totalApiKeys: 0, totalRequests: 0, balance: 0, accountId: 7, statsAccountId: 7, accountCreatedAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(), ...props },
+    props: { totalApiKeys: 0, totalRequests: 0, balance: 0, accountId: 7, statsAccountId: 7, ...props },
     global: { stubs: { Icon: true, QqGroupDialog: true, CreateKeyGuideDialog: true, RouterLink: { props: ['to'], template: '<a :data-to="typeof to === \'string\' ? to : JSON.stringify(to)"><slot /></a>' } } }
   })
   await flushPromises()
@@ -97,43 +97,26 @@ describe('quick start panel', () => {
     expect((await panel()).find('[data-testid="quick-start"]').exists()).toBe(true)
   })
 
-  it('collapses after confirmed usage for an account older than 24 hours and lets the user expand for this visit', async () => {
-    const newcomer = await panel({ totalRequests: 0 })
-    await newcomer.setProps({ totalRequests: 1 })
-    await flushPromises()
-    expect(newcomer.find('[data-testid="quick-start-collapsed"]').exists()).toBe(true)
+  it('collapses as soon as the first usage arrives, even after manually expanding the guide', async () => {
+    const newcomer = await panel()
+    await newcomer.get('[data-testid="quick-start-collapse"]').trigger('click')
     await newcomer.get('[data-testid="quick-start-expand"]').trigger('click')
-    expect([1, 2, 3].map(step => done(newcomer, step))).toEqual([false, true, true])
-    expect((await panel({ totalRequests: 0 })).find('[data-testid="quick-start-collapsed"]').exists()).toBe(true)
+    expect(newcomer.find('[data-testid="quick-start"]').exists()).toBe(true)
+    await newcomer.setProps({ totalRequests: 1 })
+    expect(newcomer.find('[data-testid="quick-start-collapsed"]').exists()).toBe(true)
+    expect(newcomer.find('[data-testid="quick-start-expand"]').exists()).toBe(false)
+    expect(newcomer.find('[data-testid="quick-start"]').exists()).toBe(false)
+    expect((await panel()).find('[data-testid="quick-start-collapsed"]').exists()).toBe(true)
     expect((await panel({ accountId: 8, statsAccountId: 8 })).find('[data-testid="quick-start"]').exists()).toBe(true)
     expect(list).not.toHaveBeenCalled()
   })
 
-  it('keeps first-day accounts expanded after successful use and collapses on a later visit after 24 hours', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    try {
-      const now = Date.now()
-      const accountCreatedAt = new Date(now - 23 * 60 * 60 * 1000).toISOString()
-      const newcomer = await panel({ accountCreatedAt, totalRequests: 0, balance: 1 })
-      await newcomer.setProps({ totalRequests: 1 })
-      await flushPromises()
-      expect(newcomer.find('[data-testid="quick-start"]').exists()).toBe(true)
-      expect([1, 2, 3].map(step => done(newcomer, step))).toEqual([true, true, true])
-      expect(newcomer.get('[data-testid="quick-start-step-3"]').text()).toContain('dashboard.quickStart.step4Done')
-      expect((await panel({ accountCreatedAt, totalRequests: 1 })).find('[data-testid="quick-start"]').exists()).toBe(true)
-
-      vi.setSystemTime(now + 60 * 60 * 1000)
-      expect((await panel({ accountCreatedAt, totalRequests: 1 })).find('[data-testid="quick-start-collapsed"]').exists()).toBe(true)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('does not automatically collapse when an account creation time is missing or invalid', async () => {
-    for (const accountCreatedAt of [undefined, 'invalid']) {
-      const w = await panel({ accountCreatedAt, totalRequests: 1 })
-      expect(w.find('[data-testid="quick-start"]').exists()).toBe(true)
-    }
+  it('starts collapsed for a used account without relying on registration time', async () => {
+    const w = await panel({ totalRequests: 1 })
+    expect(w.find('[data-testid="quick-start-collapsed"]').exists()).toBe(true)
+    expect(w.find('[data-testid="quick-start-expand"]').exists()).toBe(false)
+    await w.setProps({ accountId: 8, statsAccountId: 8, totalRequests: 0 })
+    expect(w.find('[data-testid="quick-start"]').exists()).toBe(true)
   })
 
   it('does not collapse a different account based on stale dashboard stats', async () => {

@@ -189,6 +189,10 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 	for {
 		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, modelName, fs.FailedAccountIDs, "", int64(0))
 		if err != nil {
+			if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+				googleError(c, http.StatusForbidden, service.ErrEnterpriseFallbackGroup.Message)
+				return
+			}
 			if failoverClientGone(c) {
 				reqLog.Info("gemini.interactions.account_select_aborted_client_disconnected", zap.Error(err))
 				return

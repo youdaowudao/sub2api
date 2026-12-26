@@ -10,9 +10,10 @@
     </template>
     <div class="redesign">
       <div class="page">
+        <EnterpriseNotices v-if="user?.enterprise_id" :status="user" />
         <div v-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
         <template v-else-if="stats">
-          <UserDashboardQuickStart :employee="hasQuota" :company-owner="isOwner" :account-id="user?.id" :stats-account-id="statsAccountId" :account-created-at="user?.created_at" :total-api-keys="stats.total_api_keys || 0" :total-requests="stats.total_requests || 0" :balance="user?.balance || 0" />
+          <UserDashboardQuickStart :employee="hasQuota" :company-owner="isOwner" :account-id="user?.id" :stats-account-id="statsAccountId" :total-api-keys="stats.total_api_keys || 0" :total-requests="stats.total_requests || 0" :balance="user?.balance || 0" />
           <DashboardOverview :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" :company-owner="isOwner">
             <template v-if="hasQuota" #wallet>
               <AccountDetails compact />
@@ -46,6 +47,7 @@
 import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'; import { useAuthStore } from '@/stores/auth'; import { usageAPI, type UserDashboardStats as UserStatsType } from '@/api/usage'
 import { useI18n } from 'vue-i18n'
 import AccountDetails from '@/features/enterprise/AccountDetails.vue'
+import EnterpriseNotices from '@/features/enterprise/EnterpriseNotices.vue'
 import { useDashboardCheckin } from '@/composables/useDashboardCheckin'
 import UserDashboardCheckin from '@/components/user/dashboard/UserDashboardCheckin.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'; import LoadingSpinner from '@/components/common/LoadingSpinner.vue'

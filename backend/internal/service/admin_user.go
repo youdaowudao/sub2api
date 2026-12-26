@@ -245,6 +245,9 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	if user.Role == "admin" && input.Status == "disabled" {
 		return nil, infraerrors.BadRequest("ADMIN_DISABLE_FORBIDDEN", "cannot disable admin user; change the role to user first")
 	}
+	if user.EnterpriseRole == EnterpriseOwner && input.Status == StatusDisabled {
+		return nil, ErrEnterpriseOwnerProtected
+	}
 
 	oldEmail := user.Email
 	oldConcurrency := user.Concurrency
@@ -397,6 +400,9 @@ func (s *adminServiceImpl) DeleteUser(ctx context.Context, id int64) error {
 	}
 	if user.Role == "admin" {
 		return infraerrors.BadRequest("ADMIN_DELETE_FORBIDDEN", "cannot delete admin user; change the role to user first")
+	}
+	if user.EnterpriseRole == EnterpriseOwner {
+		return ErrEnterpriseOwnerProtected
 	}
 
 	apiKeys, err := s.listUserAPIKeysForDeletion(ctx, id)

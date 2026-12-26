@@ -17,6 +17,7 @@ func registerEnterpriseRoutes(group *gin.RouterGroup, h *handler.UserHandler) {
 	enterprise.GET("/groups", h.EnterpriseGroups)
 	enterprise.PUT("/members/:id", h.SaveEnterpriseMember)
 	enterprise.PUT("/members/:id/role", h.ChangeEnterpriseRole)
+	enterprise.PUT("/members/:id/status", h.SetEnterpriseMemberStatus)
 	enterprise.GET("/invitations", h.EnterpriseInvitations)
 	enterprise.PUT("/invitations/defaults", h.SaveEnterpriseInvitation)
 	enterprise.POST("/invitations", h.SaveEnterpriseInvitation)

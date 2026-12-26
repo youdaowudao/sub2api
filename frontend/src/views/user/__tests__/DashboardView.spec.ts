@@ -45,9 +45,28 @@ async function range(w: ReturnType<typeof mount>, start: string, end: string) {
 }
 function deferred<T>() { let resolve!: (v: T) => void; let reject!: (e: Error) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b }); return { promise, resolve, reject } }
 describe('enterprise personal dashboard', () => {
+  it('shows the amount still reserved and subtracts it from both member limits', async () => {
+    Object.assign(testUser, { enterprise_id: 12, enterprise_role: 'member', balance: 0 })
+    summary.mockResolvedValueOnce({ name: 'Example', self: { role: 'member', total_limit: 200, daily_limit: 100, total_used: 20, daily_used: 0, held: 30, effective: 4 } })
+    const w = await view()
+    const text = w.get('.hero').text()
+    expect(text).toContain('enterprise.held ¥30.00')
+    expect(text).toContain('enterprise.remaining ¥70.00')
+    expect(text).toContain('enterprise.remaining ¥150.00')
+    expect(text).toContain('enterprise.used ¥0.00')
+  })
+
+  it('distinguishes a positive sub-cent remainder from an exhausted limit', async () => {
+    Object.assign(testUser, { enterprise_id: 12, enterprise_role: 'member', balance: 0 })
+    summary.mockResolvedValueOnce({ name: 'Example', self: { role: 'member', total_limit: null, daily_limit: 1, daily_used: 0.999, effective: 4 } })
+    const w = await view()
+    expect(w.get('.hero').text()).toContain('enterprise.remaining ¥0.001')
+    expect(w.get('.hero').text()).toContain('enterprise.remaining enterprise.unlimited')
+  })
+
   it.each(['owner', 'admin', 'member'])('shows only the signed-in %s usage with the correct spending card', async role => {
     Object.assign(testUser, { enterprise_id: 12, enterprise_role: role, balance: role === 'owner' ? 850 : 0 })
-    summary.mockResolvedValue({ name: 'Example', balance: 850, self: { role, total_limit: 200, daily_limit: 15, effective: 4 } })
+    summary.mockResolvedValue({ name: 'Example', balance: 850, self: { role, total_limit: 200, daily_limit: 15, total_used: 30, daily_used: 15.2, effective: 4 } })
     stats.mockResolvedValueOnce({ today_actual_cost: 2.35, today_requests: 9, total_requests: 17 })
     models.mockResolvedValueOnce({ models: [{ model: 'own-model', total_tokens: 300, requests: 9, cost: 3, actual_cost: 2.35 }] })
     recent.mockResolvedValueOnce({ items: [log(7)] })
@@ -73,6 +92,9 @@ describe('enterprise personal dashboard', () => {
       expect(w.get('.hero').text()).toContain('¥200.00')
       expect(w.get('.hero').text()).toContain('enterprise.dailyLimit')
       expect(w.get('.hero').text()).toContain('¥15.00')
+      expect(w.get('.hero').text()).toContain('¥170.00')
+      expect(w.get('.hero').text()).toContain('¥15.20')
+      expect(w.get('.hero').text()).toContain('¥0.00')
       expect(w.get('.hero').text()).not.toContain('850.00')
       expect(w.getComponent(QuickStart).props('employee')).toBe(true)
     }
@@ -88,7 +110,7 @@ describe('user dashboard applied range', () => {
     stats.mockResolvedValueOnce({ total_requests: 3 })
     const w = await view()
     expect(w.getComponent(QuickStart).props('statsAccountId')).toBe(7)
-    expect(w.getComponent(QuickStart).props('accountCreatedAt')).toBe(testUser.created_at)
+    expect(w.getComponent(QuickStart).props('totalRequests')).toBe(3)
     expect(stats.mock.calls[0][0].sessionGuard(testSession(7))).toBe(true)
     expect(stats.mock.calls[0][0].sessionGuard(testSession(8))).toBe(false)
   })

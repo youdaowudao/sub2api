@@ -110,9 +110,7 @@ func (s *APIKeyService) StartAuthCacheInvalidationSubscriber(ctx context.Context
 	}
 	s.authInvalidationStart.Do(func() {
 		subscriberCtx, cancel := context.WithCancel(ctx)
-		subscriberCtx = withAuthCacheSubscriptionReady(subscriberCtx, func() {
-			s.authInvalidationConnected.Store(true)
-		})
+		subscriberCtx = withAuthCacheSubscriptionReady(subscriberCtx, s.authSubscriptionReady)
 		s.authInvalidationCancel = cancel
 		s.authInvalidationWG.Add(1)
 		go func() {
@@ -161,6 +159,35 @@ func (s *APIKeyService) invalidateLocalAuthCache(cacheKey string) {
 	}
 	if s.authNegativeCacheL1 != nil {
 		s.authNegativeCacheL1.Del(cacheKey)
+	}
+	s.realtimeMu.Lock()
+	defer s.realtimeMu.Unlock()
+	s.notifyKeyWatchers(cacheKey)
+}
+
+func (s *APIKeyService) authSubscriptionReady() {
+	s.authInvalidationConnected.Store(true)
+	// A reconnect may have missed both invalidations. Only active calls need
+	// a fresh decision. Evict the local snapshot before waking the watcher.
+	s.realtimeMu.Lock()
+	defer s.realtimeMu.Unlock()
+	for key := range s.realtimeWatchers {
+		if s.authCacheL1 != nil {
+			s.authCacheL1.Del(key)
+		}
+		if s.authNegativeCacheL1 != nil {
+			s.authNegativeCacheL1.Del(key)
+		}
+		s.notifyKeyWatchers(key)
+	}
+}
+
+func (s *APIKeyService) notifyKeyWatchers(cacheKey string) {
+	for watcher := range s.realtimeWatchers[cacheKey] {
+		select {
+		case watcher <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -355,6 +382,9 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		RateLimit7d: apiKey.RateLimit7d,
 		User: APIKeyAuthUserSnapshot{
 			ID:                         apiKey.User.ID,
+			EnterpriseID:               apiKey.User.EnterpriseID,
+			EnterpriseKeyAccess:        apiKey.User.EnterpriseKeyAccess,
+			EnterpriseAPIRestricted:    apiKey.User.EnterpriseAPIRestricted,
 			Status:                     apiKey.User.Status,
 			Role:                       apiKey.User.Role,
 			Balance:                    apiKey.User.Balance,
@@ -470,6 +500,9 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		RateLimit7d: snapshot.RateLimit7d,
 		User: &User{
 			ID:                          snapshot.User.ID,
+			EnterpriseID:                snapshot.User.EnterpriseID,
+			EnterpriseKeyAccess:         snapshot.User.EnterpriseKeyAccess,
+			EnterpriseAPIRestricted:     snapshot.User.EnterpriseAPIRestricted,
 			Status:                      snapshot.User.Status,
 			Role:                        snapshot.User.Role,
 			Balance:                     snapshot.User.Balance,

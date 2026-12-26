@@ -53,6 +53,7 @@ type BatchImageProviderProcessor struct {
 	AccountResolver  BatchImageAccountResolver
 	Indexer          *BatchImageResultIndexer
 	BillingRepo      UsageBillingRepository
+	BillingCache     *BillingCacheService
 	AuthCache        APIKeyAuthCacheInvalidator
 	DefaultRequeue   time.Duration
 }
@@ -82,6 +83,15 @@ func (p *BatchImageProviderProcessor) Process(ctx context.Context, batchID strin
 	}
 	account, err := p.AccountResolver.ResolveBatchImageAccount(ctx, *job.AccountID)
 	if err != nil {
+		if errors.Is(err, ErrAccountNotFound) {
+			code := "ACCOUNT_DELETED"
+			message := "The original account was deleted before the task could finish."
+			err := p.finishJob(ctx, job, BatchImageJobStatusFailed, BatchImageTransitionOptions{
+				EventType: "job_failed", ErrorCode: &code, ErrorMessage: &message,
+				EventPayload: map[string]any{"error_code": code},
+			})
+			return BatchImageProcessResult{Terminal: err == nil}, err
+		}
 		return BatchImageProcessResult{}, err
 	}
 	if !provider.SupportsAccount(account) {
@@ -146,7 +156,7 @@ func (p *BatchImageProviderProcessor) Process(ctx context.Context, batchID strin
 			code = "PROVIDER_BATCH_FAILED"
 		}
 		msg := truncateBatchImageMessage(status.ErrorMessage, batchImageMaxErrorMessageLength)
-		if err := p.Repo.TransitionBatchImageJobStatus(ctx, job.BatchID, BatchImageJobStatusFailed, BatchImageTransitionOptions{
+		if err := p.finishJob(ctx, job, BatchImageJobStatusFailed, BatchImageTransitionOptions{
 			EventType:    "job_failed",
 			EventPayload: map[string]any{"provider_state": status.RawState, "error_code": code},
 			ErrorCode:    batchImageStringPtr(code),
@@ -160,21 +170,15 @@ func (p *BatchImageProviderProcessor) Process(ctx context.Context, batchID strin
 			entry.AsyncTask.ResultState = "expired"
 		}
 		p.Ops.Report(ctx, nil, entry)
-		if err := p.releaseTerminalHold(ctx, job); err != nil {
-			return BatchImageProcessResult{}, err
-		}
 		return BatchImageProcessResult{Terminal: true}, nil
 	case BatchProviderStateCancelled:
-		if err := p.Repo.TransitionBatchImageJobStatus(ctx, job.BatchID, BatchImageJobStatusCancelled, BatchImageTransitionOptions{
+		if err := p.finishJob(ctx, job, BatchImageJobStatusCancelled, BatchImageTransitionOptions{
 			EventType:    "job_failed",
 			EventPayload: map[string]any{"provider_state": status.RawState, "error_code": "PROVIDER_BATCH_CANCELLED"},
 		}); err != nil {
 			return BatchImageProcessResult{}, err
 		}
 		job.Status = BatchImageJobStatusCancelled
-		if err := p.releaseTerminalHold(ctx, job); err != nil {
-			return BatchImageProcessResult{}, err
-		}
 		return BatchImageProcessResult{Terminal: true}, nil
 	default:
 		return BatchImageProcessResult{RequeueAfter: p.requeueDelay(status.SuggestedRequeueAfter)}, nil
@@ -205,7 +209,7 @@ func (p *BatchImageProviderProcessor) indexAndSettle(ctx context.Context, job *B
 			code = "DUPLICATE_CUSTOM_ID_IN_OUTPUT"
 		}
 		msg := truncateBatchImageMessage(err.Error(), batchImageMaxErrorMessageLength)
-		transitionErr := p.Repo.TransitionBatchImageJobStatus(ctx, job.BatchID, BatchImageJobStatusFailed, BatchImageTransitionOptions{
+		transitionErr := p.finishJob(ctx, job, BatchImageJobStatusFailed, BatchImageTransitionOptions{
 			EventType:    "indexing_failed",
 			EventPayload: map[string]any{"error_code": code},
 			ErrorCode:    batchImageStringPtr(code),
@@ -216,9 +220,6 @@ func (p *BatchImageProviderProcessor) indexAndSettle(ctx context.Context, job *B
 		}
 		job.Status = BatchImageJobStatusFailed
 		p.Ops.Report(ctx, nil, batchImageOpsEntry(job, "delivery", code, msg, 0))
-		if err := p.releaseTerminalHold(ctx, job); err != nil {
-			return BatchImageProcessResult{}, err
-		}
 		return BatchImageProcessResult{Terminal: true}, nil
 	}
 
@@ -249,20 +250,27 @@ func (p *BatchImageProviderProcessor) indexAndSettle(ctx context.Context, job *B
 	return BatchImageProcessResult{RequeueAfter: time.Millisecond}, nil
 }
 
-func (p *BatchImageProviderProcessor) releaseTerminalHold(ctx context.Context, job *BatchImageJob) error {
-	if p == nil || job == nil {
-		return nil
+func (p *BatchImageProviderProcessor) finishJob(ctx context.Context, job *BatchImageJob, status string, opts BatchImageTransitionOptions) error {
+	if job.PayerID == 0 && job.EstimatedCost == 0 && (job.HoldAmount == nil || *job.HoldAmount == 0) {
+		return p.Repo.TransitionBatchImageJobStatus(ctx, job.BatchID, status, opts)
 	}
+	end := &BatchImageTerminalTransition{Status: status, Options: opts}
+	_, err := releaseBatchImageBalanceHold(ctx, p.BillingRepo, job, end)
+	if err == nil || errors.Is(err, ErrBatchImageCommitUncertain) {
+		syncBatchFunds(ctx, p.BillingCache, p.AuthCache, job, false, true)
+	}
+	return err
+}
+
+func (p *BatchImageProviderProcessor) releaseTerminalHold(ctx context.Context, job *BatchImageJob) error {
 	if job.Status != BatchImageJobStatusFailed && job.Status != BatchImageJobStatusCancelled {
 		return nil
 	}
-	if err := releaseBatchImageBalanceHold(ctx, p.BillingRepo, job, batchImageDerefString(job.RequestHash)); err != nil {
-		return err
+	applied, err := releaseBatchImageBalanceHold(ctx, p.BillingRepo, job, nil)
+	if applied {
+		syncBatchFunds(ctx, p.BillingCache, p.AuthCache, job, false, true)
 	}
-	if p.AuthCache != nil && job.UserID > 0 {
-		p.AuthCache.InvalidateAuthCacheByUserID(ctx, job.UserID)
-	}
-	return nil
+	return err
 }
 
 func (p *BatchImageProviderProcessor) persistProviderOutputRef(ctx context.Context, job *BatchImageJob, ref string) error {

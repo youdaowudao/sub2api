@@ -15,7 +15,7 @@
             {{ t('profile.totp.loginTitle') }}
           </h3>
           <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
-            {{ t('profile.totp.loginHint') }}
+            {{ t(emailCode ? 'enterprise.loginCodeHint' : 'profile.totp.loginHint') }}
           </p>
           <p v-if="userEmailMasked" class="mt-1 text-sm font-medium text-gray-700 dark:text-gray-300">
             {{ userEmailMasked }}
@@ -46,7 +46,7 @@
               inputmode="numeric"
               pattern="[0-9]"
               autocomplete="off"
-              class="h-12 w-10 rounded-lg border border-gray-300 text-center text-lg font-semibold focus:border-primary-500 focus:ring-primary-500 dark:border-dark-600 dark:bg-dark-700"
+              class="h-12 w-9 min-w-0 rounded-lg border border-gray-300 text-center text-lg font-semibold text-gray-900 dark:text-white sm:w-10 focus:border-primary-500 focus:ring-primary-500 dark:border-dark-600 dark:bg-dark-700"
               :disabled="verifying"
               @input="handleCodeInput($event, index)"
               @keydown="handleKeydown($event, index)"
@@ -82,6 +82,7 @@ import { useAppStore } from '@/stores'
 defineProps<{
   tempToken: string
   userEmailMasked?: string
+  emailCode?: boolean
 }>()
 
 const emit = defineEmits<{

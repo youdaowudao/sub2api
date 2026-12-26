@@ -86,11 +86,13 @@ button.ent-row:hover .ent-link { text-decoration: underline; }
 .dark .ent-wallet .ent-split { border-top-color: rgb(51 65 85); }
 .ent-overview .ent-card { display: flex; flex-direction: column; gap: 1rem; }
 .ent-overview .ent-split { margin-top: auto; }
-button.ent-row:hover { background-color: rgb(var(--p500) / .05); }
+.ent-report { container: main / inline-size; }
+.ent-report .card { box-shadow: none; border-color: var(--line); }
+.ent-report .ent-card { background-color: var(--card); border-color: var(--line); }
+button.ent-row:hover, a.ent-row:hover { background-color: rgb(var(--p500) / .05); }
 .ent-filters .input, .ent-filters .btn { height: 2.5rem; }
 .ent-card .ent-pagination { padding-inline: 0; background: transparent; }
 .ent-row.rounded-xl { padding-inline: .75rem; }
-.ent-card [data-row-id] .border-t:has(> .ent-no-actions) { display: none; }
 @media (max-width: 800px) {
   .enterprise-page, .ent-overview { gap: .9rem; }
   .ent-overview { grid-template-columns: minmax(0, 1fr); }

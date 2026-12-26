@@ -391,6 +391,10 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 		for {
 			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), groupID, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
 			if err != nil {
+				if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+					h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ErrEnterpriseFallbackGroup.Message, streamStarted)
+					return
+				}
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
 					return
@@ -821,6 +825,10 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 			}
 			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, selectionGroupID, sessionKey, schedReqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
 			if err != nil {
+				if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+					h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ErrEnterpriseFallbackGroup.Message, streamStarted)
+					return
+				}
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
 					return
@@ -1401,6 +1409,14 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 							c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, fallbackGroup))
 							actor.probe.trace.SetGroup(fallbackGroup)
 						} else {
+							if apiKey.User.IsEnterpriseMember() {
+								fallbackGroup, err = h.gatewayService.ResolveEnterpriseFallback(c.Request.Context(), apiKey.User, fallbackGroup)
+								if err != nil {
+									_ = h.antigravityGatewayService.WriteMappedClaudeError(c, account, promptTooLongErr.StatusCode, promptTooLongErr.RequestID, promptTooLongErr.Body)
+									return
+								}
+								c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, fallbackGroup))
+							}
 							fallbackAPIKey := cloneAPIKeyWithGroup(apiKey, fallbackGroup)
 							if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), fallbackAPIKey.User, fallbackAPIKey, fallbackGroup, nil, service.PlatformFromAPIKey(fallbackAPIKey)); err != nil {
 								status, code, message, retryAfter := billingErrorDetails(err)
@@ -2201,6 +2217,27 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 		"status":  apiKey.Status,
 	}
 
+	var rateLimitData *service.APIKeyRateLimitData
+	// Subscription groups use their own billing path even for a limited key.
+	if apiKey.User.IsEnterpriseMember() && (apiKey.Group == nil || !apiKey.Group.IsSubscriptionType()) {
+		repo, err := h.userService.Enterprise()
+		if err != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get member quota")
+			return
+		}
+		usage, err := repo.EnterpriseKeyUsage(ctx, apiKey.User.ID, apiKey.ID)
+		if err != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get member quota")
+			return
+		}
+		// The authenticated key may be shared with other readers. Only update the response copy.
+		current := *apiKey
+		current.Quota, current.QuotaUsed = usage.Quota, usage.Windows.QuotaUsed
+		apiKey = &current
+		rateLimitData = &usage.Windows
+		addMemberQuota(resp, &usage.Spending)
+	}
+
 	// 总额度信息
 	if apiKey.Quota > 0 {
 		remaining := apiKey.GetQuotaRemaining()
@@ -2210,14 +2247,19 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 			"remaining": remaining,
 			"unit":      "USD",
 		}
+		if memberRemaining, ok := resp["remaining"].(float64); ok {
+			remaining = min(remaining, memberRemaining)
+		}
 		resp["remaining"] = remaining
 		resp["unit"] = "USD"
 	}
 
 	// 速率限制信息（从 DB 获取实时用量）
-	if apiKey.HasRateLimits() && h.apiKeyService != nil {
-		rateLimitData, err := h.apiKeyService.GetRateLimitData(ctx, apiKey.ID)
-		if err == nil && rateLimitData != nil {
+	if apiKey.HasRateLimits() {
+		if rateLimitData == nil && h.apiKeyService != nil {
+			rateLimitData, _ = h.apiKeyService.GetRateLimitData(ctx, apiKey.ID)
+		}
+		if rateLimitData != nil {
 			var rateLimits []gin.H
 			if apiKey.RateLimit5h > 0 {
 				used := rateLimitData.EffectiveUsage5h()
@@ -2286,6 +2328,14 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 	c.JSON(http.StatusOK, resp)
 }
 
+func addMemberQuota(resp gin.H, spending *service.EnterpriseSpending) {
+	resp["enterprise_quota"] = spending
+	if remaining := spending.Remaining(); remaining != nil {
+		resp["remaining"] = *remaining
+		resp["unit"] = "USD"
+	}
+}
+
 // usageUnrestricted 处理 unrestricted 模式的响应（向后兼容）
 func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, usageData gin.H, dailyUsage any, modelStats any) {
 	// 订阅模式
@@ -2327,20 +2377,29 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 		return
 	}
 
-	// 余额模式
-	latestUser, err := h.userService.GetByID(ctx, subject.UserID)
-	if err != nil {
-		h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get user info")
-		return
-	}
-
-	resp := gin.H{
-		"mode":      "unrestricted",
-		"isValid":   true,
-		"planName":  "钱包余额",
-		"remaining": latestUser.Balance,
-		"unit":      "USD",
-		"balance":   latestUser.Balance,
+	resp := gin.H{"mode": "unrestricted", "isValid": true, "unit": "USD"}
+	if apiKey.User.IsEnterpriseMember() {
+		repo, err := h.userService.Enterprise()
+		if err != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get member quota")
+			return
+		}
+		spending, err := repo.EnterpriseSpending(ctx, subject.UserID)
+		if err != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get member quota")
+			return
+		}
+		resp["planName"] = "我的额度"
+		addMemberQuota(resp, spending)
+	} else {
+		latestUser, err := h.userService.GetByID(ctx, subject.UserID)
+		if err != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get user info")
+			return
+		}
+		resp["planName"] = "钱包余额"
+		resp["remaining"] = latestUser.Balance
+		resp["balance"] = latestUser.Balance
 	}
 	if usageData != nil {
 		resp["usage"] = usageData
@@ -2728,6 +2787,10 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	for {
 		account, err = h.gatewayService.SelectAccountForModelWithExclusions(c.Request.Context(), apiKey.GroupID, sessionHash, parsedReq.Model, excludedAccountIDs)
 		if err != nil {
+			if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+				h.errorResponse(c, http.StatusForbidden, "permission_error", service.ErrEnterpriseFallbackGroup.Message)
+				return
+			}
 			reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, parsedReq.Model, parsedReq.Model, service.PlatformAnthropic)
 			if !cls.ModelNotFound {
@@ -3012,6 +3075,15 @@ func extractQuotaResetSeconds(err error) int {
 }
 
 func billingErrorDetails(err error) (status int, code, message string, retryAfter int) {
+	if errors.Is(err, service.ErrEnterpriseBalanceInsufficient) {
+		return http.StatusForbidden, "insufficient_balance", pkgerrors.Message(err), 0
+	}
+	if errors.Is(err, service.ErrEnterpriseQuotaUnavailable) {
+		return http.StatusServiceUnavailable, "enterprise_quota_unavailable", pkgerrors.Message(err), 1
+	}
+	if errors.Is(err, service.ErrEnterpriseQuotaExceeded) {
+		return http.StatusTooManyRequests, "enterprise_quota_exceeded", pkgerrors.Message(err), 0
+	}
 	if errors.Is(err, service.ErrBillingServiceUnavailable) {
 		msg := pkgerrors.Message(err)
 		if msg == "" {

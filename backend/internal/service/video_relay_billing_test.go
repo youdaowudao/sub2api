@@ -99,14 +99,23 @@ func TestVideoRelayZeroHoldKeepsCustomerCaches(t *testing.T) {
 	require.NotContains(t, cache.balances, userID)
 	require.NotContains(t, cache.windows, keyID)
 	require.Equal(t, 1, userKeys.reads)
+	task.PayerID = 9
+	cache.balances[task.PayerID] = 10
+	cache.windows[keyID] = 4
+	svc.invalidateFunds(context.Background(), task, true)
+	require.Equal(t, 2, userKeys.reads)
+	require.Equal(t, task.UserID, userKeys.lastID)
+	require.NotContains(t, cache.windows, keyID)
 }
 
 type videoRelayBillingKeysFixture struct {
 	APIKeyRepository
-	reads int
+	reads  int
+	lastID int64
 }
 
-func (r *videoRelayBillingKeysFixture) ListKeysByUserID(context.Context, int64) ([]string, error) {
+func (r *videoRelayBillingKeysFixture) ListKeysByUserID(_ context.Context, id int64) ([]string, error) {
 	r.reads++
+	r.lastID = id
 	return nil, nil
 }
