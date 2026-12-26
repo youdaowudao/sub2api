@@ -20,7 +20,11 @@ func TestPartnerHourlyBilling(t *testing.T) {
 	client := testEntClient(t)
 	bills := NewUsageBillingRepository(client, integrationDB)
 	sites := NewPartnerRepository(client, &config.Config{})
-	f := newBatchBillingFixture(t, client, 30)
+	// Billing and queue claims use independent transactions. Reuse the scoped
+	// fixture so the scheduler and dashboard do not inherit active sources.
+	customer := newVideoRelayTask(t, 30, 0)
+	t.Cleanup(func() { cleanupScopedVideoFixture(t, customer) })
+	f := batchBillingFixture{userID: customer.UserID, keyA: customer.APIKeyID, accountP: customer.AccountID}
 	owner := mustCreateUser(t, client, &service.User{})
 	site, err := sites.CreateSite(ctx, owner.ID, "test", map[string]string{})
 	require.NoError(t, err)
@@ -36,6 +40,7 @@ func TestPartnerHourlyBilling(t *testing.T) {
 			exec("DELETE FROM "+table+" WHERE site_id=$1", site.ID)
 		}
 		exec("DELETE FROM partner_sites WHERE id=$1", site.ID)
+		exec("DELETE FROM users WHERE id=$1", owner.ID)
 	})
 	exec("UPDATE users SET partner_site_id=$1 WHERE id=$2", site.ID, f.userID)
 	var lookup string

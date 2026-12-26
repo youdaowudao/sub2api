@@ -36,6 +36,7 @@ func TestPartnerBatchImageQuoteInJob(t *testing.T) {
 
 func TestPartnerVideoHourlyCapture(t *testing.T) {
 	task := newVideoRelayTask(t, 10, 5)
+	t.Cleanup(func() { cleanupScopedVideoFixture(t, task) })
 	ctx := context.Background()
 	client := testEntClient(t)
 	sites := NewPartnerRepository(client, &config.Config{})
@@ -54,6 +55,7 @@ func TestPartnerVideoHourlyCapture(t *testing.T) {
 			exec("DELETE FROM "+table+" WHERE site_id=$1", site.ID)
 		}
 		exec("DELETE FROM partner_sites WHERE id=$1", site.ID)
+		exec("DELETE FROM users WHERE id=$1", owner.ID)
 	})
 	exec("UPDATE users SET partner_site_id=$1 WHERE id=$2", site.ID, task.UserID)
 
@@ -91,6 +93,7 @@ func TestPartnerVideoQueueChecksSiteAtSend(t *testing.T) {
 		t.Run(map[bool]string{false: "exclusive site offer", true: "owner paused after claim"}[retire], func(t *testing.T) {
 			ctx := context.Background()
 			task := newVideoRelayTask(t, 10, 0.5)
+			t.Cleanup(func() { cleanupScopedVideoFixture(t, task) })
 			client := testEntClient(t)
 			settings := NewSettingRepository(client)
 			policyKey := service.SettingKeyPartnerPolicy
@@ -124,6 +127,7 @@ func TestPartnerVideoQueueChecksSiteAtSend(t *testing.T) {
 					exec("DELETE FROM "+table+" WHERE site_id=$1", site.ID)
 				}
 				exec("DELETE FROM partner_sites WHERE id=$1", site.ID)
+				exec("DELETE FROM users WHERE id=$1", owner.ID)
 			})
 			repo := NewVideoRelayRepository(integrationDB)
 			setupVideoRelayAuditRoute(t, task, "https://fixture.invalid", "queue-current-permission")
