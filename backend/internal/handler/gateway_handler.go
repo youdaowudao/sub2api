@@ -397,6 +397,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				}
 				if len(fs.FailedAccountIDs) == 0 {
 					cls := classifyNoAccountErrorFromGinForGroup(c, h.gatewayService, groupID, reqModel, reqModel, service.PlatformGemini)
+					cls = classifySelectionFailureError(err, cls)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					}
@@ -407,11 +408,11 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 						zap.Bool("model_not_found", cls.ModelNotFound),
 						zap.Error(err),
 					)
-					message := cls.Message
-					if !cls.ModelNotFound {
-						message = "No available accounts: " + err.Error()
+					if cls.Status == http.StatusServiceUnavailable {
+						cls.Message = "No available accounts: " + err.Error()
 					}
-					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
+					cls = customizeCompositeNoAccountResponse(c, group, err, cls)
+					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 					return
 				}
 				action := fs.HandleSelectionExhausted(c.Request.Context())
@@ -826,7 +827,8 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 					return
 				}
 				if len(fs.FailedAccountIDs) == 0 {
-					cls := classifyNoAccountErrorFromGinForGroup(c, h.gatewayService, currentGroupID, reqModel, reqModel, platform)
+					cls := classifyNoAccountErrorFromGinForGroup(c, h.gatewayService, selectionGroupID, schedReqModel, reqModel, platform)
+					cls = classifySelectionFailureError(err, cls)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					}
@@ -838,11 +840,11 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 						zap.Bool("model_not_found", cls.ModelNotFound),
 						zap.Error(err),
 					)
-					message := cls.Message
-					if !cls.ModelNotFound {
-						message = "No available accounts: " + err.Error()
+					if cls.Status == http.StatusServiceUnavailable {
+						cls.Message = "No available accounts: " + err.Error()
 					}
-					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
+					cls = customizeCompositeNoAccountResponse(c, apiKeyGroupForPolicy(schedAPIKey), err, cls)
+					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 					return
 				}
 				action := fs.HandleSelectionExhausted(c.Request.Context())
@@ -2633,6 +2635,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
+	service.BindErrorPassthroughService(c, h.errorPassthroughService)
 
 	_, ok = middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
@@ -2729,6 +2732,8 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		if err != nil {
 			reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, parsedReq.Model, parsedReq.Model, service.PlatformAnthropic)
+			cls = classifySelectionFailureError(err, cls)
+			cls = customizeCompositeNoAccountResponse(c, apiKeyGroupForPolicy(apiKey), err, cls)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 			}

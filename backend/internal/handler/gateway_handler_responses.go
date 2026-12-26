@@ -384,16 +384,16 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				return
 			}
 			if len(fs.FailedAccountIDs) == 0 {
-				cls := classifyNoAccountErrorFromGinForGroup(c, h.gatewayService, groupID, reqModel, reqModel, effectiveAPIKeyPlatformForGroup(c, group))
+				cls := classifyNoAccountErrorFromGinForGroup(c, h.gatewayService, selectionGroupID, schedReqModel, reqModel, effectiveAPIKeyPlatformForGroup(c, apiKeyGroupForPolicy(schedAPIKey)))
 				cls = classifySelectionFailureError(err, cls)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
-				message := cls.Message
-				if !cls.ModelNotFound {
-					message = "No available accounts: " + err.Error()
+				if cls.Status == http.StatusServiceUnavailable {
+					cls.Message = "No available accounts: " + err.Error()
 				}
-				responsesError(c, cls.Status, cls.ErrType, message)
+				cls = customizeCompositeNoAccountResponse(c, apiKeyGroupForPolicy(schedAPIKey), err, cls)
+				responsesError(c, cls.Status, cls.ErrType, cls.Message)
 				return
 			}
 			action := fs.HandleSelectionExhausted(requestCtx)

@@ -1429,7 +1429,12 @@ func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, accoun
 	resetAt := time.Now().Add(cooldown)
 	slog.Warn("rate_limit_429_fallback_used", "account_id", account.ID, "platform", account.Platform, "reason", reason, "using_default", cooldown.String())
 	s.notifyAccountSchedulingBlocked(account, resetAt, "429_fallback")
-	if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetAt); err != nil {
+	// 兜底时长只是猜测，不得缩短并发请求已写入的明确重置时间。
+	setRateLimited := s.accountRepo.SetRateLimited
+	if extender, ok := s.accountRepo.(ollamaCloudUsageRateLimitExtender); ok {
+		setRateLimited = extender.SetRateLimitedIfLater
+	}
+	if err := setRateLimited(ctx, account.ID, resetAt); err != nil {
 		slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
 	}
 }
@@ -2502,6 +2507,10 @@ func (s *RateLimitService) HandleOpenAIImageRateLimit(ctx context.Context, accou
 	return true
 }
 
+type modelRateLimitExtender interface {
+	SetModelRateLimitIfLater(ctx context.Context, id int64, scope string, resetAt time.Time, reason ...string) error
+}
+
 // HandleOpenAICodexSparkRateLimit 将 Spark 独立配额窗口记录为模型级限流。
 // Spark 的 x-codex-* 使用率和 reset 时间只代表 Spark 模型维度，不能写入账号级
 // RateLimitResetAt，否则同一 OAuth 账号上的其他模型也会被错误停调。
@@ -2524,6 +2533,7 @@ func (s *RateLimitService) HandleOpenAICodexSparkRateLimit(ctx context.Context, 
 	if disposition != openAIOAuth429Quota5h && disposition != openAIOAuth429Quota7d {
 		resetAt = nil
 	}
+	setModelRateLimit := s.accountRepo.SetModelRateLimit
 	if resetAt == nil || !resetAt.After(now) {
 		cooldown, ok := s.get429FallbackCooldown(ctx, account)
 		if !ok || cooldown <= 0 {
@@ -2531,8 +2541,21 @@ func (s *RateLimitService) HandleOpenAICodexSparkRateLimit(ctx context.Context, 
 		}
 		reset := now.Add(cooldown)
 		resetAt = &reset
+		if extender, ok := s.accountRepo.(modelRateLimitExtender); ok {
+			setModelRateLimit = extender.SetModelRateLimitIfLater
+		} else {
+			// 兼容只提供旧接口的仓储，沿用官方的最新状态复核。
+			latest, err := s.accountRepo.GetByID(ctx, account.ID)
+			if err != nil {
+				slog.Warn("openai_codex_spark_model_rate_limit_load_failed", "account_id", account.ID, "model", modelKey, "error", err)
+				latest = account
+			}
+			if current := latest.modelRateLimitResetAt(modelKey); current != nil && current.After(reset) {
+				return true
+			}
+		}
 	}
-	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, modelKey, *resetAt, openAICodexSparkRateLimitReason); err != nil {
+	if err := setModelRateLimit(ctx, account.ID, modelKey, *resetAt, openAICodexSparkRateLimitReason); err != nil {
 		slog.Warn("openai_codex_spark_model_rate_limit_set_failed", "account_id", account.ID, "model", modelKey, "error", err)
 	}
 	slog.Info("openai_codex_spark_model_rate_limited", "account_id", account.ID, "model", modelKey, "reset_at", *resetAt)

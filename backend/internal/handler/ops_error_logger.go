@@ -1249,8 +1249,11 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			}
 		}
 
-		// Skip logging if a passthrough rule with skip_monitoring=true matched.
-		if shouldSkipFinalOpsFailure(c) {
+		// A local audio rejection can follow a failed native Chat attempt.
+		// The earlier attempt owns its rule decision, not the local HTTP 400.
+		localAudioFailure := status == http.StatusBadRequest && !parsed.StreamFailure &&
+			service.IsOpsRequestScopedError(c) && c.GetString(service.OpsLocalErrorCodeKey) == service.OpsLocalInputAudioValidationCode
+		if !localAudioFailure && shouldSkipFinalOpsFailure(c) {
 			return
 		}
 
@@ -1399,7 +1402,17 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			CreatedAt: time.Now(),
 		}
 		applyOpsLatencyFieldsFromContext(c, entry)
-		applyOpsUpstreamFieldsFromContext(c, entry)
+		if localAudioFailure {
+			// Keep the earlier attempt on the context. This account was selected
+			// but validation stopped before dispatch, so it owns no upstream data.
+			entry.AccountID = nil
+			entry.UpstreamEndpoint = ""
+			entry.UpstreamModel = ""
+			entry.UpstreamLatencyMs = nil
+			entry.TimeToFirstTokenMs = nil
+		} else {
+			applyOpsUpstreamFieldsFromContext(c, entry)
+		}
 		if parsed.StreamFailure {
 			if message := strings.TrimSpace(parsed.Message); message != "" {
 				entry.UpstreamErrorMessage = &message
