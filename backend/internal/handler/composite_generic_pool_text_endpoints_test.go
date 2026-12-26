@@ -694,8 +694,17 @@ func TestCompositePoolChatReadErrorBeforeOutputMetersOrSwitches(t *testing.T) {
 			h.handler.ChatCompletions(c)
 
 			body := rec.Body.String()
-			require.Equal(t, tc.delay > 0, strings.HasPrefix(body, ":\n\n"), body)
-			requireNoBareJSONLine(t, body)
+			// Metering prevents replay, but only a committed heartbeat fixes
+			// the wire status and requires an in-stream terminal error.
+			if tc.delay > 0 {
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Contains(t, rec.Header().Get("Content-Type"), "text/event-stream")
+				require.True(t, strings.HasPrefix(body, ":\n\n"), body)
+				requireNoBareJSONLine(t, body)
+			} else {
+				require.Equal(t, http.StatusBadGateway, rec.Code)
+				require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+			}
 			require.Empty(t, h.gwUpstream.snapshot())
 			calls := h.openAIUpstream.snapshot()
 			logs := h.usageRepo.snapshot()
@@ -717,6 +726,16 @@ func TestCompositePoolChatReadErrorBeforeOutputMetersOrSwitches(t *testing.T) {
 			require.Equal(t, 2, logs[0].OutputTokens)
 			require.NotContains(t, body, "[DONE]")
 			require.NotContains(t, body, "answer from second account")
+			const failure = `{"type":"error","error":{"type":"upstream_error","message":"Upstream request failed"}}`
+			if tc.delay > 0 {
+				for strings.HasPrefix(body, ":\n\n") {
+					body = strings.TrimPrefix(body, ":\n\n")
+				}
+				require.True(t, strings.HasPrefix(body, "data: "), body)
+				require.True(t, strings.HasSuffix(body, "\n\n"), body)
+				body = strings.TrimPrefix(body, "data: ")
+			}
+			require.JSONEq(t, failure, body)
 			require.Equal(t, 1, strings.Count(body, `"error":{`), body)
 		})
 	}

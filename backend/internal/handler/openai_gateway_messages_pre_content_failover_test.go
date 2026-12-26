@@ -192,6 +192,7 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 }
 
 func TestCompositeMessagesNoAvailableAccountsUsesConfiguredResponse(t *testing.T) {
+	const fallback = "Service temporarily unavailable（服务暂时不可用，请稍后重试）"
 	status := http.StatusTooManyRequests
 	message := "当前模型暂无可用的上游账号。"
 	rules := []*model.ErrorPassthroughRule{{
@@ -205,8 +206,8 @@ func TestCompositeMessagesNoAvailableAccountsUsesConfiguredResponse(t *testing.T
 		status                  int
 	}{
 		{name: "matched target", platform: service.PlatformZhipu, message: message, status: status},
-		{name: "different target", platform: service.PlatformDeepseek, message: "Service temporarily unavailable", status: http.StatusServiceUnavailable},
-		{name: "ordinary group", message: "Service temporarily unavailable", status: http.StatusServiceUnavailable},
+		{name: "different target", platform: service.PlatformDeepseek, message: fallback, status: http.StatusServiceUnavailable},
+		{name: "ordinary group", message: fallback, status: http.StatusServiceUnavailable},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rec, upstream := serveMessagesScenario(t, preContentFailoverScenario{
@@ -215,6 +216,8 @@ func TestCompositeMessagesNoAvailableAccountsUsesConfiguredResponse(t *testing.T
 			})
 			require.Zero(t, upstream.calls())
 			require.Equal(t, tt.status, rec.Code, rec.Body.String())
+			require.Equal(t, "error", gjson.GetBytes(rec.Body.Bytes(), "type").String())
+			require.Equal(t, "api_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
 			require.Equal(t, tt.message, gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
 		})
 	}

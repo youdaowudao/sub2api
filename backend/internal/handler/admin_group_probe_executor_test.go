@@ -3,6 +3,8 @@
 package handler
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -443,6 +445,30 @@ func (u *groupProbeGeminiUpstream) Do(req *http.Request, _ string, _ int64, _ in
 	require.NotNil(u.t, service.GroupProbeTraceFromContext(req.Context()))
 	finish, err := service.BeginGroupProbeHTTPAttempt(req, "")
 	require.NoError(u.t, err)
+	if strings.HasSuffix(req.URL.Path, ":streamGenerateContent") {
+		// Inspect the real builder's replay after the probe guard. The wire
+		// representation must still be one gzip member containing JSON.
+		require.Equal(u.t, []string{"gzip"}, req.Header.Values("Content-Encoding"))
+		require.NotNil(u.t, req.GetBody)
+		replay, err := req.GetBody()
+		require.NoError(u.t, err)
+		wire, err := io.ReadAll(io.LimitReader(replay, (128<<10)+1))
+		require.NoError(u.t, replay.Close())
+		require.NoError(u.t, err)
+		require.LessOrEqual(u.t, len(wire), 128<<10)
+		require.Equal(u.t, int64(len(wire)), req.ContentLength)
+		src := bytes.NewReader(wire)
+		z, err := gzip.NewReader(src)
+		require.NoError(u.t, err)
+		z.Multistream(false)
+		decoded, err := io.ReadAll(io.LimitReader(z, (128<<10)+1))
+		require.NoError(u.t, z.Close())
+		require.NoError(u.t, err)
+		require.LessOrEqual(u.t, len(decoded), 128<<10)
+		require.Zero(u.t, src.Len())
+		require.True(u.t, gjson.ValidBytes(decoded))
+		require.Equal(u.t, "gemini-2.5-flash", gjson.GetBytes(decoded, "model").String())
+	}
 	u.paths = append(u.paths, req.URL.Path)
 	payload := `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}`
 	contentType := "application/json"
