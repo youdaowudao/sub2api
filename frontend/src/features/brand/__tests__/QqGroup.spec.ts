@@ -61,6 +61,21 @@ describe.each([
     wrapper.unmount()
   })
 
+  it.each(['qq_group', 'wechat', 'other'] as const)('shows uploaded QR for %s and removes the trigger after clearing', async kind => {
+    const wrapper = mountWith(component)
+    const qr = 'data:image/png;base64,iVBORw0KGgo='
+    await wrapper.setProps({ brand: { kind, qr_url: qr } })
+    await wrapper.get('[data-testid="qq-scan"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="qq-qr-image"]')?.getAttribute('src')).toBe(qr)
+    await wrapper.setProps({ brand: { kind, label: 'Help', account: 'user' } })
+    expect(wrapper.find('[data-testid="qq-scan"]').exists()).toBe(false)
+    expect(document.querySelector('[data-testid="qq-dialog"]')).toBeNull()
+    await wrapper.setProps({ brand: { kind, account: '   ', label: '  ', qr_url: '  ' } })
+    expect(wrapper.text()).toBe('')
+    wrapper.unmount()
+  })
+
   it('shows the group number', () => {
     const wrapper = mountWith(component)
 

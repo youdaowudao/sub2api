@@ -7,10 +7,11 @@
       <button v-if="contact.account" type="button" class="inline-flex items-center gap-1 font-bold" data-testid="quick-start-copy-qq" @click="copyNumber">
         {{ contact.account }}<Icon name="copy" size="sm" />
       </button>
-      <button v-if="contact.qr" type="button" class="btn btn-primary btn-sm" @click="showQr = true">{{ t('community.scanToJoin') }}</button>
+      <button v-if="contact.qr" type="button" class="btn btn-primary btn-sm" @click="showQr = true">{{ contact.scanText }}</button>
       <a v-if="contact.link" :href="contact.link" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">{{ t('community.openLink') }}</a>
     </template>
-    <a :href="quickConnect.docsHome" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-primary-600 dark:text-dark-300">
+    <AutoConnectButton inline />
+    <a v-if="guide" :href="guide" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-primary-600 dark:text-dark-300">
       <Icon name="book" size="sm" />{{ t('dashboard.quickStart.tutorial') }}
     </a>
     <!-- 右侧空白放轮换小提示：大屏同一行靠右，小屏单独占最后一行 -->
@@ -19,7 +20,7 @@
       <span class="flex-none font-medium text-amber-600 dark:text-amber-400">{{ t('dashboard.quickStart.tipsLabel') }}</span>
       <span class="min-w-0 md:truncate" :title="tipText">{{ tipText }}</span>
       <router-link v-if="'to' in tip" :to="tip.to" class="flex-none whitespace-nowrap font-medium text-primary-600 hover:underline dark:text-primary-400" data-testid="quick-start-tip-action">{{ t(`dashboard.quickStart.tipActions.${tip.id}`) }} →</router-link>
-      <button v-else-if="'qr' in tip && contact?.qr" type="button" class="flex-none text-primary-600 hover:underline" data-testid="quick-start-tip-action" @click="showQr = true">{{ t('community.scanToJoin') }} →</button>
+      <button v-else-if="'qr' in tip && contact?.qr" type="button" class="flex-none text-primary-600 hover:underline" data-testid="quick-start-tip-action" @click="showQr = true">{{ contact.scanText }} →</button>
       <a v-else-if="'qr' in tip && contact?.link" :href="contact.link" target="_blank" rel="noopener noreferrer" data-testid="quick-start-tip-action">{{ contact.label }} →</a>
     </p>
     <button type="button" class="ml-auto inline-flex items-center gap-1 text-sm text-primary-600 dark:text-primary-400" data-testid="quick-start-expand" @click="expanded = true">
@@ -30,9 +31,9 @@
 
   <section v-else ref="quickStartPanel" class="card qs-full" data-testid="quick-start">
     <div class="qs-full-h">
-      <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+      <div class="contents sm:flex sm:min-w-0 sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-1.5">
         <h2 class="text-lg font-bold text-gray-900 dark:text-white">{{ t('dashboard.quickStart.title') }}</h2>
-        <span class="tagline chip chip-p" data-testid="quick-start-tagline">
+        <span class="tagline chip chip-p max-sm:order-last" data-testid="quick-start-tagline">
           <Icon name="bolt" size="sm" class="tagline-icon" />
           <span class="tagline-text">{{ t('dashboard.quickStart.tagline') }}</span>
         </span>
@@ -40,7 +41,7 @@
       <button v-if="contact?.help" type="button" class="header-help ml-auto hidden lg:inline-flex" data-testid="quick-start-header-help" @click="openContact">
         {{ contact.help }}
       </button>
-      <button type="button" class="ml-4 flex-none text-sm text-gray-500 hover:text-gray-700 dark:text-dark-400 dark:hover:text-dark-200" data-testid="quick-start-collapse" @click="expanded = false">
+      <button type="button" class="ml-4 max-sm:ml-auto flex-none text-sm text-gray-500 hover:text-gray-700 dark:text-dark-400 dark:hover:text-dark-200" data-testid="quick-start-collapse" @click="expanded = false">
         {{ t('dashboard.quickStart.collapse') }}
       </button>
     </div>
@@ -73,7 +74,7 @@
           <StepHead :index="2" :done="hasUsage" :active="guideStep === 2" :title="t('dashboard.quickStart.connectTitle')" :badge="t('dashboard.quickStart.step3Badge')" />
           <div class="mt-4 flex flex-col gap-2.5">
             <div class="connect-intro">
-              <p class="step3-lead" data-testid="quick-start-install">
+              <p v-if="guide" class="step3-lead" data-testid="quick-start-install">
                 {{ t('dashboard.quickStart.installAgents') }}
                 <a v-for="app in agentTutorials" :key="app.name" :href="app.href" target="_blank" rel="noopener noreferrer" class="agent-link">{{ app.name }}</a>
               </p>
@@ -91,16 +92,19 @@
                   referrerpolicy="no-referrer" loading="lazy" draggable="false" class="group-file-shot tutorial-image" data-testid="quick-start-group-file" />
               </template>
               <p class="step3-lead" data-testid="quick-start-import-lead">
-                {{ t(contact?.groupFile ? 'dashboard.quickStart.selectAgents' : 'dashboard.quickStart.selectAgentsDirect') }}
+                {{ t('dashboard.quickStart.helperIntro') }}
+              </p>
+              <div class="col-start-1 flex flex-wrap items-center gap-3">
+                <AutoConnectButton compact />
                 <button type="button" class="connect-summary-link" :aria-expanded="showConnectPictures" aria-controls="quick-start-connect-pictures" data-testid="quick-start-connect-pictures-toggle" @click="showConnectPictures = !showConnectPictures">
                   <Icon name="chevronRight" size="sm" class="helper-chevron" :class="{ 'rotate-90': showConnectPictures }" />
                   {{ t('dashboard.quickStart.connectPictures') }}
                 </button>
-              </p>
+              </div>
               <p class="connect-note text-[13px] text-gray-500 dark:text-dark-400">
                 {{ t('dashboard.quickStart.autoConnectKeys') }}
               </p>
-              <p class="connect-note flex max-w-md items-start gap-1.5 text-[13px] leading-relaxed text-red-600 dark:text-red-400" data-testid="quick-start-trust">
+              <p class="connect-note flex max-w-md items-start gap-1.5 text-[13px] leading-relaxed text-gray-500 dark:text-dark-400" data-testid="quick-start-trust">
                 <Icon name="shield" size="sm" class="mt-0.5 flex-none" />
                 <span>{{ t(os === 'mac' ? 'dashboard.quickStart.step3TrustMac' : 'dashboard.quickStart.step3Trust') }}</span>
               </p>
@@ -112,7 +116,7 @@
               </figure>
             </div>
           </div>
-          <details v-if="os === 'windows'" :key="contact?.groupFile" :open="!contact?.groupFile" class="helper-help mt-2" data-testid="quick-start-helper-help">
+          <details v-if="os === 'windows' && helperCommand" :key="contact?.groupFile" :open="!contact?.groupFile" class="helper-help mt-2" data-testid="quick-start-helper-help">
             <summary class="helper-summary">
               <Icon name="chevronRight" size="sm" class="helper-chevron" />
               <span>{{ t('dashboard.quickStart.step3HelperTitle') }}</span>
@@ -133,7 +137,7 @@
                     </button>
                   </div>
                   <button type="button" class="helper-command" :aria-label="t('dashboard.quickStart.step3HelperCopyLabel')" :title="t('dashboard.quickStart.step3HelperCopyLabel')" data-testid="quick-start-helper-command" @click="copyHelperCommand">
-                    <code>{{ quickConnect.helperCommand }}</code>
+                    <code>{{ helperCommand }}</code>
                   </button>
                 </div>
               </li>
@@ -169,8 +173,7 @@
       </li>
     </ol>
 
-    <!-- 教程入口始终可用，联系方式随当前站点配置显示。 -->
-    <div class="quick-qq-foot flex flex-wrap items-center gap-4 border-t border-gray-100 bg-gray-50/70 px-5 py-4 dark:border-dark-700 dark:bg-dark-800/40">
+    <div v-if="contact || guide" class="quick-qq-foot flex flex-wrap items-center gap-4 border-t border-gray-100 bg-gray-50/70 px-5 py-4 dark:border-dark-700 dark:bg-dark-800/40">
       <template v-if="contact">
         <a v-if="contact.link" :href="contact.link" target="_blank" rel="noopener noreferrer" class="flex items-center gap-3 sm:hidden" data-testid="quick-start-qq-mobile">
           <img v-if="contact.isQQ" src="/brand/qq-penguin.png" alt="" class="h-8 w-auto" />
@@ -185,13 +188,13 @@
             <span class="break-all text-xl">{{ contact.account }}</span>
             <Icon name="copy" size="sm" />
           </button>
-          <button v-if="contact.qr" type="button" class="btn btn-primary" data-testid="quick-start-qq-scan" @click="showQr = true">{{ t('community.scanToJoin') }}</button>
+          <button v-if="contact.qr" type="button" class="btn btn-primary" data-testid="quick-start-qq-scan" @click="showQr = true">{{ contact.scanText }}</button>
           <a v-if="contact.link" :href="contact.link" target="_blank" rel="noopener noreferrer" class="btn btn-secondary hidden sm:inline-flex">{{ t('community.openLink') }}</a>
           <span v-if="contact.reward" class="text-sm">{{ contact.reward }}</span>
-          <button v-if="contact.help" type="button" class="support-link inline-flex" data-testid="quick-start-qq-help" @click="openContact">{{ contact.help }}</button>
+          <button v-if="contact.help" type="button" class="support-link inline-flex lg:!hidden" data-testid="quick-start-qq-help" @click="openContact">{{ contact.help }}</button>
         </div>
       </template>
-      <a :href="quickConnect.docsHome" target="_blank" rel="noopener noreferrer" class="btn btn-secondary ml-auto" data-testid="quick-start-tutorial">
+      <a v-if="guide" :href="guide" target="_blank" rel="noopener noreferrer" class="btn btn-secondary ml-auto" data-testid="quick-start-tutorial">
         <Icon name="book" size="sm" />{{ t('dashboard.quickStart.tutorial') }}
       </a>
     </div>
@@ -202,9 +205,11 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AutoConnectButton from '@/features/brand/components/AutoConnectButton.vue'
+import { helperInstallCommand, siteGuide } from '@/features/brand/tools'
 import Icon from '@/components/icons/Icon.vue'
 import QqGroupDialog from '@/features/brand/components/QqGroupDialog.vue'
-import { currentTipIndex, quickConnect, quickStartTips } from '@/features/brand/config'
+import { currentTipIndex, quickStartTips } from '@/features/brand/config'
 import { useSiteContact } from '@/features/brand/siteContact'
 import GuideBubble from '@/features/brand/components/GuideBubble.vue'
 import { hasUsedQuickImportKey, useQuickImportUsage } from '@/features/brand/useQuickImportUsage'
@@ -234,11 +239,14 @@ const quickStartPanel = ref<HTMLElement | null>(null)
 const keys = ref<ApiKey[]>([])
 const brand = computed(() => appStore.cachedPublicSettings?.site_brand)
 const { contact, copyNumber } = useSiteContact(() => brand.value)
+const guide = computed(() => siteGuide(appStore.cachedPublicSettings))
+const helperCommand = computed(() => helperInstallCommand(appStore.cachedPublicSettings?.helper_script))
 const tip = computed(() => {
   const tips = appStore.cachedPublicSettings?.partner_customer
     ? quickStartTips.filter(item => !('to' in item))
     : quickStartTips
-  return tips[currentTipIndex(Date.now(), tips.length)]
+  const visible = tips.filter(item => !('qr' in item) || contact.value)
+  return visible[currentTipIndex(Date.now(), visible.length)]
 })
 const tipText = computed(() => ('qr' in tip.value && contact.value?.help) || t('dashboard.quickStart.tips.' + tip.value.id))
 
@@ -296,11 +304,11 @@ onMounted(async () => {
   }
 })
 
-const agentTutorials = [
-  { name: 'Codex', href: 'https://docs.usegoodai.com/codex/' },
-  { name: 'Claude', href: 'https://docs.usegoodai.com/claude/desktop' },
-  { name: 'Antigravity', href: 'https://docs.usegoodai.com/clients/antigravity' }
-]
+const agentTutorials = computed(() => [
+  { name: 'Codex', href: guide.value + 'codex/' },
+  { name: 'Claude', href: guide.value + 'claude/desktop' },
+  { name: 'Antigravity', href: guide.value + 'clients/antigravity' }
+])
 const connectPictures = computed(() => [
   { src: chooseAppsImage, width: 524, height: 858, caption: t('dashboard.quickStart.chooseAppsPicture') },
   { src: connectedImage, width: 524, height: 862, caption: t('dashboard.quickStart.connectedPicture') }
@@ -318,7 +326,7 @@ const os: Os = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navig
 const { copied: helperCommandCopied, copyToClipboard: copyHelperText } = useClipboard()
 
 async function copyHelperCommand() {
-  await copyHelperText(quickConnect.helperCommand, t('dashboard.quickStart.step3HelperCopied'))
+  await copyHelperText(helperCommand.value, t('dashboard.quickStart.step3HelperCopied'))
 }
 
 /** 步骤卡片的三种状态：已完成、当前（新人指引）、未开始 */

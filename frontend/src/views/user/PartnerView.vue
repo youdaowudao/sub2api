@@ -52,6 +52,7 @@
           <a v-if="previewURL" :href="previewURL" target="_blank" rel="noopener noreferrer" class="btn btn-primary mr-2">{{ t('partner.openSite') }}</a>
           <button type="button" class="btn btn-secondary" @click="current = 'settings'">{{ t('partner.settings') }}</button>
         </div>
+        <ToolDistribution v-if="current === 'home'" :model-value="workspace.policy.tools" :host="workspace.site.host" />
         <section v-if="current === 'wallet'" class="card space-y-5 p-5" data-testid="site-wallet">
           <div class="flex flex-wrap items-baseline justify-between gap-3">
             <h2 class="break-all text-lg font-semibold">
@@ -86,10 +87,13 @@
           <label class="block"><span class="input-label">{{ t('partner.name') }}</span>
             <input v-model="form.name" class="input" />
           </label>
-          <label class="block"><span class="input-label">{{ t('partner.logo') }}</span>
-            <input v-model="form.logo" class="input" />
-          </label>
-          <SiteBrandEditor v-model="form.site_brand" />
+          <div class="space-y-1">
+            <label for="partner-logo" class="input-label">{{ t('partner.logo') }}</label>
+            <ImageUpload :model-value="form.logo?.startsWith('data:image/') ? form.logo : ''" mode="image" size="sm"
+              :hint="t('community.imageHelp')" @update:model-value="form.logo = $event" />
+            <input v-if="!form.logo?.startsWith('data:image/')" id="partner-logo" v-model="form.logo" class="input" />
+          </div>
+          <SiteBrandEditor partner v-model="form.site_brand" />
           <button type="submit" class="btn btn-primary" :disabled="busy">{{ t('partner.save') }}</button>
         </form>
         <PartnerInvitations v-if="current === 'invitations'" />
@@ -109,6 +113,8 @@ import PartnerRecords from '@/features/partner/components/PartnerRecords.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import ImageUpload from '@/components/common/ImageUpload.vue'
+import ToolDistribution from '@/features/brand/components/ToolDistribution.vue'
 import SiteBrandEditor from '@/features/brand/components/SiteBrandEditor.vue'
 import { getWorkspace, saveBrand, type PartnerSite, type PartnerWorkspace } from '@/api/partner'
 import { useAppStore } from '@/stores/app'

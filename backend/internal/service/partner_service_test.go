@@ -226,3 +226,28 @@ func TestPartnerEmailConcurrencyCopiesEffectiveMainGrant(t *testing.T) {
 		}
 	}
 }
+
+func TestPartnerToolDistributionScope(t *testing.T) {
+	const raw = `{"enabled":true,"tools":{"windows":"https://cdn.example/app.exe","helper_script":"https://cdn.example/[host]/install.ps1"}}`
+	sites := &partnerTestSites{snapshot: PartnerSnapshot{
+		Settings: map[string]string{SettingKeyPartnerPolicy: raw}, AsOf: time.Now(),
+	}}
+	svc := NewPartnerService(sites, &partnerTestCodes{})
+	empty, err := svc.Workspace(context.Background(), 9, false)
+	if err != nil || empty.Policy.Tools != nil {
+		t.Fatal("distribution links must be restricted to owners")
+	}
+	sites.snapshot.Site = &PartnerSite{ID: 1}
+	workspace, err := svc.Workspace(context.Background(), 9, false)
+	if err != nil || workspace.Policy.Tools == nil || workspace.Policy.Tools.Windows != "https://cdn.example/app.exe" {
+		t.Fatal("workspace must contain configured packages")
+	}
+	host := PartnerHost{Host: "shop.example", HelperScript: workspace.Policy.Tools.ScriptURL(), Brand: &SiteBrand{GuideURL: "https://guide.example/"}}
+	settings := host.PublicSettings()
+	if !settings.PartnerCustomer || settings.DocURL != host.Brand.GuideURL || settings.HelperScript != "https://cdn.example/[host]/install.ps1" {
+		t.Fatal("incomplete partner instructions")
+	}
+	if (PartnerPolicy{Tools: &ToolDownloads{HelperScript: "http://cdn.example/file"}}).Validate() == nil {
+		t.Fatal("plain HTTP script allowed")
+	}
+}

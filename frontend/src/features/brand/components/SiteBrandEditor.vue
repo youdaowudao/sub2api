@@ -10,12 +10,19 @@
           <option v-for="kind in kinds" :key="kind" :value="kind">{{ t('community.' + kind) }}</option>
         </select>
       </label>
-      <label v-for="field in fields" :key="field" class="min-w-0 space-y-1">
-        <span class="input-label">{{ t('community.' + field) }}</span>
-        <input class="input" :value="brand[field] || ''" :data-testid="'brand-' + field"
-          :required="field === 'label' && brand.kind === 'other' && !!(brand.account?.trim() || brand.link?.trim() || brand.qr_url?.trim())"
+      <div v-for="field in fields" :key="field" class="min-w-0 space-y-1">
+        <label :for="'brand-' + field" class="input-label">{{ t('community.' + field) }}</label>
+        <ImageUpload
+          v-if="field === 'qr_url' || field === 'group_file_url'"
+          :key="String(brand.kind) + ':' + field"
+          :model-value="brand[field]?.startsWith('data:image/') ? brand[field] || '' : ''" mode="image" size="sm"
+          :hint="t('community.imageHelp')"
+          @update:model-value="update(field, $event)"
+        />
+        <input v-if="!brand[field]?.startsWith('data:image/')" class="input" :value="brand[field] || ''" :id="'brand-' + field" :data-testid="'brand-' + field"
+          :required="field === 'label' && brand.kind === 'other' && !!(brand.account?.trim() || brand.link?.trim()) && !brand.qr_url?.trim()"
           @input="update(field, ($event.target as HTMLInputElement).value)" />
-      </label>
+      </div>
     </div>
     <div class="flex flex-wrap items-center gap-3">
       <span class="text-sm font-medium">{{ t('community.preview') }}</span>
@@ -37,12 +44,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ImageUpload from '@/components/common/ImageUpload.vue'
 import type { SiteBrand } from '@/types'
 import { useSiteContact } from '../siteContact'
 import QqGroupCard from './QqGroupCard.vue'
 import QqGroupInline from './QqGroupInline.vue'
 
 const { t } = useI18n()
+const props = defineProps<{ partner?: boolean }>()
 const model = defineModel<SiteBrand | null>()
 const brand = computed<SiteBrand>(() => model.value || {})
 const { contact } = useSiteContact(() => brand.value)
@@ -52,6 +61,7 @@ const kinds = ['qq_group', 'qq', 'wechat', 'other'] as const
 type Field = Exclude<keyof SiteBrand, 'kind'>
 const fields = computed<Field[]>(() => {
   const result: Field[] = ['signup']
+  if (props.partner) result.push('guide_url')
   if (brand.value.kind) {
     result.push('label', 'account', 'link', 'qr_url', 'welcome', 'help', 'reward')
     if (brand.value.kind === 'qq_group') result.push('group_file_url')
@@ -66,7 +76,7 @@ const messages = computed(() => {
 
 function changeKind(event: Event) {
   const kind = (event.target as HTMLSelectElement).value as SiteBrand['kind']
-  model.value = { kind: kind || undefined, signup: brand.value.signup }
+  model.value = { kind: kind || undefined, signup: brand.value.signup, guide_url: brand.value.guide_url }
 }
 
 function update(field: Field, content: string) {

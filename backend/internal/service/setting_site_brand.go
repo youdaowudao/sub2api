@@ -1,14 +1,17 @@
 package service
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
 	"strings"
 )
 
 // SiteBrand contains only information explicitly published by this site.
 type SiteBrand struct {
+	GuideURL     string `json:"guide_url,omitempty"`
 	Kind         string `json:"kind,omitempty"`
 	Label        string `json:"label,omitempty"`
 	Account      string `json:"account,omitempty"`
@@ -24,6 +27,19 @@ type SiteBrand struct {
 func validBrandURL(raw string, image bool) bool {
 	if raw == "" {
 		return true
+	}
+	// Inline uploads follow the existing logo limit. Public images must be raster data.
+	if image && strings.HasPrefix(raw, "data:") {
+		header, body, ok := strings.Cut(raw, ",")
+		if !ok || len(body) > base64.StdEncoding.EncodedLen(300*1024) {
+			return false
+		}
+		switch header {
+		case "data:image/png;base64", "data:image/jpeg;base64", "data:image/gif;base64", "data:image/webp;base64":
+			data, err := base64.StdEncoding.DecodeString(body)
+			return err == nil && header == "data:"+http.DetectContentType(data)+";base64"
+		}
+		return false
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || strings.Contains(raw, "\\") {
@@ -42,6 +58,10 @@ func NormalizeSiteBrand(input *SiteBrand) (*SiteBrand, error) {
 	}
 	b := *input
 	b.Signup = strings.TrimSpace(b.Signup)
+	b.GuideURL = strings.TrimSpace(b.GuideURL)
+	if !validBrandURL(b.GuideURL, false) {
+		return nil, errors.New("invalid site_brand.guide_url")
+	}
 	b.Kind = strings.TrimSpace(b.Kind)
 	b.Label = strings.TrimSpace(b.Label)
 	b.Account = strings.TrimSpace(b.Account)
@@ -52,15 +72,15 @@ func NormalizeSiteBrand(input *SiteBrand) (*SiteBrand, error) {
 	b.Help = strings.TrimSpace(b.Help)
 	b.Reward = strings.TrimSpace(b.Reward)
 	if b.Kind == "" || (b.Account == "" && b.Link == "" && b.QRURL == "") {
-		if b.Signup == "" {
+		if b.Signup == "" && b.GuideURL == "" {
 			return nil, nil
 		}
-		return &SiteBrand{Signup: b.Signup}, nil
+		return &SiteBrand{Signup: b.Signup, GuideURL: b.GuideURL}, nil
 	}
 	switch b.Kind {
 	case "qq_group", "qq", "wechat":
 	case "other":
-		if b.Label == "" {
+		if b.Label == "" && b.QRURL == "" {
 			return nil, errors.New("site_brand.label is required for a custom contact")
 		}
 	default:

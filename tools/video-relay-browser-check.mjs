@@ -17,7 +17,7 @@ const dist = join(root, mode === 'baseline' ? '.baseline-accounts' : '', 'backen
 const user = { id: 1, email: 'admin@example.invalid', username: 'Fixture administrator', role: 'admin', balance: 100, concurrency: 2, status: 'active', run_mode: 'standard' }
 let fixtureUser = user
 let fixtureSession = 'fixture.'+Buffer.from(JSON.stringify({user_id:user.id,sid:'video-browser-fixture'})).toString('base64url')+'.synthetic'
-const settings = { site_name: 'Video validation', registration_enabled: false, backend_mode_enabled: false, custom_menu_items: [], guide_enabled: false }
+const settings = { codex_scripts: 'https://cdn.example/quick-start/', site_name: 'Video validation', registration_enabled: false, backend_mode_enabled: false, custom_menu_items: [], guide_enabled: false }
 const operatorCatalog = [...(await readFile(join(root,'backend/internal/pkg/adminaccess/catalog.go'),'utf8')).matchAll(/Permission\{"([^"]+)", "([^"]+)", "([^"]+)", "([^"]+)"\}/g)].map(([,id,label,category,scope])=>({id,label,category,scope}))
 let operatorKeys=[]
 const operatorKeyWrites=[]

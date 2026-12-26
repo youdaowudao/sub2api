@@ -5,6 +5,7 @@ import { getWorkspace, saveBrand, listInvitations, issueInvitations, voidInvitat
 import type { PartnerSite, PartnerWorkspace } from '@/api/partner'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copied: false, copyToClipboard: vi.fn() }) }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 vi.mock('@/api/partner', () => ({ getWorkspace: vi.fn(), saveBrand: vi.fn(), listInvitations: vi.fn(), issueInvitations: vi.fn(), voidInvitations: vi.fn() }))
 vi.mock('@/features/partner/components/PartnerRecords.vue', () => ({ default: { template: '<div />' } }))
@@ -51,6 +52,22 @@ describe('partner workspace', () => {
     expect(wrapper.findAll('nav button').map(b => b.text())).toEqual(['partner.home', 'partner.settings', 'partner.wallet', 'partner.admin.groups', 'partner.admin.registration', 'partner.admin.invitations', 'partner.admin.customers', 'partner.admin.events'])
     expect(wrapper.find('a[href="/purchase"]').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it('distributes configured tools to the owner and hides cleared addresses', async () => {
+    const tools = { windows: 'https://cdn.example/[host]/setup.exe', mac: '', image_mac: 'javascript:alert(1)' }
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site, policy: { ...progress.policy, tools } })
+    const w = mount(PartnerView)
+    await flushPromises()
+    const links = w.get('[data-testid="owner-tools"]').findAll('a')
+    expect(links.map(link => link.attributes('href'))).toEqual(['https://cdn.example/partner-3.localhost/setup.exe'])
+    expect(w.text()).not.toContain('[host]')
+    w.unmount()
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site })
+    const empty = mount(PartnerView)
+    await flushPromises()
+    expect(empty.find('[data-testid="owner-tools"]').exists()).toBe(false)
+    empty.unmount()
   })
 
   it('preserves the draft after failure and shows the saved owner settings after retry', async () => {

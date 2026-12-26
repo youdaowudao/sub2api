@@ -6806,6 +6806,7 @@
               </div>
 
               <SiteBrandEditor v-model="form.site_brand" />
+              <ToolDistribution v-if="form.partner_policy" v-model="form.partner_policy.tools" edit />
 
               <fieldset v-if="form.partner_policy" class="space-y-4 rounded-xl border border-gray-200 p-4 dark:border-dark-600">
                 <legend class="px-1 font-medium">{{ t("partner.policy") }}</legend>
@@ -9337,6 +9338,7 @@ import type {
   Proxy,
 } from "@/types";
 import type { ProviderInstance } from "@/types/payment";
+import ToolDistribution from "@/features/brand/components/ToolDistribution.vue";
 import SiteBrandEditor from "@/features/brand/components/SiteBrandEditor.vue";
 import AppLayout from "@/components/layout/AppLayout.vue";
 import Icon from "@/components/icons/Icon.vue";

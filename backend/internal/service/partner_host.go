@@ -18,6 +18,7 @@ type PartnerHost struct {
 	Logo               string
 	Host               string
 	Enabled            bool
+	HelperScript       string
 	Brand              *SiteBrand
 	Registration       map[string]string
 }
@@ -63,8 +64,14 @@ func (site *PartnerHost) PublicSettings() *PublicSettings {
 	if settings[SettingKeyCaptchaScenePolicy] != "" {
 		policy, invalid = captchaScenePolicyFromSettings(settings)
 	}
+	var guide string
+	if site.Brand != nil {
+		guide = site.Brand.GuideURL
+	}
 	return &PublicSettings{
 		PartnerCustomer:       true,
+		HelperScript:          site.HelperScript,
+		DocURL:                guide,
 		TurnstileEnabled:      settings[SettingKeyTurnstileEnabled] == "true",
 		TurnstileSiteKey:      settings[SettingKeyTurnstileSiteKey],
 		TencentCaptchaEnabled: settings[SettingKeyTencentCaptchaEnabled] == "true",

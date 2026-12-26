@@ -313,6 +313,11 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 	}
 
 	policy, policyInvalid := captchaScenePolicyFromSettings(settings)
+	partnerPolicy := ParsePartnerPolicy(settings[SettingKeyPartnerPolicy])
+	var codexScripts string
+	if partnerPolicy.Tools != nil {
+		codexScripts = partnerPolicy.Tools.CodexScripts
+	}
 	return &PublicSettings{
 		CaptchaScenePolicy: policy, CaptchaScenePolicyInvalid: policyInvalid,
 		RegistrationEnabled:                 settings[SettingKeyRegistrationEnabled] == "true",
@@ -341,11 +346,13 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AliyunCaptchaRegion:                 normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
 		SiteName:                            s.getStringOrDefault(settings, SettingKeySiteName, "Sub2API"),
 		SiteLogo:                            settings[SettingKeySiteLogo],
-		SiteSubtitle:                        s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform"),
+		SiteSubtitle:                        strings.TrimSpace(settings[SettingKeySiteSubtitle]),
 		APIBaseURL:                          settings[SettingKeyAPIBaseURL],
 		ContactInfo:                         settings[SettingKeyContactInfo],
 		SiteBrand:                           parseSiteBrand(settings[SettingKeySiteBrand]),
-		PartnerEnabled:                      ParsePartnerPolicy(settings[SettingKeyPartnerPolicy]).Enabled,
+		PartnerEnabled:                      partnerPolicy.Enabled,
+		HelperScript:                        partnerPolicy.Tools.ScriptURL(),
+		CodexScripts:                        codexScripts,
 		DocURL:                              settings[SettingKeyDocURL],
 		HomeContent:                         settings[SettingKeyHomeContent],
 		CompactHomeEnabled:                  settings[SettingKeyCompactHomeEnabled] == "true",
@@ -614,6 +621,8 @@ type PublicSettingsInjectionPayload struct {
 	APIBaseURL                          string                   `json:"api_base_url"`
 	ContactInfo                         string                   `json:"contact_info"`
 	SiteBrand                           *SiteBrand               `json:"site_brand"`
+	HelperScript                        string                   `json:"helper_script,omitempty"`
+	CodexScripts                        string                   `json:"codex_scripts,omitempty"`
 	PartnerCustomer                     bool                     `json:"partner_customer"`
 	PartnerEnabled                      bool                     `json:"partner_enabled"`
 	DocURL                              string                   `json:"doc_url"`
@@ -720,6 +729,8 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		ContactInfo:                         settings.ContactInfo,
 		SiteBrand:                           settings.SiteBrand,
 		PartnerCustomer:                     settings.PartnerCustomer,
+		HelperScript:                        settings.HelperScript,
+		CodexScripts:                        settings.CodexScripts,
 		PartnerEnabled:                      settings.PartnerEnabled,
 		DocURL:                              settings.DocURL,
 		HomeContent:                         settings.HomeContent,

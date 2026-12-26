@@ -1,13 +1,13 @@
 <template>
   <section class="brand-hero" data-testid="brand-hero">
-    <div class="portal" data-streams-focal>
+    <div v-if="siteLogo" class="portal" data-streams-focal>
       <span class="ring ring-outer"></span>
       <span class="ring ring-inner"></span>
-      <img :src="siteLogo || '/logo.svg'" alt="Logo" />
+      <img :src="siteLogo" alt="Logo" />
     </div>
 
     <h1 class="hero-title"><BrandName :name="siteName" /></h1>
-    <p class="hero-subtitle">{{ siteSubtitle }}</p>
+    <p v-if="siteSubtitle" class="hero-subtitle">{{ siteSubtitle }}</p>
 
     <div v-if="isAuthenticated" class="hero-cta">
       <router-link :to="dashboardPath" class="hero-btn hero-btn-primary" data-testid="hero-dashboard">

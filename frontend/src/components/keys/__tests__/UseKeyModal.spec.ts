@@ -56,7 +56,7 @@ describe('UseKeyModal', () => {
     await app()!.trigger('click')
     const content = wrapper.get('pre code').text()
     expect(content).toBe([
-      'AGY_LLM_GATEWAY_URL=https://api.usegoodai.com',
+      'AGY_LLM_GATEWAY_URL=https://example.com',
       'AGY_LLM_GATEWAY_API_KEY=sk-test-gemini',
       'AGY_LLM_GATEWAY_WIRE_PROTOCOL=genai',
       'AGY_LLM_GATEWAY_MODELS=gemini-2.5-flash'

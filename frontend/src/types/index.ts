@@ -213,6 +213,7 @@ export interface LoginAgreementDocument {
 }
 
 export interface SiteBrand {
+  guide_url?: string
   kind?: 'qq_group' | 'qq' | 'wechat' | 'other'
   label?: string
   account?: string
@@ -225,13 +226,25 @@ export interface SiteBrand {
   signup?: string
 }
 
+export interface ToolDownloads {
+  windows?: string
+  mac?: string
+  image_windows?: string
+  image_mac?: string
+  helper_script?: string
+  codex_scripts?: string
+}
+
 export interface PartnerPolicy {
+  tools?: ToolDownloads
   enabled: boolean
   min_recharge: number
   min_days: number
 }
 
 export interface PublicSettings {
+  helper_script?: string
+  codex_scripts?: string
   partner_customer?: boolean
   partner_enabled?: boolean
   site_brand?: SiteBrand | null
