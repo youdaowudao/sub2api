@@ -9,7 +9,7 @@
           >
             <Icon name="creditCard" size="xl" class="text-white" />
           </div>
-          <p class="text-sm font-medium text-primary-100">{{ t('redeem.currentBalance') }}</p>
+          <p class="text-sm font-medium text-primary-100">{{ t(user?.enterprise_role === 'owner' ? 'enterprise.balance' : 'redeem.currentBalance') }}</p>
           <p class="mt-2 text-4xl font-bold text-white">
             ¥{{ user?.balance?.toFixed(2) || '0.00' }}
           </p>
@@ -181,7 +181,7 @@
                 class="mt-2 list-inside list-disc space-y-1 text-sm text-primary-700 dark:text-primary-400"
               >
                 <li>{{ t('redeem.codeRule1') }}</li>
-                <li>{{ t('redeem.codeRule2') }}</li>
+                <li v-if="!user?.enterprise_id">{{ t('redeem.codeRule2') }}</li>
                 <li>
                   {{ t('redeem.codeRule3') }}
                   <span
@@ -495,7 +495,7 @@ const handleRedeem = async () => {
     }
 
     // If subscription type, immediately refresh subscription status
-    if (result.type === 'subscription') {
+    if (result.type === 'subscription' && !user.value?.enterprise_id) {
       try {
         await subscriptionStore.fetchActiveSubscriptions(true) // force refresh
       } catch (error) {

@@ -44,7 +44,7 @@ async function collapsedPanel() {
   return panel({ totalRequests: 11 })
 }
 
-async function panel(props: { totalApiKeys?: number; totalRequests?: number; balance?: number; accountId?: number; statsAccountId?: number; accountCreatedAt?: string } = {}) {
+async function panel(props: { employee?: boolean; companyOwner?: boolean; totalApiKeys?: number; totalRequests?: number; balance?: number; accountId?: number; statsAccountId?: number; accountCreatedAt?: string } = {}) {
   const w = mount(UserDashboardQuickStart, {
     props: { totalApiKeys: 0, totalRequests: 0, balance: 0, accountId: 7, statsAccountId: 7, accountCreatedAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(), ...props },
     global: { stubs: { Icon: true, QqGroupDialog: true, CreateKeyGuideDialog: true, RouterLink: { props: ['to'], template: '<a :data-to="typeof to === \'string\' ? to : JSON.stringify(to)"><slot /></a>' } } }
@@ -70,6 +70,22 @@ beforeEach(() => {
 })
 
 describe('quick start panel', () => {
+  it('starts with personal keys for employees and hides personal promotions for all company accounts', async () => {
+    const employee = await panel({ employee: true })
+    expect(employee.get('[data-testid="quick-start-step-1"] a').attributes('data-to')).toBe('/keys')
+    expect(employee.find('[data-testid="quick-start-recharge"]').exists()).toBe(false)
+    expect(employee.find('[data-testid="quick-start-balance"]').exists()).toBe(false)
+    const owner = await panel({ companyOwner: true })
+    expect(owner.get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/purchase')
+    expect(owner.text()).toContain('enterprise.balance')
+    for (const account of [employee, owner]) {
+      expect(account.find('[data-testid="quick-start-reward"]').exists()).toBe(false)
+      expect(account.text()).not.toContain('community.newcomerReward')
+      await account.get('[data-testid="quick-start-collapse"]').trigger('click')
+      expect(account.get('[data-testid="quick-start-tip"]').attributes('data-tip')).not.toBe('invite')
+    }
+  })
+
   it('shows three steps for newcomers and retains the manual collapse control', async () => {
     const w = await panel()
     expect([1, 2, 3].map(step => done(w, step))).toEqual([false, false, false])

@@ -80,7 +80,8 @@ export function useDashboardCheckin() {
   }
 
   async function load() {
-    if (auth.user?.enterprise_role === 'member' || !active || loading.value || submitting.value) return
+    const role = auth.user?.enterprise_role
+    if (role === 'member' || role === 'admin' || !active || loading.value || submitting.value) return
     const userId = auth.user?.id
     if (waitKey && performance.now() >= waitDeadline) attemptedWait = waitKey
     clearReset()

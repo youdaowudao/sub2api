@@ -118,26 +118,29 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 		}
 	}
 
-	// Fetch plans with group info
-	plans, _ := h.configService.ListPlansForSale(ctx)
-	groupInfo := h.configService.GetGroupInfoMap(ctx, plans)
-	planList := make([]checkoutPlan, 0, len(plans))
-	for _, p := range plans {
-		gi := groupInfo[p.GroupID]
-		planList = append(planList, checkoutPlan{
-			ID: int64(p.ID), GroupID: p.GroupID,
-			GroupPlatform: gi.Platform, GroupName: gi.I18n.LocalizeName(c.GetHeader("Accept-Language"), gi.Name),
-			RateMultiplier:  gi.RateMultiplier,
-			PeakRateEnabled: gi.PeakRateEnabled, PeakStart: gi.PeakStart,
-			PeakEnd: gi.PeakEnd, PeakRateMultiplier: gi.PeakRateMultiplier,
-			DailyLimitUSD:  gi.DailyLimitUSD,
-			WeeklyLimitUSD: gi.WeeklyLimitUSD, MonthlyLimitUSD: gi.MonthlyLimitUSD,
-			ModelScopes: gi.ModelScopes,
-			Name:        p.Name, Description: p.Description, Price: p.Price, OriginalPrice: p.OriginalPrice,
-			Currency:     p.Currency,
-			ValidityDays: p.ValidityDays, ValidityUnit: p.ValidityUnit, Features: parseFeatures(p.Features),
-			ProductName: p.ProductName,
-		})
+	subject, _ := middleware2.GetAuthSubjectFromContext(c)
+	planList := []checkoutPlan{}
+	if subject.EnterpriseID == 0 {
+		// Fetch plans with group info
+		plans, _ := h.configService.ListPlansForSale(ctx)
+		groupInfo := h.configService.GetGroupInfoMap(ctx, plans)
+		for _, p := range plans {
+			gi := groupInfo[p.GroupID]
+			planList = append(planList, checkoutPlan{
+				ID: int64(p.ID), GroupID: p.GroupID,
+				GroupPlatform: gi.Platform, GroupName: gi.I18n.LocalizeName(c.GetHeader("Accept-Language"), gi.Name),
+				RateMultiplier:  gi.RateMultiplier,
+				PeakRateEnabled: gi.PeakRateEnabled, PeakStart: gi.PeakStart,
+				PeakEnd: gi.PeakEnd, PeakRateMultiplier: gi.PeakRateMultiplier,
+				DailyLimitUSD:  gi.DailyLimitUSD,
+				WeeklyLimitUSD: gi.WeeklyLimitUSD, MonthlyLimitUSD: gi.MonthlyLimitUSD,
+				ModelScopes: gi.ModelScopes,
+				Name:        p.Name, Description: p.Description, Price: p.Price, OriginalPrice: p.OriginalPrice,
+				Currency:     p.Currency,
+				ValidityDays: p.ValidityDays, ValidityUnit: p.ValidityUnit, Features: parseFeatures(p.Features),
+				ProductName: p.ProductName,
+			})
+		}
 	}
 
 	response.Success(c, checkoutInfoResponse{
@@ -273,6 +276,10 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		}
 	}
 
+	if subject.EnterpriseID != 0 && req.OrderType == payment.OrderTypeSubscription {
+		response.ErrorFrom(c, service.ErrEnterpriseForbidden)
+		return
+	}
 	mobile := isMobile(c)
 	if req.IsMobile != nil {
 		mobile = *req.IsMobile

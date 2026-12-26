@@ -58,7 +58,7 @@ func RegisterUserRoutes(
 			user.GET("/platform-quotas", h.User.GetMyPlatformQuotas)
 
 			// 通知邮箱管理
-			notifyEmail := user.Group("/notify-email")
+			notifyEmail := user.Group("/notify-email", walletFeatures)
 			{
 				notifyEmail.POST("/send-code", h.User.SendNotifyEmailCode)
 				notifyEmail.POST("/verify", h.User.VerifyNotifyEmail)
@@ -138,14 +138,14 @@ func RegisterUserRoutes(
 		}
 
 		// 卡密兑换
-		redeem := authenticated.Group("/redeem", personalFeatures)
+		redeem := authenticated.Group("/redeem", walletFeatures)
 		{
 			redeem.POST("", h.Redeem.Redeem)
 			redeem.GET("/history", h.Redeem.GetHistory)
 		}
 
 		// 用户订阅
-		subscriptions := authenticated.Group("/subscriptions")
+		subscriptions := authenticated.Group("/subscriptions", personalFeatures)
 		{
 			subscriptions.GET("", h.Subscription.List)
 			subscriptions.GET("/active", h.Subscription.GetActive)
@@ -176,7 +176,7 @@ func RegisterUserRoutes(
 }
 
 func registerCheckinUserRoutes(user *gin.RouterGroup, h *handler.CheckinHandler) {
-	checkin := user.Group("/checkin", personalFeatures)
+	checkin := user.Group("/checkin", walletFeatures)
 	checkin.GET("", h.GetState)
 	checkin.GET("/records", h.ListMonth)
 	checkin.POST("", h.Submit)

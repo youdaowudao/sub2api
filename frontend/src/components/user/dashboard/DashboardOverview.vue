@@ -1,11 +1,13 @@
 <template>
   <section class="card ov">
-    <div class="ov-top" :class="{ simple: isSimple }">
-      <div v-if="!isSimple" class="hero">
-        <div class="hero-l"><Icon name="creditCard" size="sm" class="c-emerald" />{{ t('profile.accountBalance') }}<span class="pill">{{ t('common.available') }}</span></div>
+    <div class="ov-top" :class="{ simple: isSimple && !companyOwner && !$slots.wallet }">
+      <slot v-if="$slots.wallet" name="wallet" />
+      <div v-else-if="companyOwner || !isSimple" class="hero">
+        <div class="hero-l"><Icon name="creditCard" size="sm" class="c-emerald" />{{ t(companyOwner ? 'enterprise.balance' : 'profile.accountBalance') }}<span v-if="!companyOwner" class="pill">{{ t('common.available') }}</span></div>
         <div class="hero-amt big num"><small>¥</small>{{ formatBalance(balance) }}</div>
         <div class="hero-acts">
-          <router-link v-if="canRecharge" to="/purchase" class="btn btn-w btn-sm">{{ t('dashboard.quickStart.step2') }}</router-link>
+          <router-link v-if="companyOwner" to="/enterprise" class="btn btn-w btn-sm">{{ t('enterprise.manage') }}</router-link>
+          <router-link v-if="canRecharge" to="/purchase" class="btn btn-sm" :class="companyOwner ? 'btn-o' : 'btn-w'">{{ t('dashboard.quickStart.step2') }}</router-link>
           <router-link to="/profile?tab=recharge" class="btn btn-o btn-sm">{{ t('profile.redesign.recharge') }}</router-link>
         </div>
       </div>
@@ -50,7 +52,7 @@ import Icon from '@/components/icons/Icon.vue'
 import type { UserDashboardStats } from '@/api/usage'
 import { avgPerRequest, formatBalance, formatNumber, formatTokens, formatDuration } from '@/utils/dashboardMetrics'
 import { canRechargeBalance } from '@/utils/balanceRecharge'
-const props = defineProps<{ stats: UserDashboardStats; balance: number; isSimple: boolean }>()
+const props = defineProps<{ stats: UserDashboardStats; balance: number; isSimple: boolean; companyOwner?: boolean }>()
 const { t } = useI18n()
 const appStore = useAppStore()
 const canRecharge = computed(() => canRechargeBalance(appStore.cachedPublicSettings))

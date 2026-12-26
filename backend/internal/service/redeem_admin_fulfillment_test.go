@@ -11,6 +11,15 @@ import (
 )
 
 func TestAdminFulfillmentBypassesLimitAndKeepsRedeemAffiliate(t *testing.T) {
+	testAdminFulfillmentRedeem(t, false)
+}
+
+func TestEnterpriseRedeemSkipsAffiliate(t *testing.T) {
+	testAdminFulfillmentRedeem(t, true)
+}
+
+func testAdminFulfillmentRedeem(t *testing.T, enterprise bool) {
+	t.Helper()
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	userID := int64(42)
@@ -24,6 +33,10 @@ func TestAdminFulfillmentBypassesLimitAndKeepsRedeemAffiliate(t *testing.T) {
 		},
 	}
 	userRepo := &mockUserRepo{getByIDUser: &User{ID: userID}}
+	if enterprise {
+		userRepo.getByIDUser.EnterpriseID = userID
+		userRepo.getByIDUser.EnterpriseRole = EnterpriseOwner
+	}
 	userRepo.updateBalanceFn = func(context.Context, int64, float64) error { return nil }
 	cache := &paymentFulfillmentRedeemCacheStub{count: redeemMaxFailedAttempts}
 	affiliateRepo := &paymentFulfillmentAffiliateRepoStub{
@@ -51,6 +64,10 @@ func TestAdminFulfillmentBypassesLimitAndKeepsRedeemAffiliate(t *testing.T) {
 	require.Equal(t, 1, cache.acquireCalls)
 	require.Equal(t, 1, cache.releaseCalls)
 	require.Len(t, redeemRepo.useCalls, 1)
+	if enterprise {
+		require.Empty(t, affiliateRepo.accrueCalls)
+		return
+	}
 	require.Len(t, affiliateRepo.accrueCalls, 1)
 	require.Equal(t, inviterID, affiliateRepo.accrueCalls[0].inviterID)
 	require.Equal(t, userID, affiliateRepo.accrueCalls[0].inviteeUserID)

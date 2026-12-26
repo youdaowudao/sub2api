@@ -155,12 +155,13 @@
 .redesign .ana.ci .ci-card { order: -1; }
 @container main (min-width: 980px) {
   .redesign .ana.ci .ana-g { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) 360px; grid-template-areas: "t c" "m p" "r p"; }
+  .redesign .ana:not(.ci):not(.no-platform) .ana-g { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) 360px; grid-template-areas: "t t" "m p" "r p"; }
   .redesign .ana.ci .ci-card { order: 0; grid-area: c; }
-  .redesign .ana.ci .c-trend { grid-area: t; }
-  .redesign .ana.ci .mcard { grid-area: m; }
-  .redesign .ana.ci .rec { grid-area: r; }
-  .redesign .ana.ci .plats { grid-area: p; }
-  .redesign .ana.ci .rec-list { contain: size; min-height: 290px; }
+  .redesign .ana .c-trend { grid-area: t; }
+  .redesign .ana .mcard { grid-area: m; }
+  .redesign .ana .rec { grid-area: r; }
+  .redesign .ana .plats { grid-area: p; }
+  .redesign .ana:not(.no-platform) .rec-list { contain: size; min-height: 290px; }
 }
 .redesign .c-trend, .redesign .mcard, .redesign .plats { display: flex; flex-direction: column; }
 .redesign .mcard .mc-in { flex: 1; display: flex; flex-direction: column; }
@@ -174,7 +175,7 @@
 .redesign .ins > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .redesign .ins em { font-style: normal; color: rgb(var(--p600)); font-weight: 600; }
 .dark .redesign .ins em { color: rgb(var(--p400)); }
-@container main (max-width: 1180px) { .redesign .ana.ci .ins { order: 9; flex-basis: 100%; } }
+@container main (max-width: 1180px) { .redesign .ana .ins { order: 9; flex-basis: 100%; } }
 @container main (max-width: 900px) { .redesign .ins { order: 9; flex-basis: 100%; height: auto; min-height: 40px; padding-top: 6px; padding-bottom: 6px; border-radius: 16px; } .redesign .ins > span:last-child { white-space: normal; } }
 .redesign .trend-legend { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 12px 20px 0; }
 .redesign .lg-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

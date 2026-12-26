@@ -1,31 +1,31 @@
 <template>
   <AppLayout>
     <template #header-actions>
-      <button v-if="checkin.enabled" type="button" class="daily-top-sign" data-testid="profile-checkin-header" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="checkinDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="activateCheckin"><Icon name="calendar" size="sm" /><span>{{ checkin.details?.status === 'done' ? t('checkin.signed') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</span></button>
+      <button v-if="!hasQuota && checkin.enabled" type="button" class="daily-top-sign" data-testid="profile-checkin-header" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="checkinDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="activateCheckin"><Icon name="calendar" size="sm" /><span>{{ checkin.details?.status === 'done' ? t('checkin.signed') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</span></button>
     </template>
     <div class="redesign" data-testid="profile-shell">
       <div class="page narrow">
         <ProfileInfoCard :user="user" :contact-info="contactInfo" :account-visible="activeTab === 'account'" :linuxdo-enabled="linuxdoOAuthEnabled" :dingtalk-enabled="dingtalkOAuthEnabled" :oidc-enabled="oidcOAuthEnabled" :oidc-provider-name="oidcOAuthProviderName" :wechat-enabled="wechatOAuthEnabled" :wechat-open-enabled="wechatOAuthOpenEnabled" :wechat-mp-enabled="wechatOAuthMPEnabled">
           <template #balance-actions>
-            <button v-if="checkin.enabled" type="button" class="btn btn-sec btn-sm bal-ci" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="checkinDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="activateCheckin"><Icon :name="checkin.details?.status === 'done' ? 'check' : 'calendar'" size="sm" />{{ checkin.details?.status === 'done' ? t('profile.redesign.todaySigned') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</button>
+            <button v-if="!hasQuota && checkin.enabled" type="button" class="btn btn-sec btn-sm bal-ci" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="checkinDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="activateCheckin"><Icon :name="checkin.details?.status === 'done' ? 'check' : 'calendar'" size="sm" />{{ checkin.details?.status === 'done' ? t('profile.redesign.todaySigned') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</button>
           </template>
           <AccountDetails v-if="user?.enterprise_id" />
           <div ref="tabBar" class="tabs" role="tablist">
             <button v-for="tab in tabList" :key="tab" type="button" role="tab" :class="{ on: activeTab === tab }" :aria-selected="activeTab === tab" @click="selectTab(tab)">{{ tab === 'enterprise' ? t('enterprise.account') : t('profile.redesign.'+tab) }}<span v-if="tab === 'recharge' && rechargeCount !== null" class="cnt">{{ rechargeCount }}</span></button>
           </div>
           <div v-if="!activeTab" class="flex justify-center py-12"><LoadingSpinner /></div>
-          <div v-if="!employee" v-show="activeTab === 'checkin'" class="ci-pane">
+          <div v-if="!hasQuota" v-show="activeTab === 'checkin'" class="ci-pane">
             <UserDashboardCheckin ref="checkinCard" class="ci-card" :checkin="checkin" />
             <ProfileCheckinRecords :checkin="checkin" :visible="activeTab === 'checkin'" />
           </div>
-          <ProfileRechargeRecords v-if="!employee" v-show="activeTab === 'recharge'" @count="rechargeCount = $event" />
+          <ProfileRechargeRecords v-if="!hasQuota" v-show="activeTab === 'recharge'" @count="rechargeCount = $event" />
           <section v-show="activeTab === 'security'" class="card profile-security">
             <ProfilePasswordForm embedded />
             <ProfileTotpCard />
             <ProfilePasskeyCard :enabled="passkeyEnabled" />
           </section>
           <OpenEnterprise v-if="activeTab === 'enterprise' && !user?.enterprise_id" />
-          <ProfileBalanceNotifyCard v-if="!employee && user && balanceLowNotifyEnabled" v-show="activeTab === 'notify'" :enabled="user.balance_notify_enabled ?? false" :threshold="user.balance_notify_threshold" :extra-emails="user.balance_notify_extra_emails ?? []" :system-default-threshold="systemDefaultThreshold" :user-email="user.email" />
+          <ProfileBalanceNotifyCard v-if="!hasQuota && user && balanceLowNotifyEnabled" v-show="activeTab === 'notify'" :enabled="user.balance_notify_enabled ?? false" :threshold="user.balance_notify_threshold" :extra-emails="user.balance_notify_extra_emails ?? []" :system-default-threshold="systemDefaultThreshold" :user-email="user.email" />
         </ProfileInfoCard>
       </div>
     </div>
@@ -93,10 +93,10 @@ const oidcOAuthEnabled = ref(false)
 const oidcOAuthProviderName = ref('OIDC')
 const passkeyEnabled = ref(false)
 
-const employee = computed(() => user.value?.enterprise_role === 'member')
+const hasQuota = computed(() => user.value?.enterprise_role === 'admin' || user.value?.enterprise_role === 'member')
 const tabList = computed(() => profileTabs.filter(tab => {
   if (tab === 'enterprise') return !user.value?.enterprise_id
-  if (employee.value) return tab === 'account' || tab === 'security'
+  if (hasQuota.value && ['checkin', 'recharge', 'notify'].includes(tab)) return false
   return tab !== 'notify' || balanceLowNotifyEnabled.value
 }))
 async function selectTab(tab: ProfileTab) {
@@ -105,9 +105,9 @@ async function selectTab(tab: ProfileTab) {
 }
 watch([() => route.query.tab, tabList], ([value, tabs]) => {
   if (validProfileTab(value, balanceLowNotifyEnabled.value) && tabs.includes(value)) activeTab.value = value
-  else if (employee.value || (activeTab.value && !tabs.includes(activeTab.value))) activeTab.value = 'account'
+  else if (hasQuota.value || (activeTab.value && !tabs.includes(activeTab.value))) activeTab.value = 'account'
 })
-const statusReady = computed(() => employee.value || !checkin.loading && (checkin.state !== null || checkin.loadError))
+const statusReady = computed(() => hasQuota.value || !checkin.loading && (checkin.state !== null || checkin.loadError))
 watch([settingsReady, statusReady], ([settings, status]) => {
   if (settings && status && !activeTab.value) {
     const initial = initialProfileTab(route.query.tab, balanceLowNotifyEnabled.value, checkin.state?.enabled)
@@ -123,7 +123,7 @@ watch([() => checkin.loading, () => checkin.state], refreshAfterBinding)
 function refreshAfterBinding() {
   if (!pendingEmailRefresh || checkin.loading || !statusReady.value) return
   pendingEmailRefresh = false
-  if (!employee.value && checkin.details?.status === 'bind_email') void checkin.load()
+  if (!hasQuota.value && checkin.details?.status === 'bind_email') void checkin.load()
 }
 
 onMounted(async () => {

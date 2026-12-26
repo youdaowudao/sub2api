@@ -55,13 +55,14 @@ describe('Header balance for enterprise accounts', () => {
     { role: 'admin', path: '/enterprise', visible: false },
     { role: 'admin', path: '/enterprise/?tab=members', visible: false },
     { role: 'admin', path: '/Enterprise', visible: false },
-    { role: 'admin', path: '/profile', visible: true },
+    { role: 'admin', path: '/profile', visible: false },
     { role: 'member', path: '/profile', visible: false },
     { role: '', path: '/profile', visible: true },
-  ])('shows the personal balance for $role on $path: $visible', async ({ role, path, visible }) => {
+  ])('shows a wallet for $role on $path: $visible', async ({ role, path, visible }) => {
     auth.user.enterprise_role = role
     const wrapper = await mountHeader(path)
     expect(wrapper.find('[data-tour="header-balance"]').exists()).toBe(visible)
+    if (role === 'owner') expect(wrapper.get('[data-tour="header-balance"]').text()).toContain('enterprise.companyBalance')
     await wrapper.get('[data-tour="header-user-menu"]').trigger('click')
     expect(wrapper.find('[data-tour="header-balance-mobile"]').exists()).toBe(visible)
   })

@@ -501,6 +501,10 @@ func (s *UserService) updateProfile(ctx context.Context, userID int64, req Updat
 	if err != nil {
 		return nil, false, fmt.Errorf("get user: %w", err)
 	}
+	if user.EnterpriseID != 0 && user.EnterpriseRole != EnterpriseOwner &&
+		(req.BalanceNotifyEnabled != nil || req.BalanceNotifyThreshold != nil) {
+		return nil, false, ErrEnterpriseForbidden
+	}
 	cacheChanged := false
 
 	// fields 只登记本次请求真正带上的字段。余额、状态等列不由这里回写，

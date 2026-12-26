@@ -1,5 +1,5 @@
 <template>
-  <section data-testid="profile-overview-hero" class="card idc" :style="user?.enterprise_role === 'member' ? { gridTemplateColumns: 'minmax(0,1fr)' } : undefined">
+  <section data-testid="profile-overview-hero" class="card idc" :style="!showBalance ? { gridTemplateColumns: 'minmax(0,1fr)' } : undefined">
     <div class="id-l">
       <button :title="t('profile.redesign.changeAvatar')" type="button" class="av-lg av-btn" @click="avatarOpen = true"><img :src="avatarUrl" :alt="displayName" /></button>
       <div class="min-w-0">
@@ -8,8 +8,8 @@
         <div v-if="sourceHints.length" class="id-hints"><span v-for="hint in sourceHints" :key="hint.key" class="chip"><Icon name="link" size="xs" />{{ hint.text }}</span></div>
       </div>
     </div>
-    <div v-if="user?.enterprise_role !== 'member'" class="bal" data-testid="profile-overview-metric-balance">
-      <div class="bal-l"><span class="bal-ic"><Icon name="creditCard" size="sm" /></span>{{ t('profile.accountBalance') }}</div>
+    <div v-if="showBalance" class="bal" data-testid="profile-overview-metric-balance">
+      <div class="bal-l"><span class="bal-ic"><Icon name="creditCard" size="sm" /></span>{{ t(user?.enterprise_role === 'owner' ? 'enterprise.balance' : 'profile.accountBalance') }}</div>
       <div class="bal-amt big num"><small>¥</small>{{ formatBalance(user?.balance || 0) }}</div>
       <div class="hero-acts"><router-link v-if="canRecharge" class="btn btn-primary btn-sm" to="/purchase">{{ t('dashboard.quickStart.step2') }}</router-link><slot name="balance-actions" /></div>
     </div>
@@ -77,6 +77,7 @@ const avatarOpen = ref(false)
 const appStore = useAppStore()
 const canRecharge = computed(() => canRechargeBalance(appStore.cachedPublicSettings))
 const { copyToClipboard } = useClipboard()
+const showBalance = computed(() => !props.user?.enterprise_role || props.user.enterprise_role === 'owner')
 const displayName = computed(() => props.user?.username?.trim() || props.user?.email?.trim() || t('profile.user'))
 const primaryEmailDisplay = computed(() => {
   const email = props.user?.email?.trim() || ''

@@ -659,6 +659,17 @@ type mcpOAuthKeyErrorRepo struct {
 
 func (r *mcpOAuthKeyErrorRepo) ClientIDKey(context.Context) ([]byte, error) { return nil, r.err }
 
+func TestEnterpriseMCPPrincipalFollowsAccountConversion(t *testing.T) {
+	f := newMCPOAuthFixture(t)
+	tokens := f.tokens(t)
+	f.u.user.EnterpriseID = f.u.user.ID
+	f.u.user.EnterpriseRole = EnterpriseOwner
+	principal, err := f.s.Authenticate(context.Background(), tokens.AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, f.u.user.ID, principal.EnterpriseID)
+	require.Equal(t, EnterpriseOwner, principal.EnterpriseRole)
+}
+
 func TestMCPOAuthAuthenticateThrottlesLastUsedWrites(t *testing.T) {
 	f := newMCPOAuthFixture(t)
 	tokens := f.tokens(t)

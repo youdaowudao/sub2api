@@ -7,11 +7,17 @@ import Recent from '@/components/user/dashboard/UserDashboardRecentUsage.vue'
 import QuickStart from '@/components/user/dashboard/UserDashboardQuickStart.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 const { trend, models, recent, stats, refreshUser } = vi.hoisted(() => ({ trend: vi.fn(), models: vi.fn(), recent: vi.fn(), stats: vi.fn(), refreshUser: vi.fn() }))
-const testUser = { id: 7, created_at: '2026-10-25T00:00:00Z' }
+const { checkin, platform, summary } = vi.hoisted(() => ({
+  checkin: vi.fn().mockResolvedValue({ enabled: false }),
+  platform: vi.fn().mockResolvedValue({ platform_quotas: [] }),
+  summary: vi.fn(),
+}))
+const testUser: { id: number; created_at: string; enterprise_id?: number; enterprise_role?: string; balance?: number } = { id: 7, created_at: '2026-10-25T00:00:00Z' }
 const testSession = (id: number) => `test.${btoa(JSON.stringify({ user_id: id, sid: `session-${id}` })).replace(/=+$/, '')}.test`
 vi.mock('@/api/usage', () => ({ usageAPI: { getDashboardStats: stats, getDashboardTrend: trend, getDashboardModels: models, getByDateRange: recent } }))
-vi.mock('@/api/checkin', () => ({ checkinAPI: { get: vi.fn().mockResolvedValue({enabled:false}) } }))
-vi.mock('@/api/user', () => ({ getMyPlatformQuotas: vi.fn().mockResolvedValue({ platform_quotas: [] }) }))
+vi.mock('@/api/checkin', () => ({ checkinAPI: { get: checkin } }))
+vi.mock('@/features/enterprise/api', () => ({ enterprise: { summary } }))
+vi.mock('@/api/user', () => ({ getMyPlatformQuotas: platform }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: null, contactInfo: '' }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: testUser, isSimpleMode: false, isAuthenticated: true, isLoggingOut: false, logoutVersion: 0, refreshUser }) }))
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (k: string) => k, locale: ref('en') }) }))
@@ -19,6 +25,7 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 9, 25, 12))
   vi.clearAllMocks()
+  Object.assign(testUser, { enterprise_id: undefined, enterprise_role: undefined, balance: undefined })
   localStorage.setItem('auth_token', testSession(testUser.id))
   refreshUser.mockReset().mockResolvedValue(testUser)
   stats.mockResolvedValue({}); trend.mockResolvedValue({ trend: [] }); models.mockResolvedValue({ models: [] }); recent.mockResolvedValue({ items: [] })
@@ -37,6 +44,45 @@ async function range(w: ReturnType<typeof mount>, start: string, end: string) {
   await picker.get('.date-picker-apply').trigger('click')
 }
 function deferred<T>() { let resolve!: (v: T) => void; let reject!: (e: Error) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b }); return { promise, resolve, reject } }
+describe('enterprise personal dashboard', () => {
+  it.each(['owner', 'admin', 'member'])('shows only the signed-in %s usage with the correct spending card', async role => {
+    Object.assign(testUser, { enterprise_id: 12, enterprise_role: role, balance: role === 'owner' ? 850 : 0 })
+    summary.mockResolvedValue({ name: 'Example', balance: 850, self: { role, total_limit: 200, daily_limit: 15, effective: 4 } })
+    stats.mockResolvedValueOnce({ today_actual_cost: 2.35, today_requests: 9, total_requests: 17 })
+    models.mockResolvedValueOnce({ models: [{ model: 'own-model', total_tokens: 300, requests: 9, cost: 3, actual_cost: 2.35 }] })
+    recent.mockResolvedValueOnce({ items: [log(7)] })
+    const w = await view()
+
+    for (const fetch of [stats, trend, models, recent, platform]) expect(fetch).toHaveBeenCalledOnce()
+    expect(checkin).toHaveBeenCalledTimes(role === 'owner' ? 1 : 0)
+    expect(w.get('.ov').text()).toContain('¥2.35')
+    expect(w.get('.ov').text()).toContain('17')
+    expect(w.getComponent(Recent).text()).toContain('model-7')
+    expect(w.get('.mcard').text()).toContain('own-model')
+    expect(w.get('.ana').text()).toContain('enterprise.selfUsage')
+    expect(w.get('.hero').text().includes('enterprise.manage')).toBe(role !== 'member')
+    expect(w.get('.hero').text()).not.toContain('profile.accountBalance')
+    if (role === 'owner') {
+      expect(summary).not.toHaveBeenCalled()
+      expect(w.get('.hero').text()).toContain('enterprise.balance')
+      expect(w.get('.hero').text()).toContain('850.00')
+    } else {
+      expect(summary).toHaveBeenCalledOnce()
+      expect(w.get('.hero').text()).toContain('enterprise.quota')
+      expect(w.get('.hero').text()).toContain('enterprise.totalLimit')
+      expect(w.get('.hero').text()).toContain('¥200.00')
+      expect(w.get('.hero').text()).toContain('enterprise.dailyLimit')
+      expect(w.get('.hero').text()).toContain('¥15.00')
+      expect(w.get('.hero').text()).not.toContain('850.00')
+      expect(w.getComponent(QuickStart).props('employee')).toBe(true)
+    }
+    await range(w, '2026-10-01', '2026-10-25')
+    await flushPromises()
+    expect(recent).toHaveBeenLastCalledWith('2026-10-01', '2026-10-25')
+    expect(summary).toHaveBeenCalledTimes(role === 'owner' ? 0 : 1)
+  })
+})
+
 describe('user dashboard applied range', () => {
   it('binds usage totals to the account that requested them', async () => {
     stats.mockResolvedValueOnce({ total_requests: 3 })

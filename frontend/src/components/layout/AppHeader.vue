@@ -62,7 +62,7 @@
         <LocaleSwitcher class="header-locale" header-style />
 
         <!-- Subscription Progress (for users with active subscriptions; not mounted at all when the feature is off) -->
-        <SubscriptionProgressMini v-if="user && subscriptionFeatureEnabled" class="header-subscription" />
+        <SubscriptionProgressMini v-if="user && !user.enterprise_role && subscriptionFeatureEnabled" class="header-subscription" />
 
         <slot name="actions" />
 
@@ -86,6 +86,7 @@
             />
           </svg>
           <span class="text-sm font-semibold text-primary-700 dark:text-primary-300">
+            <span v-if="user?.enterprise_role === 'owner'" class="mr-1 font-medium">{{ t('enterprise.companyBalance') }}</span>
             {{ formatHeaderMoney(availableBalance) }}
           </span>
           <span
@@ -157,7 +158,7 @@
               <!-- Balance (mobile only) -->
               <div v-if="showBalance" data-tour="header-balance-mobile" class="border-b border-gray-100 px-4 py-2 dark:border-dark-700 sm:hidden">
                 <div class="text-xs text-gray-500 dark:text-dark-400">
-                  {{ t('common.balance') }}
+                  {{ t(user.enterprise_role === 'owner' ? 'enterprise.balance' : 'common.balance') }}
                 </div>
                 <div class="text-sm font-semibold text-primary-600 dark:text-primary-400">
                   {{ formatHeaderMoney(availableBalance) }}
@@ -308,8 +309,7 @@ const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
 
 const user = computed(() => authStore.user)
-const showBalance = computed(() => !!user.value && user.value.enterprise_role !== 'member'
-  && !(route.name === 'Enterprise' && user.value.enterprise_role === 'admin'))
+const showBalance = computed(() => !!user.value && (!user.value.enterprise_role || user.value.enterprise_role === 'owner'))
 const canvasItems = computed(() => (appStore.cachedPublicSettings?.custom_menu_items ?? [])
   .filter((item) => canvasMenuMode(item, BUILTIN_QUICK_START_MENU_ID) === 'canvas'))
 const hasCanvas = computed(() => authStore.isAuthenticated && canvasItems.value.length > 0)
@@ -405,7 +405,7 @@ const subscriptionFeatureEnabled = computed(() => isFeatureFlagEnabled(FeatureFl
 
 // /purchase 的标题/描述随站点计费模式切换，与 document.title 共用同一解析。
 const routeMetaKeys = computed(() => resolveRouteMetaKeys(route, {
-  billingMode: resolveSiteBillingMode(appStore.cachedPublicSettings),
+  billingMode: authStore.user?.enterprise_role === 'owner' ? 'recharge_only' : resolveSiteBillingMode(appStore.cachedPublicSettings),
 }))
 
 const pageTitle = computed(() => {

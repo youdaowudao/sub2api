@@ -1021,7 +1021,11 @@ router.beforeEach(async (to, _from, next) => {
     next('/profile')
     return
   }
-  if (companyRole === 'member' && ['PurchaseSubscription', 'OrderList', 'Affiliate', 'Redeem'].includes(String(to.name))) {
+  if (companyRole && (to.name === 'Affiliate' || to.name === 'Subscriptions')) {
+    next('/dashboard')
+    return
+  }
+  if ((companyRole === 'admin' || companyRole === 'member') && ['PurchaseSubscription', 'OrderList', 'Redeem'].includes(String(to.name))) {
     next('/dashboard')
     return
   }

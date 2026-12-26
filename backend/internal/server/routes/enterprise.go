@@ -23,9 +23,21 @@ func registerEnterpriseRoutes(group *gin.RouterGroup, h *handler.UserHandler) {
 	enterprise.DELETE("/invitations/:id", h.RevokeEnterpriseInvitation)
 }
 
+// A company has one wallet. Its owner can still use the existing balance
+// and redemption routes until the enterprise finance page is connected.
+func walletFeatures(c *gin.Context) {
+	subject, _ := middleware.GetAuthSubjectFromContext(c)
+	if subject.EnterpriseID != 0 && subject.EnterpriseRole != service.EnterpriseOwner {
+		response.ErrorFrom(c, service.ErrEnterpriseForbidden)
+		c.Abort()
+		return
+	}
+	c.Next()
+}
+
 func personalFeatures(c *gin.Context) {
 	subject, _ := middleware.GetAuthSubjectFromContext(c)
-	if subject.EnterpriseRole == service.EnterpriseMember {
+	if subject.EnterpriseID != 0 {
 		response.ErrorFrom(c, service.ErrEnterpriseForbidden)
 		c.Abort()
 		return

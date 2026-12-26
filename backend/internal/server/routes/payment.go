@@ -44,13 +44,13 @@ func RegisterPaymentRoutes(
 	authenticated.Use(panelRateLimiter.Global())
 	{
 		authenticated.GET("/config", paymentHandler.GetPaymentConfig)
-		authenticated.GET("/checkout-info", paymentHandler.GetCheckoutInfo)
-		authenticated.GET("/plans", paymentHandler.GetPlans)
+		authenticated.GET("/checkout-info", walletFeatures, paymentHandler.GetCheckoutInfo)
+		authenticated.GET("/plans", personalFeatures, paymentHandler.GetPlans)
 		authenticated.GET("/limits", paymentHandler.GetLimits)
 
-		orders := authenticated.Group("/orders")
+		orders := authenticated.Group("/orders", walletFeatures)
 		{
-			orders.POST("", personalFeatures, paymentHandler.CreateOrder)
+			orders.POST("", paymentHandler.CreateOrder)
 			orders.POST("/verify", paymentHandler.VerifyOrder)
 			orders.GET("/my", paymentHandler.GetMyOrders)
 			orders.GET("/:id", paymentHandler.GetOrder)

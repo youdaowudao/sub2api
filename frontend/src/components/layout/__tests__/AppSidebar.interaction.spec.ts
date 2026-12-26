@@ -8,9 +8,9 @@ import zh from '@/i18n/locales/zh'
 import AppSidebar from '../AppSidebar.vue'
 
 const mocks = vi.hoisted(() => ({ rate: vi.fn(), warning: vi.fn(), refreshBatchImageAccess: vi.fn() }))
-const auth = reactive({ isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active' } })
+const auth = reactive({ isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active', enterprise_role: '' } })
 const app = reactive({ sidebarCollapsed: false, mobileOpen: false, sidebarScrollTop: 0, backendModeEnabled: false, publicSettingsLoaded: true,
-  siteName: 'Test', siteLogo: '', siteVersion: '', cachedPublicSettings: { affiliate_enabled: true, redeem_page_enabled: true, custom_menu_items: [] },
+  siteName: 'Test', siteLogo: '', siteVersion: '', cachedPublicSettings: { affiliate_enabled: true, redeem_page_enabled: true, available_channels_enabled: true, custom_menu_items: [] as { id: string; visibility: string; label: string; sort_order: number; icon_svg: string }[] },
   toggleSidebar() { app.sidebarCollapsed = !app.sidebarCollapsed }, setMobileOpen(open: boolean) { app.mobileOpen = open }, showWarning: mocks.warning,
 })
 const admin = { customMenuItems: [], fetch: vi.fn(), paymentEnabled: false }
@@ -24,9 +24,10 @@ enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   setActivePinia(createPinia()); localStorage.clear(); vi.clearAllMocks()
-  auth.isAuthenticated = true; auth.isAdmin = false; auth.isSimpleMode = false; auth.user.id = 1; auth.user.role = 'user'
+  auth.isAuthenticated = true; auth.isAdmin = false; auth.isSimpleMode = false; auth.user.id = 1; auth.user.role = 'user'; auth.user.enterprise_role = ''
   app.sidebarCollapsed = false; app.mobileOpen = false; app.backendModeEnabled = false
   app.cachedPublicSettings.affiliate_enabled = true
+  app.cachedPublicSettings.custom_menu_items = []
   app.cachedPublicSettings.redeem_page_enabled = true
   mocks.rate.mockResolvedValue({ effective_rebate_rate_percent: 10 })
 })
@@ -50,6 +51,21 @@ async function create(initialPath = '/dashboard') {
 }
 
 describe('sidebar referral promotion integration', () => {
+  it.each(['owner', 'admin', 'member'])('keeps own usage and hides personal promotions for %s', async role => {
+    auth.user.enterprise_role = role
+    app.cachedPublicSettings.custom_menu_items = [{ id: 'new-page', visibility: 'user', label: 'New page', sort_order: 0, icon_svg: '' }]
+    const { wrapper } = await create()
+    for (const path of ['/dashboard', '/keys', '/usage', '/my-videos', '/profile', '/available-channels', '/monitor', '/custom/new-page']) {
+      expect(wrapper.find('a[href="' + path + '"]').exists(), path).toBe(true)
+    }
+    expect(wrapper.find('a[href="/enterprise"]').exists()).toBe(role !== 'member')
+    expect(wrapper.find('a[href="/redeem"]').exists()).toBe(role === 'owner')
+    expect(wrapper.find('a[href="/subscriptions"]').exists()).toBe(false)
+    expect(wrapper.find('a[href="/affiliate"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid=affiliate-promo-card]').exists()).toBe(false)
+    expect(mocks.rate).not.toHaveBeenCalled()
+  })
+
   it('keeps folding separate from navigation and preserves the choice through remount', async () => {
     const { wrapper, router } = await create()
     expect(wrapper.get('[data-testid=affiliate-promo-card]').text()).toContain('10%')

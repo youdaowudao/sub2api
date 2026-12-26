@@ -117,12 +117,15 @@ describe('ProfileInfoCard', () => {
     expect(wrapper.get('[data-testid="profile-auth-bindings-panel"]').exists()).toBe(true)
   })
 
-  it('shows the enterprise identity and hides employee balance and recharge controls', () => {
+  it.each(['member', 'admin'] as const)('shows the enterprise identity and hides balance and recharge for %s', role => {
     const wrapper = mount(ProfileInfoCard, {
-      props: { user: createUser({ enterprise_id: 12, enterprise_role: 'member' }) },
+      props: { user: createUser({ enterprise_id: 12, enterprise_role: role }) },
       global: { stubs: { Icon: true } }
     })
     expect(wrapper.text()).toContain('Enterprise User')
+    expect(wrapper.get('[data-testid="profile-overview-metric-member-since"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="profile-basics-panel"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="profile-auth-bindings-panel"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('Personal User')
     expect(wrapper.find('[data-testid="profile-overview-metric-balance"]').exists()).toBe(false)
     expect(wrapper.find('a[href="/purchase"]').exists()).toBe(false)

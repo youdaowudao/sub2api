@@ -126,6 +126,14 @@ describe('feature route guard', () => {
     ['member', '/orders/', '/dashboard'],
     ['member', '/affiliate/', '/dashboard'],
     ['member', '/redeem/', '/dashboard'],
+    ['admin', '/purchase/', '/dashboard'],
+    ['admin', '/orders/', '/dashboard'],
+    ['admin', '/redeem/', '/dashboard'],
+    ['admin', '/affiliate/', '/dashboard'],
+    ['owner', '/affiliate/', '/dashboard'],
+    ['owner', '/subscriptions/', '/dashboard'],
+    ['admin', '/subscriptions/', '/dashboard'],
+    ['member', '/subscriptions/', '/dashboard'],
   ])('redirects %s from %s by matched route', async (role, path, redirect) => {
     authStore.user.enterprise_role = role
     const { navigation, next } = runGuard({}, path)

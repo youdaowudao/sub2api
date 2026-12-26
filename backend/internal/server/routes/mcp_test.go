@@ -136,6 +136,18 @@ func (r *mcpRouteAPIKeyRepo) GetByID(context.Context, int64) (*service.APIKey, e
 	return &service.APIKey{ID: 9, UserID: 7, Name: "owner-key", Key: "must-not-leak", Status: service.StatusActive}, nil
 }
 
+func TestEnterpriseMCPBlocksPersonalSubscriptions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	principal := &service.MCPPrincipal{
+		GrantID: "test", UserID: 7, Role: service.RoleUser, Scope: service.MCPScopeUser, ReadOnly: true,
+		EnterpriseID: 7, EnterpriseRole: service.EnterpriseOwner,
+	}
+	endpoint := newMCPRouteTestEndpoint(mcpRouteHandlers(), principal, nil, middleware.AuditLogMiddleware(mcpRouteNext))
+	result := callMCPRouteTool(t, endpoint, "user_list_subscriptions", map[string]any{})
+	require.True(t, result.Result.IsError)
+	require.Equal(t, http.StatusForbidden, result.Result.Payload.HTTPStatus)
+}
+
 func TestMCPDispatchRetainsRealAPIKeyOwnershipAndAudit(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := mcpRouteHandlers()

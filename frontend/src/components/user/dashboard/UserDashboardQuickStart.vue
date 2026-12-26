@@ -44,18 +44,32 @@
 
     <!-- 三个步骤做成独立小卡片：已完成 / 当前 / 未开始三种状态一眼区分 -->
     <ol class="quick-start-steps qs-steps">
-      <!-- ① 充值 -->
-      <li class="step" :class="stepClass(1, hasBalance)" data-testid="quick-start-step-1">
+      <!-- 员工使用公司额度，第一步直接管理自己的密钥。 -->
+      <li v-if="employee" class="step" :class="stepClass(1, hasKeys)" data-testid="quick-start-step-1">
+        <div class="step-inner">
+          <StepHead :index="1" :done="hasKeys" :active="guideStep === 1" :title="t('dashboard.quickStart.step1')" />
+          <div class="step-body">
+            <p class="step-label">{{ t('dashboard.apiKeys') }}</p>
+            <p class="step-value tabular-nums">{{ totalApiKeys }}</p>
+          </div>
+          <div class="step-foot">
+            <router-link to="/keys" class="btn" :class="hasKeys ? 'btn-secondary' : 'btn-primary'">
+              {{ t(hasKeys ? 'dashboard.quickStart.step1Manage' : 'dashboard.quickStart.step1Action') }}
+            </router-link>
+          </div>
+        </div>
+      </li>
+      <li v-else class="step" :class="stepClass(1, hasBalance)" data-testid="quick-start-step-1">
         <div class="step-inner step2-inner">
           <StepHead :index="1" :done="hasBalance" :active="guideStep === 1" :title="t('dashboard.quickStart.step2')" />
           <div class="step-body">
-            <p class="step-label">{{ t('dashboard.quickStart.step2Label') }}</p>
+            <p class="step-label">{{ t(companyOwner ? 'enterprise.balance' : 'dashboard.quickStart.step2Label') }}</p>
             <p class="step-value tabular-nums" :class="hasBalance ? 'text-emerald-600 dark:text-emerald-400' : ''" data-testid="quick-start-balance">¥{{ balance.toFixed(2) }}</p>
           </div>
           <!-- 指引充值时卡片又窄、一行放不下：「进群领 2 元」排上面、「去充值」排下面，气泡在上方留出的空位里，不压住按钮 -->
-          <div class="step-foot flex-wrap gap-x-3 gap-y-2" :class="{ '!pt-14 step2-foot-guided': guideStep === 1 }">
+          <div class="step-foot flex-wrap gap-x-3 gap-y-2" :class="{ '!pt-14 step2-foot-guided': guideStep === 1 && !companyOwner }">
             <router-link v-if="rechargePath" :to="rechargePath" class="btn" :class="guideStep === 1 ? 'btn-primary' : 'btn-secondary'" data-testid="quick-start-recharge">{{ t('dashboard.quickStart.step2Action') }}</router-link>
-            <span class="relative inline-flex">
+            <span v-if="!companyOwner" class="relative inline-flex">
               <button type="button" class="inline-flex items-center gap-1.5 whitespace-nowrap text-[15px] font-medium text-primary-600 hover:underline dark:text-primary-400" data-testid="quick-start-reward" @click="showQr = true">
                 <img :src="qqGroup.penguinImage" alt="" class="h-4 w-auto" />{{ t('dashboard.quickStart.step2Reward') }}
               </button>
@@ -187,7 +201,7 @@
         <!-- 扫码按钮紧跟群号，放在左边 -->
         <button type="button" class="btn btn-primary" data-testid="quick-start-qq-scan" @click="showQr = true">{{ t('community.scanToJoin') }}</button>
         <span class="flex flex-col gap-0.5 text-sm">
-          <span class="text-gray-500 dark:text-dark-400">{{ t('community.newcomerReward') }}</span>
+          <span v-if="!employee && !companyOwner" class="text-gray-500 dark:text-dark-400">{{ t('community.newcomerReward') }}</span>
           <!-- 求助文案带小企鹅，点了弹出扫码加群 -->
           <button type="button" class="support-link inline-flex" data-testid="quick-start-qq-help" @click="showQr = true">
             <img :src="qqGroup.penguinImage" alt="" class="h-4 w-auto" />{{ t('dashboard.quickStart.qqHelp') }}
@@ -227,6 +241,8 @@ const props = defineProps<{
   totalApiKeys: number
   totalRequests: number
   balance: number
+  employee?: boolean
+  companyOwner?: boolean
 }>()
 
 const { t } = useI18n()
@@ -235,9 +251,13 @@ const showQr = ref(false)
 const showConnectPictures = ref(false)
 const quickStartPanel = ref<HTMLElement | null>(null)
 const keys = ref<ApiKey[]>([])
-const tip = quickStartTips[currentTipIndex()]
+const tip = computed(() => {
+  const tips = props.employee || props.companyOwner ? quickStartTips.filter(item => item.id !== 'invite') : quickStartTips
+  return tips[currentTipIndex(Date.now(), tips.length)]!
+})
 
 const hasBalance = computed(() => props.balance > 0)
+const hasKeys = computed(() => props.totalApiKeys > 0)
 const accountId = computed(() => props.accountId)
 const hasUsage = useQuickImportUsage(accountId, computed(() => (
   (props.statsAccountId === props.accountId && props.totalRequests > 0) || hasUsedQuickImportKey(keys.value, accountId.value)
@@ -281,7 +301,7 @@ watch([showConnectPictures, quickStartPanel], ([open, panel], _, onCleanup) => {
 
 // 沿用已有密钥使用时间作为辅助证据；当前统计或已用标记足够时可跳过列表请求。
 onMounted(async () => {
-  if (hasUsage.value || props.totalApiKeys <= 0) return
+  if (props.employee || hasUsage.value || props.totalApiKeys <= 0) return
   const id = accountId.value
   try {
     const res = await keysAPI.list(1, 100)
@@ -320,7 +340,10 @@ function stepClass(index: number, done: boolean) {
   return { 'step-done': done, 'step-guide': guideStep.value === index, 'step-todo': !done && guideStep.value !== index }
 }
 
-const guideStep = computed<1 | 2 | null>(() => !hasBalance.value ? 1 : !hasUsage.value ? 2 : null)
+const guideStep = computed<1 | 2 | null>(() => {
+  const ready = props.employee ? hasKeys.value : hasBalance.value
+  return !ready ? 1 : !hasUsage.value ? 2 : null
+})
 
 function copyQq() {
   void useClipboard().copyToClipboard(qqGroup.number, t('community.copied'))

@@ -722,6 +722,7 @@ const flagRedeemPage = makeSidebarFlag(FeatureFlags.redeemPage)
 
 // 购买入口文案随站点计费模式切换：仅充值 → 「充值」，仅订阅 → 「订阅」，否则「充值/订阅」。
 const purchaseNavLabel = computed(() => {
+  if (authStore.user?.enterprise_role === 'owner') return t('nav.recharge')
   switch (resolveSiteBillingMode(appStore.cachedPublicSettings)) {
     case 'recharge_only':
       return t('nav.recharge')
@@ -775,7 +776,12 @@ function buildSelfNavItems(): NavItem[] {
     })),
     ...pluginEntries.forMount('user').map((entry): NavItem => ({ path: pluginEntryPath(entry), label: entry.label, icon: PluginIcon })),
   ]
-  return items.filter(item => authStore.user?.enterprise_role !== 'member' || !['/purchase', '/orders', '/affiliate', '/redeem'].includes(item.path))
+  const role = authStore.user?.enterprise_role
+  if (!role) return items
+  return items.filter(item => {
+    if (item.path === '/affiliate' || item.path === '/subscriptions') return false
+    return role === 'owner' || !['/purchase', '/orders', '/redeem'].includes(item.path)
+  })
 }
 
 // finalizeNav 合并三重过滤：featureFlag 过滤 + simple 模式过滤。

@@ -100,15 +100,23 @@ describe('ProfileView', () => {
     await flushPromises()
     expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
     expect(wrapper.text()).not.toContain('enterprise.account')
+    expect(wrapper.text()).toContain('profile.redesign.checkin')
+    expect(wrapper.text()).toContain('profile.redesign.recharge')
+    expect(getCheckin).toHaveBeenCalledOnce()
   })
 
-  it('redirects the employee from old tabs without fetching check-in or recharge data', async () => {
-    reactiveAuth.user = { ...reactiveAuth.user, enterprise_id: 2, enterprise_role: 'member' }
+  it.each(['admin', 'member'])('redirects %s from old tabs without fetching check-in or recharge data', async role => {
+    reactiveAuth.user = { ...reactiveAuth.user, enterprise_id: 2, enterprise_role: role }
     route.query = { tab: 'recharge' }
     const wrapper = mount(ProfileView, { global: { stubs: shellStubs } })
     await flushPromises()
     expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
     expect(wrapper.text()).not.toContain('profile.redesign.recharge')
+    await wrapper.get('[role=tab]:last-child').trigger('click')
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.security')
+    expect(wrapper.find('profile-password-form-stub').exists()).toBe(true)
+    expect(wrapper.find('profile-totp-card-stub').exists()).toBe(true)
+    expect(wrapper.find('profile-passkey-card-stub').exists()).toBe(true)
     expect(getCheckin).not.toHaveBeenCalled()
     expect(getHistory).not.toHaveBeenCalled()
     route.query = { tab: 'checkin' }
