@@ -2,10 +2,29 @@ package service
 
 import (
 	"errors"
+	"math"
 	"time"
 
 	"github.com/shopspring/decimal"
 )
+
+// The gateway sums float64 components. The next representable float after
+// 0.06 is 0.060000000000000005: blindly rounding that up would transfer an
+// extra 0.00000001 from the owner. Snap only that adjacent float at a positive
+// ledger boundary. Real fractions (including a first sub-unit) still round up.
+func roundPartnerPurchase(value decimal.Decimal) decimal.Decimal {
+	lower := value.Truncate(UsageBillingMonetaryScale)
+	if value.Equal(lower) {
+		return lower
+	}
+	if lower.IsPositive() {
+		edge := math.Nextafter(lower.InexactFloat64(), math.Inf(1))
+		if value.LessThanOrEqual(decimal.NewFromFloat(edge)) {
+			return lower
+		}
+	}
+	return value.RoundCeil(UsageBillingMonetaryScale)
+}
 
 // Use the same request-time cost components as the main gateway. In particular,
 // a zero media purchase is valid even when a fixed markup makes the sale positive.
@@ -52,7 +71,7 @@ func pinPartnerCharge(k *APIKey, cost *CostBreakdown, at time.Time, image, video
 		text = text.Mul(decimal.NewFromFloat(g.PeakMultiplierAt(at)))
 	}
 	total := text.Add(search).Mul(q.Purchase).Add(imageBase.Mul(imageBuy)).Add(videoBase.Mul(videoBuy))
-	cost.partnerBill = &PartnerBilling{SiteID: q.SiteID, Wholesale: total.RoundCeil(UsageBillingMonetaryScale)}
+	cost.partnerBill = &PartnerBilling{SiteID: q.SiteID, Wholesale: roundPartnerPurchase(total)}
 	return nil
 }
 
@@ -61,7 +80,7 @@ func partnerMediaBill(siteID int64, base, purchase float64) *PartnerBilling {
 		return nil
 	}
 	amount := decimal.NewFromFloat(base).Mul(decimal.NewFromFloat(purchase))
-	return &PartnerBilling{SiteID: siteID, Wholesale: amount.RoundCeil(UsageBillingMonetaryScale)}
+	return &PartnerBilling{SiteID: siteID, Wholesale: roundPartnerPurchase(amount)}
 }
 
 func partnerVideoPurchase(g *Group) float64 {

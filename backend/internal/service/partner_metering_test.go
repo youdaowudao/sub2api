@@ -105,3 +105,24 @@ func TestPartnerBatchCaptureOnlyCountsCompletedImages(t *testing.T) {
 	job.PartnerSiteID = 0
 	capture(nil)
 }
+
+func TestPartnerRetailTokenBoundary(t *testing.T) {
+	input, output := 0.000003, 0.000015
+	base := 10000*input + 2000*output
+	require.Greater(t, base, 0.06)
+	quote := &PartnerQuote{SiteID: 17, GroupID: 71, Purchase: decimal.NewFromInt(1)}
+	group := &Group{ID: 71, PartnerQuote: quote, RateMultiplier: 1.5}
+	apiKey := &APIKey{PartnerSiteID: 17, Group: group, GroupID: &group.ID}
+	cost := &CostBreakdown{TotalCost: base, ActualCost: base * group.RateMultiplier}
+	require.NoError(t, pinPartnerCharge(apiKey, cost, time.Time{}, false, false))
+	require.NotNil(t, cost.partnerBill)
+	charge := PartnerCharge{Due: decimal.NewFromFloat(QuantizeUsageBillingAmount(cost.ActualCost)), Wholesale: cost.partnerBill.Wholesale}
+	split, err := charge.Settle(decimal.NewFromInt(10), decimal.Zero)
+	require.NoError(t, err)
+	require.Equal(t, "0.09", split.Paid.String())
+	require.Equal(t, "0.06", split.Main.String())
+	require.Equal(t, "0.03", split.Owner.String())
+	require.Equal(t, "0.06", partnerMediaBill(17, base, 1).Wholesale.String())
+	require.Equal(t, "0.06000001", partnerMediaBill(17, 0.060000001, 1).Wholesale.String())
+	require.Equal(t, "0.00000001", partnerMediaBill(17, 0.0000000001, 1).Wholesale.String())
+}
