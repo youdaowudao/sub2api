@@ -28,15 +28,16 @@ func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
 }
 
 type APIKey struct {
-	PartnerSiteID int64 `json:"-"`
-	ID            int64
-	UserID        int64
-	Key           string
-	Name          string
-	GroupID       *int64
-	Status        string
-	IPWhitelist   []string
-	IPBlacklist   []string
+	PartnerRevision int64 `json:"-"`
+	PartnerSiteID   int64 `json:"-"`
+	ID              int64
+	UserID          int64
+	Key             string
+	Name            string
+	GroupID         *int64
+	Status          string
+	IPWhitelist     []string
+	IPBlacklist     []string
 	// 预编译的 IP 规则，用于认证热路径避免重复 ParseIP/ParseCIDR。
 	CompiledIPWhitelist *ip.CompiledIPRules `json:"-"`
 	CompiledIPBlacklist *ip.CompiledIPRules `json:"-"`

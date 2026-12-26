@@ -246,6 +246,7 @@ export default {
     importDesktopOnly: '一键导入需在电脑上操作。',
     importOpenAssistantFirst: '请先打开接入助手。',
     importAntigravityAssistantHint: '请从群文件下载并打开新版接入助手，再导入 Antigravity（App 2.15 或更高版本）。',
+    partnerImportUnavailable: '当前助手只能连接主站。点击「使用」查看本站配置。',
     importChanged: '密钥或导入目标已变化，本次未打开助手。请刷新页面，确认目标后重试。',
     importCheckFailed: '暂时无法核对密钥和导入目标，本次未打开助手。请刷新页面后重试。',
     importToClaudeHint: '一键导入 Claude（需要 Windows 版 UseGoodAI 接入助手）',

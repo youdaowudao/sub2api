@@ -491,6 +491,9 @@ func (s *APIKeyService) incrementAPIKeyErrorCount(ctx context.Context, userID in
 // 对于订阅类型分组：检查用户是否有有效订阅
 // 对于标准类型分组：使用原有的 AllowedGroups 和 IsExclusive 逻辑
 func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group *Group) bool {
+	if PartnerSiteID(ctx) != 0 {
+		return group.OfferedToPartner(ctx)
+	}
 	// 订阅类型分组：需要有效订阅
 	if group.IsSubscriptionType() {
 		_, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, user.ID, group.ID)
@@ -526,6 +529,11 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 	}
 
 	// 验证分组权限（如果指定了分组）
+	if PartnerSiteID(ctx) > 0 && req.GroupID == nil {
+		// These sites sell per-group tariffs. An unbound key has no site quote.
+		return nil, ErrGroupNotAllowed
+	}
+	var chosen *Group
 	if req.GroupID != nil {
 		group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
 		if err != nil {
@@ -535,6 +543,9 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		// 检查用户是否可以绑定该分组
 		if !s.canUserBindGroup(ctx, user, group) {
 			return nil, ErrGroupNotAllowed
+		}
+		if PartnerSiteID(ctx) != 0 {
+			chosen = group
 		}
 	}
 
@@ -616,6 +627,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 	}
 
 	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+	apiKey.Group = chosen
 	s.compileAPIKeyIPRules(apiKey)
 
 	return apiKey, nil
@@ -766,7 +778,16 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 	if k == nil || k.PartnerSiteID != PartnerSiteID(ctx) {
 		return nil, ErrAPIKeyNotFound
 	}
+	if host := PartnerFromContext(ctx); host != nil && (k.PartnerRevision != host.PriceRevision || !k.Group.OfferedToPartner(ctx) || k.GroupID == nil || k.Group.ID != *k.GroupID) {
+		return nil, ErrAPIKeyNotFound
+	}
 	return k, nil
+}
+
+func currentPartnerEntry(ctx context.Context, entry *APIKeyAuthCacheEntry) bool {
+	h := PartnerFromContext(ctx)
+	return h == nil || entry == nil || entry.Snapshot == nil || entry.Snapshot.PartnerSiteID != h.ID ||
+		entry.Snapshot.PartnerRevision == h.PriceRevision
 }
 
 func (s *APIKeyService) lookupKey(ctx context.Context, key string) (*APIKey, error) {
@@ -777,7 +798,7 @@ func (s *APIKeyService) lookupKey(ctx context.Context, key string) (*APIKey, err
 	}
 	cacheKey := s.authCacheKey(key)
 
-	if entry, ok := s.getAuthCacheEntry(ctx, cacheKey); ok {
+	if entry, ok := s.getAuthCacheEntry(ctx, cacheKey); ok && currentPartnerEntry(ctx, entry) {
 		if apiKey, used, err := s.applyAuthCacheEntry(key, entry); used {
 			if err != nil {
 				return nil, fmt.Errorf("get api key: %w", err)
@@ -788,7 +809,13 @@ func (s *APIKeyService) lookupKey(ctx context.Context, key string) (*APIKey, err
 	}
 
 	if s.authCfg.singleflight {
-		value, err, _ := s.authGroup.Do(cacheKey, func() (any, error) {
+		// A foreign cold lookup has no owner quote. Never let such a flight
+		// answer a simultaneous request on the correct customer host.
+		flightKey := cacheKey
+		if site := PartnerFromContext(ctx); site != nil {
+			flightKey = fmt.Sprintf("%s:%d:%d", cacheKey, site.ID, site.PriceRevision)
+		}
+		value, err, _ := s.authGroup.Do(flightKey, func() (any, error) {
 			return s.loadAuthCacheEntry(ctx, key, cacheKey)
 		})
 		if err != nil {
@@ -884,6 +911,9 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		}
 
 		apiKey.GroupID = req.GroupID
+		if PartnerSiteID(ctx) > 0 {
+			apiKey.Group = group
+		}
 		fields.GroupID = true
 	}
 
@@ -1110,6 +1140,19 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
 
+	if PartnerSiteID(ctx) != 0 {
+		// Registration intentionally blocks generic public groups. Only a
+		// repository-authorized site offer replaces that main-site entitlement.
+		offers := make([]Group, 0, len(allGroups))
+		for i := range allGroups {
+			if allGroups[i].OfferedToPartner(ctx) {
+				offers = append(offers, allGroups[i])
+			}
+		}
+		sort.SliceStable(offers, func(i, j int) bool { return offers[i].SortOrder < offers[j].SortOrder })
+		return offers, nil
+	}
+
 	// 获取用户的所有有效订阅
 	activeSubscriptions, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
 	if err != nil {
@@ -1182,6 +1225,10 @@ func (s *APIKeyService) GetUserGroupVisibilityFromAuth(ctx context.Context, user
 // GetUserGroupRates 获取用户的专属分组倍率配置
 // 返回 map[groupID]rateMultiplier
 func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (map[int64]float64, error) {
+	// Personal main-account discounts must not override the quoted sales.
+	if PartnerSiteID(ctx) != 0 {
+		return map[int64]float64{}, nil
+	}
 	if s.userGroupRateRepo == nil {
 		return nil, nil
 	}

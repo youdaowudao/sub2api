@@ -149,6 +149,7 @@ func (r *partnerRepository) UpdateBrand(ctx context.Context, ownerID int64, name
 func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*service.PartnerHost, error) {
 	const query = `SELECT s.id,s.owner_id,u.email, s.name,s.logo,d.hostname,s.brand,s.registration,
         s.state='active' AND d.active AND u.status='active' AND u.partner_site_id IS NULL AND u.deleted_at IS NULL,
+        COALESCE((SELECT id FROM partner_events WHERE site_id=s.id AND action='groups' ORDER BY id DESC LIMIT 1),0),
         COALESCE((SELECT value FROM settings WHERE key=$2),'')
         FROM partner_domains d
         JOIN partner_sites s ON s.id=d.site_id
@@ -158,7 +159,7 @@ func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*s
 	var brand, registration []byte
 	var policy string
 	var allowed bool
-	err := scanSingleRow(ctx, r.client, query, []any{host, service.SettingKeyPartnerPolicy}, &site.ID, &site.OwnerID, &site.OwnerEmail, &site.Name, &site.Logo, &site.Host, &brand, &registration, &allowed, &policy)
+	err := scanSingleRow(ctx, r.client, query, []any{host, service.SettingKeyPartnerPolicy}, &site.ID, &site.OwnerID, &site.OwnerEmail, &site.Name, &site.Logo, &site.Host, &brand, &registration, &allowed, &site.PriceRevision, &policy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrPartnerSiteNotFound
 	}

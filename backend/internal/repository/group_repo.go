@@ -291,11 +291,17 @@ func (r *groupRepository) GetByID(ctx context.Context, id int64) (*service.Group
 
 func (r *groupRepository) GetByIDLite(ctx context.Context, id int64) (*service.Group, error) {
 	// AccountCount is intentionally not loaded here; use GetByID when needed.
-	m, err := withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.IDEQ(id))).Only(ctx)
+	m, err := withPartnerOffer(ctx, withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.IDEQ(id)))).Only(ctx)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrGroupNotFound, nil)
 	}
-	out := groupEntityToService(m)
+	out, err := customerPartnerGroup(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return nil, service.ErrGroupNotAllowed
+	}
 	captureVideoQuoteGroup(ctx, m, out)
 	return out, nil
 }
@@ -758,7 +764,7 @@ func groupListOrder(params pagination.PaginationParams) []func(*entsql.Selector)
 }
 
 func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, error) {
-	groups, err := withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.StatusEQ(service.StatusActive)).Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID))).All(ctx)
+	groups, err := withPartnerOffer(ctx, withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.StatusEQ(service.StatusActive)).Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)))).All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -766,12 +772,21 @@ func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, erro
 	groupIDs := make([]int64, 0, len(groups))
 	outGroups := make([]service.Group, 0, len(groups))
 	for i := range groups {
-		g := groupEntityToService(groups[i])
+		g, err := customerPartnerGroup(ctx, groups[i])
+		if err != nil {
+			return nil, err
+		}
+		if g == nil {
+			continue
+		}
 		captureVideoQuoteGroup(ctx, groups[i], g)
 		outGroups = append(outGroups, *g)
 		groupIDs = append(groupIDs, g.ID)
 	}
 
+	if service.PartnerSiteID(ctx) > 0 {
+		return outGroups, nil
+	}
 	counts, err := r.loadAccountCounts(ctx, groupIDs)
 	if err == nil {
 		for i := range outGroups {

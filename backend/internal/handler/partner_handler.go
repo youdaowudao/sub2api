@@ -99,7 +99,9 @@ func (h *UserHandler) ResolvePartner(c *gin.Context) {
 		"/api/v1/user/account-bindings/email/send-code", "/api/v1/user/account-bindings/email",
 		"/api/v1/user/profile", "/api/v1/user/password", "/api/v1/user",
 		"/api/v1/user/totp/status", "/api/v1/user/totp/verification-method",
-		"/api/v1/user/totp/setup", "/api/v1/user/totp/enable", "/api/v1/user/totp/disable", "/api/v1/user/totp/step-up":
+		"/api/v1/user/totp/setup", "/api/v1/user/totp/enable", "/api/v1/user/totp/disable", "/api/v1/user/totp/step-up",
+		"/api/v1/keys", "/api/v1/keys/:id", "/api/v1/groups/available", "/api/v1/groups/rates",
+		"/api/v1/usage/dashboard/api-keys-usage":
 	default:
 		c.AbortWithStatus(http.StatusNotFound)
 	}

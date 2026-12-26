@@ -92,7 +92,7 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 	m, err := r.activeQuery().
 		Where(apikey.IDEQ(id)).
 		WithUser().
-		WithGroup().
+		WithGroup(withKeyListOffer(ctx)).
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
@@ -100,7 +100,7 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	return customerKey(ctx, m)
 }
 
 // GetKeyAndOwnerID 根据 API Key ID 获取其 key 与所有者（用户）ID。
@@ -191,6 +191,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 			})
 		}).
 		WithGroup(func(q *dbent.GroupQuery) {
+			withPartnerOffer(ctx, q)
 			q.Select(
 				group.FieldID,
 				group.FieldName,
@@ -277,6 +278,13 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 			return nil, fmt.Errorf("invalid user site projection type %T", value)
 		}
 		keyInfo.PartnerSiteID = id
+		if site := service.PartnerFromContext(ctx); site != nil && id == site.ID {
+			keyInfo.PartnerRevision = site.PriceRevision
+			keyInfo.Group, err = customerPartnerGroup(ctx, m.Edges.Group)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	return keyInfo, nil
 }
@@ -503,7 +511,7 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 	}
 
 	keysQuery := q.
-		WithGroup().
+		WithGroup(withKeyListOffer(ctx)).
 		Offset(params.Offset()).
 		Limit(params.Limit())
 	for _, order := range apiKeyListOrder(params) {
@@ -517,7 +525,11 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 
 	outKeys := make([]service.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+		item, err := customerKey(ctx, keys[i])
+		if err != nil {
+			return nil, nil, err
+		}
+		outKeys = append(outKeys, *item)
 	}
 	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, nil, err
@@ -528,7 +540,7 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 
 func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, filters service.APIKeyListFilters) ([]service.APIKey, error) {
 	keys, err := r.apiKeyListByUserIDQuery(userID, filters).
-		WithGroup().
+		WithGroup(withKeyListOffer(ctx)).
 		Order(dbent.Asc(apikey.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -537,7 +549,11 @@ func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, fi
 
 	outKeys := make([]service.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+		item, err := customerKey(ctx, keys[i])
+		if err != nil {
+			return nil, err
+		}
+		outKeys = append(outKeys, *item)
 	}
 	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, err

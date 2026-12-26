@@ -739,6 +739,16 @@ describe('user KeysView column settings', () => {
     }
   )
 
+  it('keeps local configuration available without passing partner credentials to the old helper', async () => {
+    getPublicSettings.mockResolvedValue({ partner_customer: true })
+    listKeys.mockResolvedValueOnce({ items: [antigravityKey()], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-testid="codex-import"]').exists()).toBe(false)
+    expect(wrapper.find('[data-tour="key-use"]').exists()).toBe(true)
+    expect(wrapper.find('[data-tour="key-ccs"]').exists()).toBe(false)
+  })
+
+
   it('shows the real destination and launches the right protocol for all supported group types', async () => {
     const row = (id: number, platform: string | null, status = 'active', allowImage = false) => ({
       ...createApiKey(),

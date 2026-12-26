@@ -534,6 +534,11 @@ func apiKeyBalanceBelowAuthThreshold(balance float64, _ *config.Config) bool {
 }
 
 func validateAPIKeyGroupAllowed(apiKey *service.APIKey) bool {
+	if apiKey != nil && apiKey.PartnerSiteID != 0 {
+		return apiKey.User != nil && apiKey.GroupID != nil && apiKey.Group != nil && apiKey.Group.ID == *apiKey.GroupID &&
+			apiKey.Group.PartnerQuote != nil && apiKey.Group.PartnerQuote.SiteID == apiKey.PartnerSiteID &&
+			apiKey.Group.PartnerQuote.GroupID == apiKey.Group.ID && apiKey.Group.IsActive()
+	}
 	if apiKey == nil || apiKey.GroupID == nil || apiKey.User == nil || apiKey.Group == nil {
 		return true
 	}

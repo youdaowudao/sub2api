@@ -414,6 +414,7 @@
               </div>
                 <button
                   data-tour="key-use"
+                  :title="publicSettings?.partner_customer ? t('keys.partnerImportUnavailable') : undefined"
                   @click="openUseKeyModal(row)"
                   class="key-action hover:bg-green-50 hover:text-green-600 dark:hover:bg-green-900/20 dark:hover:text-green-400"
                 >
@@ -421,7 +422,7 @@
                   <span>{{ t('keys.useKey') }}</span>
                 </button>
                 <button
-                  v-if="!publicSettings?.hide_ccs_import_button"
+                  v-if="!appStore.cachedPublicSettings?.partner_customer && !publicSettings?.partner_customer && !publicSettings?.hide_ccs_import_button"
                   data-tour="key-ccs"
                   @click="importToCcswitch(row)"
                   :title="t('keys.importToCcSwitchHint')"
@@ -1452,6 +1453,7 @@ const hasUsedImport = useQuickImportUsage(accountId, computed(() => hasUsedQuick
 const importReminder = computed(() => `${t('keys.importDesktopOnly')} ${t('keys.importOpenAssistantFirst')}`)
 
 function canImportKey(key: ApiKey) {
+  if (appStore.cachedPublicSettings?.partner_customer || publicSettings.value?.partner_customer) return false
   return canQuickImport(key.group, publicSettings.value?.quick_import_image_group_id) && isImportableKey(key)
 }
 

@@ -42,6 +42,11 @@ const buttonLabel = computed(() => {
 })
 
 async function launch() {
+  // The installed helper treats even an offline link as a main-site import.
+  if (appStore.cachedPublicSettings?.partner_customer) {
+    appStore.showError(t('keys.partnerImportUnavailable'))
+    return
+  }
   const selected = props.apiKey
   if (!selected?.key) {
     emit('missing-key')

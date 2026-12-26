@@ -9,6 +9,7 @@ import (
 )
 
 type PartnerHost struct {
+	PriceRevision      int64
 	verificationCipher SecretEncryptor
 	ID                 int64
 	OwnerID            int64

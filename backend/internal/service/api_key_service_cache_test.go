@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/shopspring/decimal"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -718,7 +719,12 @@ func TestPartnerKeySiteScope(t *testing.T) {
 			var reads int
 			repo := &authRepoStub{getByKeyForAuth: func(ctx context.Context, key string) (*APIKey, error) {
 				reads++
-				return &APIKey{ID: 9, UserID: 42, User: &User{ID: 42}, PartnerSiteID: tc.site}, nil
+				k := &APIKey{ID: 9, UserID: 42, User: &User{ID: 42}, PartnerSiteID: tc.site}
+				if tc.site > 0 {
+					g := &Group{ID: 30, Status: StatusActive, PartnerQuote: &PartnerQuote{SiteID: tc.site, GroupID: 30}}
+					k.Group, k.GroupID = g, &g.ID
+				}
+				return k, nil
 			}}
 			cfg := &config.Config{APIKeyAuth: config.APIKeyAuthCacheConfig{L1Size: 100, L1TTLSeconds: 60}}
 			svc := NewAPIKeyService(repo, nil, nil, nil, nil, &authCacheStub{}, cfg)
@@ -736,7 +742,45 @@ func TestPartnerKeySiteScope(t *testing.T) {
 				}
 				svc.authCacheL1.Wait()
 			}
-			require.Equal(t, 1, reads)
+			// A foreign host cannot supply the site's quote. After that cold
+			// miss only the owner's first request needs to load it.
+			wantReads := 1
+			if tc.site != 0 {
+				wantReads++
+			}
+			require.Equal(t, wantReads, reads)
 		})
+	}
+}
+
+func TestPartnerAuthRepricesAfterOwnerSave(t *testing.T) {
+	host := &PartnerHost{ID: 57}
+	ctx := WithPartnerHost(context.Background(), host)
+	hits := 0
+	repo := &authRepoStub{getByKeyForAuth: func(ctx context.Context, key string) (*APIKey, error) {
+		hits++
+		offer := PartnerGroupRow{PartnerGroupEdit: PartnerGroupEdit{GroupID: 71, Enabled: hits < 3, Mode: PartnerPricePercent, Amount: decimal.NewFromInt(int64(hits))}}
+		group, err := PublicPartnerGroup(ctx, offer, &Group{ID: 71, Status: StatusActive, RateMultiplier: 1})
+		if err != nil && hits < 3 {
+			return nil, err
+		}
+		gid := int64(71)
+		return &APIKey{ID: 9, UserID: 42, User: &User{ID: 42}, PartnerSiteID: 57, PartnerRevision: PartnerFromContext(ctx).PriceRevision, Group: group, GroupID: &gid}, nil
+	}}
+	cfg := &config.Config{APIKeyAuth: config.APIKeyAuthCacheConfig{L1Size: 100, L1TTLSeconds: 60}}
+	svc := NewAPIKeyService(repo, nil, nil, nil, nil, &authCacheStub{}, cfg)
+	t.Cleanup(svc.authCacheL1.Close)
+	const fixture = "synthetic-customer-offer"
+	for _, generation := range []int64{0, 0, 1, 1, 2, 2} {
+		scope := WithPartnerHost(ctx, &PartnerHost{ID: 57, PriceRevision: generation})
+		k, err := svc.GetByKey(scope, fixture)
+		if generation < 2 {
+			require.NoError(t, err)
+			require.Equal(t, float64(2+generation), k.Group.RateMultiplier)
+		} else {
+			require.ErrorIs(t, err, ErrAPIKeyNotFound)
+		}
+		svc.authCacheL1.Wait()
+		require.Equal(t, int(generation)+1, hits)
 	}
 }
