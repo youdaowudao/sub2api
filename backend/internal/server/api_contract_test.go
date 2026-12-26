@@ -1253,7 +1253,7 @@ func TestAPIContracts(t *testing.T) {
 					"site_logo": "",
 					"site_brand": null,
 					"partner_policy": {"enabled":false,"min_recharge":100,"min_days":15},
-					"site_subtitle": "Subscription to API Conversion Platform",
+					"site_subtitle": "",
 					"api_base_url": "",
 					"api_key_acl_trust_forwarded_ip": false,
 					"forwarded_client_ip_headers": [],
