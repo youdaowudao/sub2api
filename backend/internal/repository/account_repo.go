@@ -2914,6 +2914,34 @@ func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, id int
 	return true, nil
 }
 
+// ClearAnthropicOAuthRateLimitIfObserved clears exactly the Anthropic OAuth
+// account-level rate-limit generation observed by a successful usage refresh.
+func (r *accountRepository) ClearAnthropicOAuthRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+	updated, err := r.client.Account.Update().
+		Where(
+			dbaccount.IDEQ(id),
+			dbaccount.PlatformEQ(service.PlatformAnthropic),
+			dbaccount.TypeEQ(service.AccountTypeOAuth),
+			dbaccount.RateLimitedAtEQ(observedLimitedAt),
+			dbaccount.RateLimitResetAtEQ(observedResetAt),
+		).
+		ClearRateLimitedAt().
+		ClearRateLimitResetAt().
+		Save(ctx)
+	if err != nil {
+		return false, err
+	}
+	if updated == 0 {
+		r.syncSchedulerAccountSnapshot(ctx, id)
+		return false, nil
+	}
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue Anthropic rate-limit clear failed: account=%d err=%v", id, err)
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	return true, nil
+}
+
 // SetRateLimitedIfUnchanged atomically applies a rate-limit reset only while the
 // account still carries exactly the generation the caller observed: its
 // UpdatedAt row version, its RateLimitedAt and its RateLimitResetAt (nil means
@@ -2970,6 +2998,16 @@ func (r *accountRepository) SetRateLimitedIfUnchanged(
 }
 
 func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, scope string, resetAt time.Time, reason ...string) error {
+	return r.setModelRateLimit(ctx, id, scope, resetAt, false, reason...)
+}
+
+// SetModelRateLimitIfLater 只在缺少上游重置时间时使用。比较和写入共用行锁，
+// 并发请求已写入更长冷却时跳过写入及对应的调度刷新。
+func (r *accountRepository) SetModelRateLimitIfLater(ctx context.Context, id int64, scope string, resetAt time.Time, reason ...string) error {
+	return r.setModelRateLimit(ctx, id, scope, resetAt, true, reason...)
+}
+
+func (r *accountRepository) setModelRateLimit(ctx context.Context, id int64, scope string, resetAt time.Time, extendOnly bool, reason ...string) error {
 	if scope == "" {
 		return nil
 	}
@@ -2989,9 +3027,7 @@ func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, sco
 	}
 
 	client := clientFromContext(ctx, r.client)
-	result, err := client.ExecContext(
-		ctx,
-		`UPDATE accounts SET 
+	query := `UPDATE accounts SET
 			extra = jsonb_set(
 				jsonb_set(COALESCE(extra, '{}'::jsonb), '{model_rate_limits}'::text[], COALESCE(extra->'model_rate_limits', '{}'::jsonb), true),
 				ARRAY['model_rate_limits', $1]::text[],
@@ -2999,11 +3035,14 @@ func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, sco
 				true
 			),
 			updated_at = NOW()
-		WHERE id = $3 AND deleted_at IS NULL`,
-		scope,
-		raw,
-		id,
-	)
+		WHERE id = $3 AND deleted_at IS NULL`
+	args := []any{scope, raw, id}
+	if extendOnly {
+		query += `
+			AND COALESCE(NULLIF(extra #>> ARRAY['model_rate_limits', $1, 'rate_limit_reset_at']::text[], '')::timestamptz, '-infinity'::timestamptz) < $4`
+		args = append(args, resetAt.UTC().Truncate(time.Second))
+	}
+	result, err := client.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -3013,6 +3052,9 @@ func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, sco
 		return err
 	}
 	if affected == 0 {
+		if extendOnly {
+			return nil
+		}
 		return service.ErrAccountNotFound
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {

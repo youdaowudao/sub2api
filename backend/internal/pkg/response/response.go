@@ -23,11 +23,12 @@ type Response struct {
 
 // PaginatedData 分页数据格式（匹配前端期望）
 type PaginatedData struct {
-	Items    any   `json:"items"`
-	Total    int64 `json:"total"`
-	Page     int   `json:"page"`
-	PageSize int   `json:"page_size"`
-	Pages    int   `json:"pages"`
+	Items             any   `json:"items"`
+	Total             int64 `json:"total"`
+	Page              int   `json:"page"`
+	PageSize          int   `json:"page_size"`
+	Pages             int   `json:"pages"`
+	TotalIsLowerBound bool  `json:"total_is_lower_bound,omitempty"`
 }
 
 // Success 返回成功响应

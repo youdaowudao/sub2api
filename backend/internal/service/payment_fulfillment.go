@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/shopspring/decimal"
 )
 
 // ErrOrderNotFound is returned by HandlePaymentNotification when the webhook
@@ -32,14 +33,20 @@ var ErrOrderNotFound = errors.New("payment order not found")
 const paymentFulfillmentLeaseDuration = 5 * time.Minute
 
 type paymentFulfillmentLease struct {
-	version time.Time
+	version   time.Time
+	completed bool // Only the owner whose conditional COMPLETED update won.
 }
 
 // --- Payment Notification & Fulfillment ---
 
 func (s *PaymentService) HandlePaymentNotification(ctx context.Context, n *payment.PaymentNotification, pk string) error {
+	_, err := s.handlePaymentNotification(ctx, n, pk)
+	return err
+}
+
+func (s *PaymentService) handlePaymentNotification(ctx context.Context, n *payment.PaymentNotification, pk string) (bool, error) {
 	if n.Status != payment.NotificationStatusSuccess {
-		return nil
+		return false, nil
 	}
 	// Look up order by out_trade_no (the external order ID we sent to the provider)
 	order, err := s.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNo(n.OrderID)).Only(ctx)
@@ -50,9 +57,9 @@ func (s *PaymentService) HandlePaymentNotification(ctx context.Context, n *payme
 			return s.confirmPayment(ctx, oid, n.TradeNo, n.Amount, pk, n.Metadata)
 		}
 		if dbent.IsNotFound(err) {
-			return fmt.Errorf("%w: out_trade_no=%s", ErrOrderNotFound, n.OrderID)
+			return false, fmt.Errorf("%w: out_trade_no=%s", ErrOrderNotFound, n.OrderID)
 		}
-		return fmt.Errorf("lookup order failed for out_trade_no %s: %w", n.OrderID, err)
+		return false, fmt.Errorf("lookup order failed for out_trade_no %s: %w", n.OrderID, err)
 	}
 	return s.confirmPayment(ctx, order.ID, n.TradeNo, n.Amount, pk, n.Metadata)
 }
@@ -103,11 +110,11 @@ func parseLegacyPaymentOrderID(orderID string, lookupErr error) (int64, bool) {
 	return oid, true
 }
 
-func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo string, paid float64, pk string, metadata map[string]string) error {
+func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo string, paid float64, pk string, metadata map[string]string) (bool, error) {
 	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
 	if err != nil {
 		slog.Error("order not found", "orderID", oid)
-		return nil
+		return false, nil
 	}
 	instanceProviderKey := ""
 	if inst, instErr := s.getOrderProviderInstance(ctx, o); instErr == nil && inst != nil {
@@ -120,14 +127,14 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 			"actualProvider":   pk,
 			"tradeNo":          tradeNo,
 		})
-		return fmt.Errorf("provider mismatch: expected %s, got %s", expectedProviderKey, pk)
+		return false, fmt.Errorf("provider mismatch: expected %s, got %s", expectedProviderKey, pk)
 	}
 	if err := validateProviderNotificationMetadata(o, pk, metadata); err != nil {
 		s.writeAuditLog(ctx, o.ID, "PAYMENT_PROVIDER_METADATA_MISMATCH", pk, map[string]any{
 			"detail":  err.Error(),
 			"tradeNo": tradeNo,
 		})
-		return err
+		return false, err
 	}
 	if !isValidProviderAmount(paid) {
 		s.writeAuditLog(ctx, o.ID, "PAYMENT_INVALID_AMOUNT", pk, map[string]any{
@@ -135,21 +142,40 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 			"paid":     paid,
 			"tradeNo":  tradeNo,
 		})
-		return fmt.Errorf("invalid paid amount from provider: %v", paid)
+		return false, fmt.Errorf("invalid paid amount from provider: %v", paid)
 	}
-	if math.Abs(paid-o.PayAmount) > paymentAmountToleranceForCurrency(PaymentOrderCurrency(o)) {
+	if paymentAmountDiffExceedsTolerance(paid, o.PayAmount, PaymentOrderCurrency(o)) {
 		s.writeAuditLog(ctx, o.ID, "PAYMENT_AMOUNT_MISMATCH", pk, map[string]any{"expected": o.PayAmount, "paid": paid, "tradeNo": tradeNo})
-		return fmt.Errorf("amount mismatch: expected %s, got %s", strconv.FormatFloat(o.PayAmount, 'f', -1, 64), strconv.FormatFloat(paid, 'f', -1, 64))
+		return false, fmt.Errorf("amount mismatch: expected %s, got %s", strconv.FormatFloat(o.PayAmount, 'f', -1, 64), strconv.FormatFloat(paid, 'f', -1, 64))
 	}
 	return s.toPaid(ctx, o, tradeNo, paid, pk)
 }
 
-func paymentAmountToleranceForCurrency(currency string) float64 {
+func paymentAmountToleranceDecimalForCurrency(currency string) decimal.Decimal {
 	minorUnit := payment.CurrencyMinorUnit(currency)
 	if minorUnit <= 2 {
-		return amountToleranceCNY
+		return decimal.NewFromFloat(amountToleranceCNY)
 	}
-	return math.Pow10(-minorUnit) / 2
+	return decimal.New(5, -int32(minorUnit+1))
+}
+
+func paymentAmountDiffExceedsTolerance(actual, expected float64, currency string) bool {
+	if math.IsNaN(actual) || math.IsInf(actual, 0) || math.IsNaN(expected) || math.IsInf(expected, 0) {
+		return true
+	}
+	return decimal.NewFromFloat(actual).
+		Sub(decimal.NewFromFloat(expected)).
+		Abs().
+		GreaterThan(paymentAmountToleranceDecimalForCurrency(currency))
+}
+
+func paymentAmountExceedsByMoreThanTolerance(amount, limit float64, currency string) bool {
+	if math.IsNaN(amount) || math.IsInf(amount, 0) || math.IsNaN(limit) || math.IsInf(limit, 0) {
+		return true
+	}
+	return decimal.NewFromFloat(amount).
+		Sub(decimal.NewFromFloat(limit)).
+		GreaterThan(paymentAmountToleranceDecimalForCurrency(currency))
 }
 
 func isValidProviderAmount(amount float64) bool {
@@ -175,7 +201,7 @@ func expectedNotificationProviderKey(registry *payment.Registry, orderPaymentTyp
 	return strings.TrimSpace(orderPaymentType)
 }
 
-func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, tradeNo string, paid float64, pk string) error {
+func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, tradeNo string, paid float64, pk string) (bool, error) {
 	previousStatus := o.Status
 	now := time.Now()
 	// A verified success notification means the money has already moved, so
@@ -187,7 +213,7 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 		paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
 	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
 	if err != nil {
-		return fmt.Errorf("update to PAID: %w", err)
+		return false, fmt.Errorf("update to PAID: %w", err)
 	}
 	if c == 0 {
 		return s.alreadyProcessed(ctx, o)
@@ -210,35 +236,35 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	return s.executeFulfillment(ctx, o.ID)
 }
 
-func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentOrder) error {
+func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentOrder) (bool, error) {
 	cur, err := s.entClient.PaymentOrder.Get(ctx, o.ID)
 	if err != nil {
-		return nil
+		return false, nil
 	}
 	switch cur.Status {
 	case OrderStatusCompleted, OrderStatusRefunded:
-		return nil
+		return false, nil
 	case OrderStatusFailed, OrderStatusPaid, OrderStatusRecharging:
 		return s.executeFulfillment(ctx, o.ID)
 	default:
-		return nil
+		return false, nil
 	}
 }
 
-func (s *PaymentService) executeFulfillment(ctx context.Context, oid int64) error {
+func (s *PaymentService) executeFulfillment(ctx context.Context, oid int64) (bool, error) {
 	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
 	if err != nil {
-		return fmt.Errorf("get order: %w", err)
+		return false, fmt.Errorf("get order: %w", err)
 	}
 	switch o.OrderType {
 	case payment.OrderTypeSubscription:
-		return s.ExecuteSubscriptionFulfillment(ctx, oid)
+		return s.executeSubscriptionFulfillment(ctx, oid)
 	case payment.OrderTypeBalance:
-		return s.ExecuteBalanceFulfillment(ctx, oid)
+		return s.executeBalanceFulfillment(ctx, oid)
 	default:
 		// 不支持的订单类型不履约：标记 FAILED 后正常返回，避免支付回调持续 500 重试。
 		s.rejectUnsupportedOrderType(ctx, o)
-		return nil
+		return false, nil
 	}
 }
 
@@ -265,34 +291,39 @@ func (s *PaymentService) rejectUnsupportedOrderType(ctx context.Context, o *dben
 }
 
 func (s *PaymentService) ExecuteBalanceFulfillment(ctx context.Context, oid int64) error {
+	_, err := s.executeBalanceFulfillment(ctx, oid)
+	return err
+}
+
+func (s *PaymentService) executeBalanceFulfillment(ctx context.Context, oid int64) (bool, error) {
 	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
 	if err != nil {
-		return infraerrors.NotFound("NOT_FOUND", "order not found")
+		return false, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
 	if o.OrderType != payment.OrderTypeBalance {
-		return infraerrors.BadRequest("INVALID_ORDER_TYPE", "order is not a balance order")
+		return false, infraerrors.BadRequest("INVALID_ORDER_TYPE", "order is not a balance order")
 	}
 	if o.Status == OrderStatusCompleted {
-		return nil
+		return false, nil
 	}
 	if psIsRefundStatus(o.Status) {
-		return infraerrors.BadRequest("INVALID_STATUS", "refund-related order cannot fulfill")
+		return false, infraerrors.BadRequest("INVALID_STATUS", "refund-related order cannot fulfill")
 	}
 	if o.Status != OrderStatusPaid && o.Status != OrderStatusFailed && o.Status != OrderStatusRecharging {
-		return infraerrors.BadRequest("INVALID_STATUS", "order cannot fulfill in status "+o.Status)
+		return false, infraerrors.BadRequest("INVALID_STATUS", "order cannot fulfill in status "+o.Status)
 	}
 	lease, err := s.acquirePaymentFulfillmentLease(ctx, o)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if lease == nil {
-		return nil
+		return false, nil
 	}
 	if err := s.doBalance(ctx, o, lease); err != nil {
 		s.markFailed(ctx, oid, lease, err)
-		return err
+		return false, err
 	}
-	return nil
+	return lease.completed, nil
 }
 
 func (s *PaymentService) acquirePaymentFulfillmentLease(ctx context.Context, o *dbent.PaymentOrder) (*paymentFulfillmentLease, error) {
@@ -461,6 +492,7 @@ func (s *PaymentService) markCompleted(ctx context.Context, o *dbent.PaymentOrde
 		}
 		return infraerrors.Conflict("CONFLICT", "fulfillment lease was lost before completion")
 	}
+	lease.completed = true
 	if !s.hasAuditLog(ctx, o.ID, auditAction) {
 		s.writeAuditLog(ctx, o.ID, auditAction, "system", map[string]any{
 			"rechargeCode":   o.RechargeCode,
@@ -571,34 +603,39 @@ func (s *PaymentService) sendSubscriptionPurchaseSuccessNotification(ctx context
 }
 
 func (s *PaymentService) ExecuteSubscriptionFulfillment(ctx context.Context, oid int64) error {
+	_, err := s.executeSubscriptionFulfillment(ctx, oid)
+	return err
+}
+
+func (s *PaymentService) executeSubscriptionFulfillment(ctx context.Context, oid int64) (bool, error) {
 	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
 	if err != nil {
-		return infraerrors.NotFound("NOT_FOUND", "order not found")
+		return false, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
 	if o.Status == OrderStatusCompleted {
-		return nil
+		return false, nil
 	}
 	if psIsRefundStatus(o.Status) {
-		return infraerrors.BadRequest("INVALID_STATUS", "refund-related order cannot fulfill")
+		return false, infraerrors.BadRequest("INVALID_STATUS", "refund-related order cannot fulfill")
 	}
 	if o.Status != OrderStatusPaid && o.Status != OrderStatusFailed && o.Status != OrderStatusRecharging {
-		return infraerrors.BadRequest("INVALID_STATUS", "order cannot fulfill in status "+o.Status)
+		return false, infraerrors.BadRequest("INVALID_STATUS", "order cannot fulfill in status "+o.Status)
 	}
 	if o.SubscriptionGroupID == nil || o.SubscriptionDays == nil {
-		return infraerrors.BadRequest("INVALID_STATUS", "missing subscription info")
+		return false, infraerrors.BadRequest("INVALID_STATUS", "missing subscription info")
 	}
 	lease, err := s.acquirePaymentFulfillmentLease(ctx, o)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if lease == nil {
-		return nil
+		return false, nil
 	}
 	if err := s.doSub(ctx, o, lease); err != nil {
 		s.markFailed(ctx, oid, lease, err)
-		return err
+		return false, err
 	}
-	return nil
+	return lease.completed, nil
 }
 
 func (s *PaymentService) doSub(ctx context.Context, o *dbent.PaymentOrder, lease *paymentFulfillmentLease) error {
@@ -953,5 +990,6 @@ func (s *PaymentService) RetryFulfillment(ctx context.Context, oid int64) error 
 		return infraerrors.BadRequest("INVALID_ORDER_TYPE", "unsupported order type")
 	}
 	s.writeAuditLog(ctx, oid, "RECHARGE_RETRY", "admin", map[string]any{"detail": "admin manual retry"})
-	return s.executeFulfillment(ctx, oid)
+	_, err = s.executeFulfillment(ctx, oid)
+	return err
 }

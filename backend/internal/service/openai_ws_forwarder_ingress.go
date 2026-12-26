@@ -954,7 +954,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 
 			// 剥离本会话已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
 			// 历史序列须同步剥离，否则与已剥离的当前 input 项错位，prefix 复用失配。
-			if invalidDigests := s.sessionInvalidEncryptedContentDigests(groupID, sessionHash); len(invalidDigests) > 0 {
+			if invalidDigests := s.invalidEncryptedContentDigestsForAccount(groupID, sessionHash, apiKeyID, account.ID); len(invalidDigests) > 0 {
 				strippedPayload, strippedOwner, strippedCount, stripErr := s.stripWSInvalidFrameLogged(ctx, currentBridgePayload.payloadRaw, invalidDigests, "ingress_ws_http_bridge_invalid_encrypted_lineage_strip", account.ID, turn)
 				if stripErr != nil {
 					return stripErr
@@ -1529,6 +1529,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return nil, turnReadMemory.err
 		}
 		turnReadMemory.close()
+		invalidEncryptedTracker := &openAIWSInvalidEncryptedTurnTracker{
+			svc:         s,
+			groupID:     groupID,
+			sessionHash: sessionHash,
+			apiKeyID:    apiKeyID,
+			accountID:   account.ID,
+			turn:        turn,
+			logKey:      "ingress_ws_invalid_encrypted_lineage_mark",
+			payload:     payload,
+		}
+		defer invalidEncryptedTracker.flush()
 		wroteDownstream := false
 		if err := writeOpenAIWSIngressPayload(ctx, lease, payload, account.UsesOpenAICodexProtocol(), s.openAIWSWriteTimeout()); err != nil {
 			return nil, err
@@ -1612,7 +1623,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
 			}
 			terminateOnRelayedError := false
-			if eventType == "error" {
+			switch eventType {
+			case "response.completed", "response.done":
+				invalidEncryptedTracker.clearPending()
+			case "error":
 				s.handleOpenAIWSErrorEventTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(upstreamMessage)
 				statusCode := openAIWSRejectedFieldRetryHTTPStatus(upstreamMessage)
@@ -1647,21 +1661,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				s.persistOpenAIWSRateLimitSignal(ctx, account, lease.HandshakeHeaders(), upstreamMessage, errCodeRaw, errTypeRaw, errMsgRaw, mappedModel)
 				fallbackReason, _ := classifyOpenAIWSErrorEventFromRaw(errCodeRaw, errTypeRaw, errMsgRaw)
 				if fallbackReason == openAIWSFallbackReasonInvalidEncryptedContent {
-					// 记录被上游拒绝的密文摘要；错误照旧透传，下一轮进场时按摘要预剥离。
-					lineageMemory := newWSMaterializer(ctx)
-					digests := collectOpenAIEncryptedContentDigestsRaw(payload, lineageMemory)
-					lineageMemory.close()
-					if lineageMemory != nil && lineageMemory.err != nil {
-						return nil, lineageMemory.err
-					}
-					if len(digests) > 0 {
-						s.markOpenAIWSInvalidEncryptedContentLineage(groupID, sessionHash, digests)
-						logOpenAIWSModeInfo(
-							"ingress_ws_invalid_encrypted_lineage_mark account_id=%d turn=%d digests=%d",
-							account.ID,
-							turn,
-							len(digests),
-						)
+					if err := invalidEncryptedTracker.record(ctx, errMsgRaw); err != nil {
+						return nil, err
 					}
 				}
 				errCode, errType, errMessage := summarizeOpenAIWSErrorEventFieldsFromRaw(errCodeRaw, errTypeRaw, errMsgRaw)
@@ -1729,6 +1730,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				// immediately retry with full input on the same socket.
 				if fallbackReason == openAIWSIngressStagePreviousResponseNotFound {
 					terminateOnRelayedError = true
+				}
+			case "response.failed":
+				// A budget miss clears only this turn's pending lineage. Still relay
+				// the original failure and process its usage and account status.
+				if err := invalidEncryptedTracker.recordFailed(ctx, upstreamMessage); err != nil && !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
+					return nil, err
 				}
 			}
 			isTokenEvent := isOpenAIWSTokenEvent(eventType)
@@ -2154,9 +2161,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				contextWindowBoundary.PreviousResponseIDRemoved,
 			)
 		}
-		// 剥离本会话已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
+		// 剥离本会话或同 API Key 在目标账号上已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
 		// 历史序列须同步剥离，否则与已剥离的当前 input 项错位，prefix 复用失配。
-		if invalidDigests := s.sessionInvalidEncryptedContentDigests(groupID, sessionHash); len(invalidDigests) > 0 {
+		if invalidDigests := s.invalidEncryptedContentDigestsForAccount(groupID, sessionHash, apiKeyID, account.ID); len(invalidDigests) > 0 {
 			strippedPayload, strippedOwner, strippedCount, stripErr := s.stripWSInvalidFrameLogged(ctx, currentPayload, invalidDigests, "ingress_ws_invalid_encrypted_lineage_strip", account.ID, turn)
 			if stripErr != nil {
 				return stripErr

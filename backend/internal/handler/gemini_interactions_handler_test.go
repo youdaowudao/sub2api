@@ -195,6 +195,30 @@ func TestGeminiV1BetaInteractions_OnlyIncompatibleAccountsReturns400(t *testing.
 	require.Empty(t, upstream.calledAccounts())
 }
 
+func TestNativeGeminiGroundingReservationIntent(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Billing.InflightReservation.Enabled = true
+	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"tools":[{"googleSearch":{}}]}`, 1},
+		{`{"tools":[{"functionDeclarations":[]},{"google_search":{}},{"googleSearch":{}}]}`, 1},
+		{`{"tools":[{"googleSearch":null}]}`, 0},
+		{`{"tools":[{"functionDeclarations":[{"name":"googleSearch"}]}]}`, 0},
+		{`{"contents":[]}`, 0},
+	} {
+		body := []byte(tc.body)
+		req := geminiGenerateContentInflightEstimate(billing, "gemini-3-flash-preview", body)
+		require.Equal(t, tc.want, req.SearchCalls)
+		require.Equal(t, tc.want > 0, req.GeminiGrounding)
+		require.Zero(t, geminiInflightEstimate(billing, req.Model, body).SearchCalls, "Interactions has separate settlement")
+		require.Zero(t, geminiGenerateContentInflightEstimate(nil, req.Model, body).SearchCalls)
+	}
+}
+
 func TestGeminiInflightEstimateKnownImageModelWithoutSize(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Billing.InflightReservation.Enabled = true

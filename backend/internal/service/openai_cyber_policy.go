@@ -127,10 +127,7 @@ func GetOpsCyberPolicy(c *gin.Context) *CyberPolicyMark {
 
 // ClearOpsCyberPolicy 清除 cyber 标记（typed-nil 覆盖；gin context 无并发安全的
 // 删除原语，Set 走内部锁，与异步 GetOpsCyberPolicy 不构成 data race）。
-// 仅 WS 多轮路径在 turn 收尾调用；HTTP 单请求路径不调用（context 随请求销毁，
-// 且中间件 shouldSkipOpsErrorLogForCyber 依赖标记防双写）。
-// WS 路径 clear 发生在中间件收尾之前，连接响应状态为 101，不触发中间件 status>=400
-// 落库分支，故无双写/漏写。
+// WS 在 turn 收尾清理。HTTP 兼容入口切换尝试前须保留已记录的拒答及中间件去重状态。
 func ClearOpsCyberPolicy(c *gin.Context) {
 	if c == nil {
 		return

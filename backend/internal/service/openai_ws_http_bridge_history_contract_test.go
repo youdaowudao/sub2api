@@ -54,8 +54,8 @@ func TestOpenAIWSHTTPBridgeHistoryLineagePreservesResetAndDependency(t *testing.
 							session = c.GetString(openAIWSIngressSessionHashContextKey)
 							groupID := getOpenAIGroupIDFromContext(c)
 							digest := openAIEncryptedContentDigest(stale)
-							s.markOpenAIWSInvalidEncryptedContentLineage(groupID, session, []string{digest})
-							_, recorded = s.sessionInvalidEncryptedContentDigests(groupID, session)[digest]
+							s.getOpenAIWSStateStore().MarkSessionInvalidEncryptedContent(groupID, "sess:9011:"+session, []string{digest}, s.openAIWSSessionStickyTTL())
+							_, recorded = s.getOpenAIWSStateStore().GetSessionInvalidEncryptedContentDigests(groupID, "sess:9011:"+session)[digest]
 						}
 					}}
 				}})
@@ -176,8 +176,8 @@ func TestOpenAIWSHTTPBridgeHistoryDependentCleanupPrecedesCoverage(t *testing.T)
 				if turn == 1 {
 					session := c.GetString(openAIWSIngressSessionHashContextKey)
 					groupID := getOpenAIGroupIDFromContext(c)
-					s.markOpenAIWSInvalidEncryptedContentLineage(groupID, session, []string{digest})
-					_, recorded = s.sessionInvalidEncryptedContentDigests(groupID, session)[digest]
+					s.getOpenAIWSStateStore().MarkSessionInvalidEncryptedContent(groupID, "sess:9011:"+session, []string{digest}, s.openAIWSSessionStickyTTL())
+					_, recorded = s.getOpenAIWSStateStore().GetSessionInvalidEncryptedContentDigests(groupID, "sess:9011:"+session)[digest]
 				}
 			},
 			BeforeTurn: func(turn int) error {

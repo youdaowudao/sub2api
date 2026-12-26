@@ -60,7 +60,9 @@ func TestFulfillmentRejectsUnknownOrderType(t *testing.T) {
 	require.Equal(t, "INVALID_ORDER_TYPE", infraerrors.Reason(err))
 
 	// 不履约，但标记 FAILED 并正常返回，使支付回调得到确认而不是无限重试。
-	require.NoError(t, svc.executeFulfillment(ctx, order.ID))
+	require.NoError(t, svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{
+		OrderID: order.OutTradeNo, TradeNo: order.PaymentTradeNo, Amount: order.PayAmount, Status: payment.ProviderStatusSuccess,
+	}, order.PaymentType))
 	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusFailed, reloaded.Status)
@@ -68,7 +70,9 @@ func TestFulfillmentRejectsUnknownOrderType(t *testing.T) {
 	require.Contains(t, *reloaded.FailedReason, "unsupported order type")
 
 	// 回调重试经 alreadyProcessed 再次进入履约：幂等，不重复写审计。
-	require.NoError(t, svc.executeFulfillment(ctx, order.ID))
+	require.NoError(t, svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{
+		OrderID: order.OutTradeNo, TradeNo: order.PaymentTradeNo, Amount: order.PayAmount, Status: payment.ProviderStatusSuccess,
+	}, order.PaymentType))
 	audits, err := client.PaymentAuditLog.Query().
 		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("FULFILLMENT_FAILED")).
 		Count(ctx)

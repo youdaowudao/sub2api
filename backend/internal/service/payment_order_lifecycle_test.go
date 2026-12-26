@@ -25,6 +25,7 @@ type paymentOrderLifecycleQueryProvider struct {
 	lastQueryTradeNo  string
 	lastCancelTradeNo string
 	queryCalls        int
+	onQuery           func()
 	cancelCalls       int
 	responses         []*payment.QueryOrderResponse
 	resp              *payment.QueryOrderResponse
@@ -61,6 +62,9 @@ func (p *paymentOrderLifecycleQueryProvider) CreatePayment(context.Context, paym
 func (p *paymentOrderLifecycleQueryProvider) QueryOrder(_ context.Context, tradeNo string) (*payment.QueryOrderResponse, error) {
 	p.lastQueryTradeNo = tradeNo
 	p.queryCalls++
+	if p.onQuery != nil {
+		p.onQuery()
+	}
 	if p.queryErr != nil {
 		return nil, p.queryErr
 	}
@@ -725,6 +729,181 @@ func TestReconcilePendingPaymentOrdersQueriesAlipayOrder(t *testing.T) {
 	require.Zero(t, recovered)
 	require.Equal(t, 1, provider.queryCalls)
 	require.Equal(t, order.OutTradeNo, provider.lastQueryTradeNo)
+}
+
+func TestReconcilePendingPaymentOrders_OneCentOffsetFulfillsAndMismatchDoesNotCountRecovered(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentOrderLifecycleTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("reconcile-tolerance@example.com").
+		SetPasswordHash("hash").
+		SetUsername("reconcile-tolerance-user").
+		Save(ctx)
+	require.NoError(t, err)
+
+	// Order 1: expected 20.00, upstream paid 20.01 (exact 1-cent float boundary #9521) -> fulfills.
+	orderOK, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetAmount(20).
+		SetPayAmount(20.00).
+		SetFeeRate(0).
+		SetRechargeCode("WXPAY-2001").
+		SetOutTradeNo("sub2_wxpay_2001").
+		SetPaymentType(payment.TypeWxpay).
+		SetPaymentTradeNo("").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusPending).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		Save(ctx)
+	require.NoError(t, err)
+
+	// Order 2: expected 20.00, upstream paid 15.00 (true mismatch) -> must NOT count as recovered,
+	// and CancelOrder must NOT cancel an order that upstream reports as paid.
+	orderMismatch, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetAmount(20).
+		SetPayAmount(20.00).
+		SetFeeRate(0).
+		SetRechargeCode("ALIPAY-MISMATCH").
+		SetOutTradeNo("sub2_alipay_mismatch").
+		SetPaymentType(payment.TypeAlipay).
+		SetPaymentTradeNo("").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusPending).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		Save(ctx)
+	require.NoError(t, err)
+
+	// Provider acknowledgment can succeed for an order whose fulfillment was rejected.
+	unsupported, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetAmount(20).
+		SetPayAmount(20.00).
+		SetFeeRate(0).
+		SetRechargeCode("WXPAY-UNSUPPORTED").
+		SetOutTradeNo("local_unknown_fulfillment").
+		SetPaymentType(payment.TypeWxpay).
+		SetPaymentTradeNo("").
+		SetOrderType("unknown").
+		SetStatus(OrderStatusPending).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		Save(ctx)
+	require.NoError(t, err)
+
+	userRepo := &mockUserRepo{
+		getByIDUser: &User{ID: user.ID, Email: user.Email, Username: user.Username, Balance: 0},
+	}
+	userRepo.updateBalanceFn = func(ctx context.Context, id int64, amount float64) error {
+		userRepo.getByIDUser.Balance += amount
+		return nil
+	}
+	redeemRepo := &paymentOrderLifecycleRedeemRepo{
+		codesByCode: map[string]*RedeemCode{
+			orderOK.RechargeCode:       {ID: 101, Code: orderOK.RechargeCode, Type: RedeemTypeBalance, Value: 20, Status: StatusUnused},
+			orderMismatch.RechargeCode: {ID: 102, Code: orderMismatch.RechargeCode, Type: RedeemTypeBalance, Value: 20, Status: StatusUnused},
+		},
+	}
+	redeemService := NewRedeemService(redeemRepo, userRepo, nil, nil, nil, client, nil, nil)
+
+	registry := payment.NewRegistry()
+	wxProvider := &paymentOrderLifecycleQueryProvider{
+		key: payment.TypeWxpay,
+		resp: &payment.QueryOrderResponse{
+			TradeNo: "wx-trade-2001",
+			Status:  payment.ProviderStatusPaid,
+			Amount:  20.01,
+		},
+	}
+	alipayProvider := &paymentOrderLifecycleQueryProvider{
+		key: payment.TypeAlipay,
+		resp: &payment.QueryOrderResponse{
+			TradeNo: "ali-trade-mismatch",
+			Status:  payment.ProviderStatusPaid,
+			Amount:  15.00,
+		},
+	}
+	registry.Register(wxProvider)
+	registry.Register(alipayProvider)
+
+	svc := &PaymentService{
+		entClient:       client,
+		registry:        registry,
+		redeemService:   redeemService,
+		userRepo:        userRepo,
+		providersLoaded: true,
+	}
+
+	recovered, err := svc.ReconcilePendingPaymentOrders(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, recovered, "only fulfilled order should count as recovered")
+
+	reloadedOK, err := client.PaymentOrder.Get(ctx, orderOK.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloadedOK.Status)
+	require.Equal(t, 20.0, userRepo.getByIDUser.Balance)
+
+	rejected, err := client.PaymentOrder.Get(ctx, unsupported.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusFailed, rejected.Status)
+	require.NotNil(t, rejected.FailedReason)
+	require.Contains(t, *rejected.FailedReason, "unsupported order type")
+
+	// Repeated notifications still succeed, but cannot apply a second credit.
+	require.NoError(t, svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{
+		OrderID: orderOK.OutTradeNo, TradeNo: wxProvider.resp.TradeNo, Amount: wxProvider.resp.Amount, Status: payment.ProviderStatusSuccess,
+	}, payment.TypeWxpay))
+	require.Equal(t, 20.0, userRepo.getByIDUser.Balance)
+
+	// The callback wins while the reconciler is waiting for the provider.
+	// A later nil return from the same notification must not claim that win.
+	raceOrder, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).SetUserEmail(user.Email).SetUserName(user.Username).
+		SetAmount(20).SetPayAmount(20).SetFeeRate(0).
+		SetRechargeCode("WXPAY-RACE").SetOutTradeNo("local_race_order").
+		SetPaymentType(payment.TypeWxpay).SetPaymentTradeNo("").SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusPending).SetExpiresAt(time.Now().Add(time.Hour)).
+		SetClientIP("127.0.0.1").SetSrcHost("api.example.com").Save(ctx)
+	require.NoError(t, err)
+	redeemRepo.codesByCode[raceOrder.RechargeCode] = &RedeemCode{ID: 103, Code: raceOrder.RechargeCode, Type: RedeemTypeBalance, Value: 20, Status: StatusUnused}
+	wxProvider.resp = &payment.QueryOrderResponse{TradeNo: "wx-race", Status: payment.ProviderStatusPaid, Amount: 20}
+	wxProvider.onQuery = func() {
+		wxProvider.onQuery = nil
+		require.NoError(t, svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{
+			OrderID: raceOrder.OutTradeNo, TradeNo: wxProvider.resp.TradeNo, Amount: raceOrder.PayAmount, Status: payment.ProviderStatusSuccess,
+		}, payment.TypeWxpay))
+	}
+	recovered, err = svc.ReconcilePendingPaymentOrders(ctx)
+	require.NoError(t, err)
+	require.Zero(t, recovered)
+	require.Nil(t, wxProvider.onQuery)
+	raceResult, err := client.PaymentOrder.Get(ctx, raceOrder.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, raceResult.Status)
+	require.Equal(t, 40.0, userRepo.getByIDUser.Balance)
+
+	reloadedMismatch, err := client.PaymentOrder.Get(ctx, orderMismatch.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPending, reloadedMismatch.Status)
+
+	cancelOutcome, err := svc.CancelOrder(ctx, orderMismatch.ID, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, checkPaidResultAlreadyPaid, cancelOutcome)
+	reloadedAfterCancel, err := client.PaymentOrder.Get(ctx, orderMismatch.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPending, reloadedAfterCancel.Status)
 }
 
 func TestVerifyOrderByOutTradeNoUsesOutTradeNoWhenPaymentTradeNoAlreadyExistsForAlipay(t *testing.T) {

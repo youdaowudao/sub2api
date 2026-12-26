@@ -384,16 +384,16 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				return
 			}
 			if len(fs.FailedAccountIDs) == 0 {
-				cls := classifyNoAccountErrorFromGinForGroup(c, h.gatewayService, groupID, reqModel, reqModel, effectiveAPIKeyPlatformForGroup(c, group))
+				cls := classifyNoAccountErrorFromGinForGroup(c, h.gatewayService, selectionGroupID, schedReqModel, reqModel, effectiveAPIKeyPlatformForGroup(c, apiKeyGroupForPolicy(schedAPIKey)))
 				cls = classifySelectionFailureError(err, cls)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
-				message := cls.Message
-				if !cls.ModelNotFound {
-					message = "No available accounts: " + err.Error()
+				if cls.Status == http.StatusServiceUnavailable {
+					cls.Message = "No available accounts: " + err.Error()
 				}
-				responsesError(c, cls.Status, cls.ErrType, message)
+				cls = customizeCompositeNoAccountResponse(c, apiKeyGroupForPolicy(schedAPIKey), err, cls)
+				responsesError(c, cls.Status, cls.ErrType, cls.Message)
 				return
 			}
 			action := fs.HandleSelectionExhausted(requestCtx)
@@ -679,6 +679,9 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		// 池委派 OpenAI 网关链时的原始结果：按 OpenAI 口径入账（见 submitDelegatedOpenAIUsage）。
 		var delegatedResult *service.OpenAIForwardResult
 		delegated := false
+		if fs.LastFailoverErr != nil && !h.beginForwardAfterAntigravityRefusal(c, account, sessionHash, accountReleaseFunc) {
+			return
+		}
 		setActualUpstreamEndpoint(c, "")
 		// 池请求的 attempt 局部 ctx 携带选中平台（不写回 requestCtx，否则下一轮
 		// 选号会被 resolved 平台截断池语义）：forward 内的渠道定价作用域与计费

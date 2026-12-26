@@ -2614,4 +2614,98 @@ func TestOpenAIWSHTTPBridgeReplayCompatibilityAndFullReset(t *testing.T) {
 			require.NotContains(t, string(bodies[3]), "answer")
 		})
 	}
+
+}
+
+func TestProxyOpenAIWSHTTPBridgeTurn_InvalidEncryptedLineage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	groupID := int64(11)
+	account := &Account{ID: 611, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1}
+	payload := []byte(`{"type":"response.create","model":"gpt-6.3-astra","stream":true,"input":[` +
+		`{"type":"compaction","id":"cmp_bridge_bad","encrypted_content":"enc-bridge-bad"},` +
+		`{"type":"reasoning","id":"rs_bridge_keep","encrypted_content":"enc-bridge-keep","summary":[{"type":"summary_text","text":"s"}]},` +
+		`{"type":"message","role":"user","content":"hi"}]}`)
+
+	runTurn := func(resp *http.Response, sessionHash string) (*OpenAIGatewayService, error) {
+		svc := &OpenAIGatewayService{
+			cfg:                &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			httpUpstream:       &httpUpstreamRecorder{resp: resp},
+			openaiWSStateStore: NewOpenAIWSStateStore(nil),
+		}
+		svc.cfg.Security.URLAllowlist.Enabled = false
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		req.Header.Set("session-id", sessionHash)
+		c.Request = req
+		c.Set("api_key", &APIKey{ID: 31, GroupID: &groupID})
+		c.Set(openAIWSIngressSessionHashContextKey, sessionHash)
+		_, err := svc.proxyOpenAIWSHTTPBridgeTurn(
+			context.Background(), c, account, "test-token", payload, len(payload),
+			"gpt-6.3-astra", "", "", "", "", 1,
+			func([]byte) error { return nil },
+		)
+		return svc, err
+	}
+
+	t.Run("http 400 message-only marks targeted item", func(t *testing.T) {
+		svc, err := runTurn(&http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"invalid_request_error","message":"The encrypted content for item cmp_bridge_bad could not be verified."}}`)),
+		}, "bridge-thread-400")
+		require.Error(t, err)
+
+		acctDigests := svc.getOpenAIWSStateStore().GetSessionInvalidEncryptedContentDigests(groupID, fmt.Sprintf("acct:31:%d", account.ID))
+		require.Contains(t, acctDigests, openAIEncryptedContentDigest("enc-bridge-bad"))
+		require.NotContains(t, acctDigests, openAIEncryptedContentDigest("enc-bridge-keep"))
+	})
+
+	t.Run("sse generic error then named response.failed", func(t *testing.T) {
+		sse := strings.Join([]string{
+			`data: {"type":"error","error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"The encrypted content could not be verified."}}`,
+			`data: {"type":"response.failed","response":{"id":"resp_bridge_fail","status":"failed","error":{"code":"invalid_encrypted_content","message":"The encrypted content for item cmp_bridge_bad could not be verified."}}}`,
+			``,
+		}, "\n")
+		svc, err := runTurn(&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}, "bridge-thread-sse")
+		require.NoError(t, err)
+
+		// The named terminal supersedes the generic observation. A session copy
+		// would also make the rejection visible to a different key on this thread.
+		store := svc.getOpenAIWSStateStore()
+		scope := fmt.Sprintf("acct:31:%d", account.ID)
+		digests := store.GetSessionInvalidEncryptedContentDigests(groupID, scope)
+		require.Len(t, digests, 1)
+		require.Contains(t, digests, openAIEncryptedContentDigest("enc-bridge-bad"))
+		require.NotContains(t, digests, openAIEncryptedContentDigest("enc-bridge-keep"))
+		require.Empty(t, store.GetSessionInvalidEncryptedContentDigests(groupID, fmt.Sprintf("sess:%d:bridge-thread-sse", account.ID)))
+		require.Empty(t, store.GetSessionInvalidEncryptedContentDigests(groupID, fmt.Sprintf("acct:32:%d", account.ID)))
+		require.Empty(t, store.GetSessionInvalidEncryptedContentDigests(groupID, fmt.Sprintf("acct:31:%d", account.ID+1)))
+
+		next, stripped := svc.stripSessionInvalidEncryptedContentLogged(payload, digests, "bridge_replay", account.ID, 2)
+		require.Equal(t, 1, stripped)
+		require.Equal(t, int64(2), gjson.GetBytes(next, "input.#").Int())
+		require.False(t, gjson.GetBytes(next, "input.#(id==\"cmp_bridge_bad\")").Exists())
+		require.Equal(t, "enc-bridge-keep", gjson.GetBytes(next, "input.#(id==\"rs_bridge_keep\").encrypted_content").String())
+		require.Equal(t, "hi", gjson.GetBytes(next, "input.#(role==\"user\").content").String())
+	})
+
+	t.Run("sse generic error without response.failed", func(t *testing.T) {
+		sse := `data: {"type":"error","error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"The encrypted content could not be verified."}}` + "\n\n"
+		svc, err := runTurn(&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}, "bridge-thread-generic")
+		require.Error(t, err)
+
+		sameThread := svc.getOpenAIWSStateStore().GetSessionInvalidEncryptedContentDigests(groupID, fmt.Sprintf("sess:%d:bridge-thread-generic", account.ID))
+		require.Contains(t, sameThread, openAIEncryptedContentDigest("enc-bridge-bad"))
+		require.Contains(t, sameThread, openAIEncryptedContentDigest("enc-bridge-keep"))
+		require.Empty(t, svc.getOpenAIWSStateStore().GetSessionInvalidEncryptedContentDigests(groupID, fmt.Sprintf("acct:31:%d", account.ID)))
+	})
 }
