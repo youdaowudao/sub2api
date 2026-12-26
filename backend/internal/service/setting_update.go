@@ -400,6 +400,27 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeySiteSubtitle] = settings.SiteSubtitle
 	updates[SettingKeyAPIBaseURL] = settings.APIBaseURL
 	updates[SettingKeyContactInfo] = settings.ContactInfo
+	if settings.PartnerPolicy != nil {
+		if err := settings.PartnerPolicy.Validate(); err != nil {
+			return nil, err
+		}
+		encoded, err := json.Marshal(settings.PartnerPolicy)
+		if err != nil {
+			return nil, err
+		}
+		updates[SettingKeyPartnerPolicy] = string(encoded)
+	}
+	if settings.SiteBrand != nil {
+		brand, err := NormalizeSiteBrand(settings.SiteBrand)
+		if err != nil {
+			return nil, err
+		}
+		encoded, err := json.Marshal(brand)
+		if err != nil {
+			return nil, err
+		}
+		updates[SettingKeySiteBrand] = string(encoded)
+	}
 	updates[SettingKeyDocURL] = settings.DocURL
 	updates[SettingKeyHomeContent] = settings.HomeContent
 	updates[SettingKeyCompactHomeEnabled] = strconv.FormatBool(settings.CompactHomeEnabled)

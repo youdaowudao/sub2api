@@ -20,6 +20,7 @@ vi.mock('vue-i18n', () => ({
 
 function mountWith(component: typeof QqGroupCard | typeof QqGroupInline) {
   return mount(component, {
+    props: { brand: { kind: 'qq_group', label: 'Example contact', account: '12345678', qr_url: '/qr.png', link: 'https://example.org/join', welcome: 'Ask for a demo' } },
     attachTo: document.body,
     global: { stubs: { Icon: true } }
   })
@@ -34,10 +35,36 @@ describe.each([
     document.body.innerHTML = ''
   })
 
+  it('hides an empty site, supports QR-only WeChat, then clears without retaining the dialog', async () => {
+    const wrapper = mount(component, { global: { stubs: { Icon: true } }, props: { brand: null } })
+    expect(wrapper.text()).toBe('')
+    await wrapper.setProps({ brand: { kind: 'wechat', qr_url: '/wx.png' } })
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="qq-copy"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="qq-scan"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="qq-qr-image"]')?.getAttribute('src')).toBe('/wx.png')
+    expect(document.querySelector('[data-testid="qq-join-link"]')).toBeNull()
+    await wrapper.setProps({ brand: {} })
+    expect(document.querySelector('[data-testid="qq-dialog"]')).toBeNull()
+    expect(wrapper.text()).toBe('')
+    wrapper.unmount()
+  })
+
+  it('shows only the configured account and copies its precise value', async () => {
+    const wrapper = mountWith(component)
+    await wrapper.setProps({ brand: { kind: 'qq', account: '000123' } })
+    expect(wrapper.find('[data-testid="qq-scan"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="qq-link"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="qq-copy"]').trigger('click')
+    expect(copyToClipboard).toHaveBeenCalledWith('000123', 'community.copied')
+    wrapper.unmount()
+  })
+
   it('shows the group number', () => {
     const wrapper = mountWith(component)
 
-    expect(wrapper.text()).toContain('1020015031')
+    expect(wrapper.text()).toContain('12345678')
     wrapper.unmount()
   })
 
@@ -45,7 +72,7 @@ describe.each([
     const wrapper = mountWith(component)
     await wrapper.get('[data-testid="qq-copy"]').trigger('click')
 
-    expect(copyToClipboard).toHaveBeenCalledWith('1020015031', 'community.copied')
+    expect(copyToClipboard).toHaveBeenCalledWith('12345678', 'community.copied')
     wrapper.unmount()
   })
 
@@ -58,11 +85,11 @@ describe.each([
 
     const image = document.querySelector('[data-testid="qq-qr-image"]') as HTMLImageElement
     const link = document.querySelector('[data-testid="qq-join-link"]') as HTMLAnchorElement
-    expect(image.getAttribute('src')).toBe('/brand/qq-group-card.jpg')
-    expect(link.getAttribute('href')).toBe('https://qm.qq.com/q/o80PFAbey4')
+    expect(image.getAttribute('src')).toBe('/qr.png')
+    expect(link.getAttribute('href')).toBe('https://example.org/join')
     expect(link.getAttribute('target')).toBe('_blank')
     expect(link.getAttribute('rel')).toBe('noopener noreferrer')
-    expect(document.body.textContent).toContain('好用AI客服通知群')
+    expect(document.body.textContent).toContain('Example contact')
     wrapper.unmount()
   })
 })
@@ -71,7 +98,7 @@ describe('QqGroupInline reward line', () => {
   it('shows the newcomer reward for joining the group', () => {
     const wrapper = mountWith(QqGroupInline)
 
-    expect(wrapper.text()).toContain('community.newcomerReward')
+    expect(wrapper.text()).toContain('Ask for a demo')
     wrapper.unmount()
   })
 })

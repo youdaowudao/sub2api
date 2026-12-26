@@ -54,10 +54,10 @@ export default {
       step2: '充值',
       step2Label: '当前余额',
       step2Action: '去充值',
-      step2Reward: '进群找客服领 2 元',
       connectTitle: '一键接入软件',
       installAgents: '1. 按需下载安装需要使用的 Agents：',
       unpackHelper: '，解压并打开助手。',
+      selectAgentsDirect: '2. 勾选需要接入的 Agents，点击「接入」。',
       selectAgents: '3. 勾选需要接入的 Agents，点击「接入」。',
       autoConnectKeys: '自动复用或创建密钥，无需手动创建。',
       connectPictures: '看图教程',
@@ -69,11 +69,10 @@ export default {
       step3: '连接 {app}',
       step3Badge: '一键接入 · 免配置',
       step3GroupLead: '2. 进',
-      step3GroupLabel: 'QQ群 {number}',
       step3GroupTail: '，在群文件下载',
       step3HelperFile: '「中转站自动接入助手.zip」',
       step3ImportLead: '2. 选择建好的密钥，点击按钮导入{app}',
-      step3HelperTitle: '不想进群？用 PowerShell 命令',
+      step3HelperTitle: '用 PowerShell 命令接入',
       step3HelperOpenTitle: '打开 PowerShell',
       step3HelperOpen: '按 Win+X，打开 PowerShell（Win11 叫「终端」）。',
       step3HelperRunTitle: '复制命令，粘贴后回车',
@@ -102,13 +101,9 @@ export default {
       step4SampleImage: '画一张白底红苹果',
       step4Waiting: '等待中',
       step4Done: '已收到',
-      qqTap: '点击加入',
-      qqCopyHint: '点击复制群号',
-      qqHelp: '还是不会安装？别担心，进群联系客服免费帮忙部署！',
-      headerHelp: '担心自己不会部署？害怕有难度？不要离开，直接进群快速寻求帮助即可！',
       guide: {
         step1: '新人从这里开始，点我创建密钥',
-        step2: '进群找客服领 2 元，马上能用',
+        step2: '点击充值补充余额',
         import: '装好助手了？点这里导入{app}'
       },
       autoKeyCreated: '已自动创建密钥「{name}」，正在一键导入',
@@ -119,13 +114,13 @@ export default {
         newChat: '一个对话窗口不要用太久，上下文太长很费钱！换个任务就新开一个对话。',
         oneAccount: '一次建好三把密钥：一把用 Claude，一把用 Codex，一把放画图分组，想用哪个直接用。',
         keySafe: '密钥不要发给别人或贴到公开的地方；一旦泄露，马上停用并重新创建。',
-        error: '遇到报错别自己硬扛，截个图进群找客服，比自己摸索快得多。'
+        error: '遇到报错时，请保留错误提示以便排查。'
       },
       tipActions: {
         invite: '去邀请',
         keySafe: '管理密钥',
         oneAccount: '去建密钥',
-        error: '扫码进群'
+        error: '联系客服'
       }
     },
     chartsLoadFailed: '所选日期的图表加载失败，请刷新重试。',

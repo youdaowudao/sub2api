@@ -342,6 +342,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.APIBaseURL != after.APIBaseURL {
 		changed = append(changed, "api_base_url")
 	}
+	if !reflect.DeepEqual(before.PartnerPolicy, after.PartnerPolicy) {
+		changed = append(changed, "partner_policy")
+	}
+	if !reflect.DeepEqual(before.SiteBrand, after.SiteBrand) {
+		changed = append(changed, "site_brand")
+	}
 	if before.ContactInfo != after.ContactInfo {
 		changed = append(changed, "contact_info")
 	}

@@ -156,18 +156,20 @@ type UpdateSettingsRequest struct {
 	GoogleOAuthFrontendRedirectURL string `json:"google_oauth_frontend_redirect_url"`
 
 	// OEM设置
-	SiteName                string  `json:"site_name"`
-	SiteLogo                string  `json:"site_logo"`
-	SiteSubtitle            string  `json:"site_subtitle"`
-	APIBaseURL              string  `json:"api_base_url"`
-	ContactInfo             string  `json:"contact_info"`
-	DocURL                  string  `json:"doc_url"`
-	HomeContent             string  `json:"home_content"`
-	CompactHomeEnabled      bool    `json:"compact_home_enabled"`
-	HideCcsImportButton     bool    `json:"hide_ccs_import_button"`
-	QuickImportImageGroupID int64   `json:"quick_import_image_group_id"`
-	QuickImportGPTGroupIDs  []int64 `json:"quick_import_gpt_group_ids"`
-	QuickImportTextModelID  string  `json:"quick_import_text_model_id"`
+	SiteName                string                 `json:"site_name"`
+	SiteLogo                string                 `json:"site_logo"`
+	SiteSubtitle            string                 `json:"site_subtitle"`
+	APIBaseURL              string                 `json:"api_base_url"`
+	ContactInfo             string                 `json:"contact_info"`
+	SiteBrand               *service.SiteBrand     `json:"site_brand"`
+	PartnerPolicy           *service.PartnerPolicy `json:"partner_policy"`
+	DocURL                  string                 `json:"doc_url"`
+	HomeContent             string                 `json:"home_content"`
+	CompactHomeEnabled      bool                   `json:"compact_home_enabled"`
+	HideCcsImportButton     bool                   `json:"hide_ccs_import_button"`
+	QuickImportImageGroupID int64                  `json:"quick_import_image_group_id"`
+	QuickImportGPTGroupIDs  []int64                `json:"quick_import_gpt_group_ids"`
+	QuickImportTextModelID  string                 `json:"quick_import_text_model_id"`
 
 	AutoConnectCodexGroupID       *int64 `json:"auto_connect_codex_group_id"`
 	AutoConnectClaudeGroupID      *int64 `json:"auto_connect_claude_group_id"`
@@ -565,6 +567,35 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if req.PartnerPolicy == nil || reflect.DeepEqual(previousSettings.PartnerPolicy, req.PartnerPolicy) {
+		omitted[service.SettingKeyPartnerPolicy] = struct{}{}
+		req.PartnerPolicy = previousSettings.PartnerPolicy
+	} else if err := req.PartnerPolicy.Validate(); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	} else if previousSettings.PartnerPolicy != nil && previousSettings.PartnerPolicy.Enabled && !req.PartnerPolicy.Enabled {
+		if !middleware.EnforceStepUpAlways(c, h.totpService, h.userService) {
+			return
+		}
+	}
+	if req.SiteBrand == nil {
+		omitted[service.SettingKeySiteBrand] = struct{}{}
+		req.SiteBrand = previousSettings.SiteBrand
+	} else {
+		brand, err := service.NormalizeSiteBrand(req.SiteBrand)
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		if reflect.DeepEqual(brand, previousSettings.SiteBrand) {
+			omitted[service.SettingKeySiteBrand] = struct{}{}
+		}
+		// An explicit empty object clears the published value.
+		if brand == nil {
+			brand = &service.SiteBrand{}
+		}
+		req.SiteBrand = brand
 	}
 	// Keep the effective previous default in the audit snapshot when this field is omitted.
 	passwordResetEnabled := req.PasswordResetEnabled
@@ -1782,6 +1813,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SiteSubtitle:                           req.SiteSubtitle,
 		APIBaseURL:                             req.APIBaseURL,
 		ContactInfo:                            req.ContactInfo,
+		SiteBrand:                              req.SiteBrand,
+		PartnerPolicy:                          req.PartnerPolicy,
 		DocURL:                                 req.DocURL,
 		HomeContent:                            req.HomeContent,
 		CompactHomeEnabled:                     req.CompactHomeEnabled,
@@ -2515,6 +2548,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SiteSubtitle:                                           updatedSettings.SiteSubtitle,
 		APIBaseURL:                                             updatedSettings.APIBaseURL,
 		ContactInfo:                                            updatedSettings.ContactInfo,
+		SiteBrand:                                              updatedSettings.SiteBrand,
+		PartnerPolicy:                                          updatedSettings.PartnerPolicy,
 		DocURL:                                                 updatedSettings.DocURL,
 		HomeContent:                                            updatedSettings.HomeContent,
 		CompactHomeEnabled:                                     updatedSettings.CompactHomeEnabled,

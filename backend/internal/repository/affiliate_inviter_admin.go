@@ -15,13 +15,13 @@ func (r *affiliateRepository) LookupInviter(ctx context.Context, lookup service.
 	var arg any
 	switch {
 	case lookup.ID > 0:
-		query = projection + "WHERE u.deleted_at IS NULL AND u.id = $1"
+		query = projection + "WHERE u.deleted_at IS NULL AND u.partner_site_id IS NULL AND u.id = $1"
 		arg = lookup.ID
 	case lookup.Email != "":
-		query = projection + "WHERE u.deleted_at IS NULL AND LOWER(TRIM(u.email)) = $1 LIMIT 2"
+		query = projection + "WHERE u.deleted_at IS NULL AND u.partner_site_id IS NULL AND LOWER(TRIM(u.email)) = $1 LIMIT 2"
 		arg = normalizeEmailLookupValue(lookup.Email)
 	case lookup.Code != "":
-		query = projection + "JOIN user_affiliates a ON a.user_id = u.id WHERE u.deleted_at IS NULL AND a.aff_code = $1"
+		query = projection + "JOIN user_affiliates a ON a.user_id = u.id WHERE u.deleted_at IS NULL AND u.partner_site_id IS NULL AND a.aff_code = $1"
 		arg = lookup.Code
 	default:
 		return nil, service.ErrInvalidInviterInput
@@ -57,8 +57,8 @@ func (r *affiliateRepository) GetUserInviter(ctx context.Context, userID int64) 
 SELECT COALESCE(a.inviter_id, 0), COALESCE(inviter.email, ''), COALESCE(inviter.username, '')
 FROM users u
 LEFT JOIN user_affiliates a ON a.user_id = u.id
-LEFT JOIN users inviter ON inviter.id = a.inviter_id AND inviter.deleted_at IS NULL AND inviter.status = $3
-WHERE u.id = $1 AND u.deleted_at IS NULL AND u.role = $2`, userID, service.RoleUser, service.StatusActive)
+LEFT JOIN users inviter ON inviter.id = a.inviter_id AND inviter.deleted_at IS NULL AND inviter.partner_site_id IS NULL AND inviter.status = $3
+WHERE u.id = $1 AND u.deleted_at IS NULL AND u.partner_site_id IS NULL AND u.role = $2`, userID, service.RoleUser, service.StatusActive)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func loadInviterParticipants(ctx context.Context, client *dbent.Client, userID, 
 SELECT u.id, u.email, u.username, u.role, u.status, a.user_id IS NOT NULL, COALESCE(a.inviter_id, 0)
 FROM users u
 LEFT JOIN user_affiliates a ON a.user_id = u.id
-WHERE u.id IN ($1, $2) AND u.deleted_at IS NULL`, userID, inviterID)
+WHERE u.id IN ($1, $2) AND u.deleted_at IS NULL AND u.partner_site_id IS NULL`, userID, inviterID)
 	if err != nil {
 		return target, inviter, err
 	}

@@ -731,6 +731,7 @@ const purchaseNavLabel = computed(() => {
       return t('nav.buySubscription')
   }
 })
+const flagPartner = makeSidebarFlag(FeatureFlags.partner)
 const flagAffiliate = makeSidebarFlag(FeatureFlags.affiliate)
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
@@ -751,6 +752,12 @@ function channelNavItems(): NavItem[] {
 // 条目顺序：首页 → 密钥 → 用量 → 可用渠道 → 渠道状态 → 订阅/支付 → 兑换/资料。
 // 可用渠道紧挨渠道状态之上，让用户"先看自己能用什么、再看对应状态"。
 function buildSelfNavItems(): NavItem[] {
+  if (appStore.cachedPublicSettings?.partner_customer) {
+    return [
+      { path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
+      { path: '/profile', label: t('nav.profile'), icon: UserIcon }
+    ]
+  }
   return [
     { path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
@@ -762,6 +769,7 @@ function buildSelfNavItems(): NavItem[] {
     { path: '/purchase', label: purchaseNavLabel.value, icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagPayment },
     { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true, featureFlag: flagPayment },
     { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true, featureFlag: flagRedeemPage },
+    { path: '/partner', label: t('partner.title'), icon: GlobeIcon, featureFlag: flagPartner },
     { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },
     { path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon, featureFlag: flagMCP },
@@ -810,6 +818,7 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/dashboard', label: t('admin.dashboard.title'), icon: DashboardIcon },
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
+    { path: '/admin/partners', label: t('partner.admin.directory'), icon: GlobeIcon, featureFlag: flagPartner },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },
     {
       path: '/admin/channels',

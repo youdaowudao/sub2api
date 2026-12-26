@@ -6805,6 +6805,27 @@
                 </button>
               </div>
 
+              <SiteBrandEditor v-model="form.site_brand" />
+
+              <fieldset v-if="form.partner_policy" class="space-y-4 rounded-xl border border-gray-200 p-4 dark:border-dark-600">
+                <legend class="px-1 font-medium">{{ t("partner.policy") }}</legend>
+                <label class="flex items-center justify-between gap-3">
+                  <span>{{ t("partner.enable") }}</span>
+                  <Toggle v-model="form.partner_policy.enabled" />
+                </label>
+                <p class="text-sm text-gray-500">{{ t("partner.either") }}</p>
+                <div class="grid gap-4 sm:grid-cols-2">
+                  <label>
+                    <span class="input-label">{{ t("partner.recharge") }}</span>
+                    <input v-model.number="form.partner_policy.min_recharge" type="number" min="0" step="any" class="input" required />
+                  </label>
+                  <label>
+                    <span class="input-label">{{ t("partner.days") }}</span>
+                    <input v-model.number="form.partner_policy.min_days" type="number" min="0" step="1" class="input" required />
+                  </label>
+                </div>
+              </fieldset>
+
               <!-- Contact Info -->
               <div>
                 <label
@@ -9316,6 +9337,7 @@ import type {
   Proxy,
 } from "@/types";
 import type { ProviderInstance } from "@/types/payment";
+import SiteBrandEditor from "@/features/brand/components/SiteBrandEditor.vue";
 import AppLayout from "@/components/layout/AppLayout.vue";
 import Icon from "@/components/icons/Icon.vue";
 import Select, { type SelectOption } from "@/components/common/Select.vue";
@@ -9389,6 +9411,20 @@ const autoUpstreamCooldown = ref<AutoUpstreamCooldownView | null>(null);
 const appStore = useAppStore();
 // 关闭 step-up 开关是敏感操作：后端返回 STEP_UP_REQUIRED 时弹 TOTP 码重试
 const settingsStepUp = useStepUp();
+const partnerWasEnabled = ref(false);
+async function confirmPartnerShutdown() {
+  if (!partnerWasEnabled.value || form.partner_policy?.enabled !== false) return true;
+  try {
+    const { getPartnerDirectory } = await import("@/api/partner");
+    const impact = await getPartnerDirectory();
+    const text = t("partner.admin.closeText");
+    const details = t("partner.admin.review", { sites: impact.running, customers: impact.customers });
+    return window.prompt([t("partner.admin.confirmClose"), details, t("partner.admin.closeHelp", { text })].join("\n")) === text;
+  } catch {
+    appStore.showError(t("partner.admin.closeFailed"));
+    return false;
+  }
+}
 const adminSettingsStore = useAdminSettingsStore();
 const isZhLocale = computed(() => locale.value.startsWith("zh"));
 
@@ -10161,6 +10197,8 @@ const form = reactive<SettingsForm>({
   site_subtitle: "Subscription to API Conversion Platform",
   api_base_url: "",
   contact_info: "",
+  site_brand: {},
+  partner_policy: { enabled: false, min_recharge: 100, min_days: 15 },
   doc_url: "",
   home_content: "",
   compact_home_enabled: false,
@@ -11554,6 +11592,9 @@ async function loadSettings() {
     settings.payment_load_balance_strategy =
       settings.payment_load_balance_strategy || "round-robin";
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
+    form.site_brand = settings.site_brand ?? {};
+    form.partner_policy = settings.partner_policy ?? form.partner_policy;
+    partnerWasEnabled.value = settings.partner_policy?.enabled === true;
     for (const [key, value] of Object.entries(settings)) {
       if (key === "ws_ingress_config" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" || key === "openai_native_tpm_stream_recovery_enabled") continue;
       if (value !== null && value !== undefined) {
@@ -12038,6 +12079,8 @@ async function saveSettings() {
       site_subtitle: form.site_subtitle,
       api_base_url: form.api_base_url,
       contact_info: form.contact_info,
+      site_brand: form.site_brand ?? {},
+      partner_policy: form.partner_policy,
       doc_url: form.doc_url,
       home_content: form.home_content,
       // Preserve the legacy value when saving unrelated settings.
@@ -12391,6 +12434,7 @@ async function saveSettings() {
       }
     }
 
+    if (!(await confirmPartnerShutdown())) return;
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
@@ -12418,6 +12462,8 @@ async function saveSettings() {
       form.quick_import_text_model_id = updated.quick_import_text_model_id;
     }
 
+    form.site_brand = updated.site_brand ?? {};
+    partnerWasEnabled.value = updated.partner_policy?.enabled === true;
     for (const [key, value] of Object.entries(updated)) {
       if (key === "ws_ingress_config" || key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" || key === "openai_native_tpm_stream_recovery_enabled") continue;
       if (value !== null && value !== undefined) {

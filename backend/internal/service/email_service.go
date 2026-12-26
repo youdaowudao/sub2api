@@ -96,6 +96,7 @@ const (
 
 // SMTPConfig SMTP配置
 type SMTPConfig struct {
+	partner  bool
 	Host     string
 	Port     int
 	Username string
@@ -144,6 +145,9 @@ func emailRecipientName(email string) string {
 
 // GetSMTPConfig 从数据库获取SMTP配置
 func (s *EmailService) GetSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.smtpConfig()
+	}
 	keys := []string{
 		SettingKeySMTPHost,
 		SettingKeySMTPPort,
@@ -189,6 +193,12 @@ func (s *EmailService) SendEmail(ctx context.Context, to, subject, body string) 
 	config, err := s.GetSMTPConfig(ctx)
 	if err != nil {
 		return err
+	}
+	if config.partner {
+		if err := s.SendEmailWithConfig(config, to, subject, body); err != nil {
+			return ErrRegistrationVerificationUnavailable
+		}
+		return nil
 	}
 	return s.SendEmailWithConfig(config, to, subject, body)
 }
@@ -257,6 +267,10 @@ func smtpTLSConfig(host string) *tls.Config {
 func (s *EmailService) connectSMTP(config *SMTPConfig) (*smtp.Client, error) {
 	addr := fmt.Sprintf("%s:%d", config.Host, config.Port)
 	dialer := &net.Dialer{Timeout: smtpDialTimeout}
+	if config.partner {
+		addr = net.JoinHostPort(config.Host, fmt.Sprint(config.Port))
+		dialer.Control = checkPartnerSMTPDestination
+	}
 	tlsConfig := smtpTLSConfig(config.Host)
 
 	if config.UseTLS {
@@ -273,7 +287,7 @@ func (s *EmailService) connectSMTP(config *SMTPConfig) (*smtp.Client, error) {
 		return s.connectSMTPStartTLS(dialer, addr, config.Host, tlsConfig, true)
 	}
 
-	return s.connectSMTPStartTLS(dialer, addr, config.Host, tlsConfig, false)
+	return s.connectSMTPStartTLS(dialer, addr, config.Host, tlsConfig, config.partner)
 }
 
 // connectSMTPStartTLS 建立明文连接并按需升级 STARTTLS。
@@ -332,7 +346,8 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 
 func (s *EmailService) sendRegistrationVerifyCode(ctx context.Context, email, siteName string, humanVerified bool, locale ...string) error {
 	// 检查是否在冷却期内
-	existing, err := s.cache.GetVerificationCode(ctx, email)
+	key := verificationMailboxKey(ctx, email)
+	existing, err := s.cache.GetVerificationCode(ctx, key)
 	if err == nil && existing != nil {
 		if time.Since(existing.CreatedAt) < verifyCodeCooldown {
 			return ErrVerifyCodeTooFrequent
@@ -353,11 +368,11 @@ func (s *EmailService) sendRegistrationVerifyCode(ctx context.Context, email, si
 		ExpiresAt:                 time.Now().Add(verifyCodeTTL),
 		RegistrationHumanVerified: humanVerified,
 	}
-	if err := s.cache.SetVerificationCode(ctx, email, data, verifyCodeTTL); err != nil {
+	if err := s.cache.SetVerificationCode(ctx, key, data, verifyCodeTTL); err != nil {
 		return fmt.Errorf("save verify code: %w", err)
 	}
 
-	if s.notificationEmailService != nil {
+	if PartnerFromContext(ctx) == nil && s.notificationEmailService != nil {
 		err := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
 			Event:          NotificationEmailEventAuthVerifyCode,
 			Locale:         firstEmailLocale(locale),
@@ -397,10 +412,11 @@ func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error
 
 func (s *EmailService) verifyRegistrationCode(ctx context.Context, email, code string, beforeConsume ...func(bool) error) (bool, error) {
 	var humanVerified bool
-	err := verifyCodeWithAttempts(ctx, email, code,
+	key := verificationMailboxKey(ctx, email)
+	err := verifyCodeWithAttempts(ctx, key, code,
 		s.cache.GetVerificationCode, s.cache.IncrVerificationCodeAttempts,
 		func() {
-			if err := s.cache.DeleteVerificationCode(ctx, email); err != nil {
+			if err := s.cache.DeleteVerificationCode(ctx, key); err != nil {
 				slog.Error("failed to delete verification code after success", "email", email, "error", err)
 			}
 		}, func(data *VerificationCodeData) error {

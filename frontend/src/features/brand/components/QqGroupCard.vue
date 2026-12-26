@@ -1,18 +1,19 @@
 <template>
-  <div class="qq-card" data-testid="qq-card">
+  <div v-if="contact" class="qq-card" data-testid="qq-card">
     <div class="qq-icon">
-      <img :src="qqGroup.penguinImage" alt="" />
+      <img v-if="contact.isQQ" src="/brand/qq-penguin.png" alt="" />
+      <Icon v-else name="chat" size="md" />
     </div>
     <div class="qq-text">
-      <div class="qq-label">{{ t('community.qqGroup') }}</div>
-      <div class="qq-number">{{ qqGroup.number }}</div>
+      <div class="qq-label">{{ contact.label }}</div>
+      <div v-if="contact.account" class="qq-number">{{ contact.account }}</div>
     </div>
     <div class="qq-actions">
-      <button type="button" class="qq-pill" data-testid="qq-copy" @click="copyNumber">
+      <button v-if="contact.account" type="button" class="qq-pill" data-testid="qq-copy" @click="copyNumber">
         <Icon name="copy" size="sm" />
         {{ t('community.copyNumber') }}
       </button>
-      <button type="button" class="qq-pill qq-pill-solid" data-testid="qq-scan" @click="showDialog = true">
+      <button v-if="contact.qr" type="button" class="qq-pill qq-pill-solid" data-testid="qq-scan" @click="showDialog = true">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect width="5" height="5" x="3" y="3" rx="1" />
           <rect width="5" height="5" x="16" y="3" rx="1" />
@@ -22,7 +23,10 @@
         {{ t('community.scanToJoin') }}
       </button>
     </div>
-    <QqGroupDialog :show="showDialog" @close="showDialog = false" />
+    <a v-if="contact.link" class="qq-pill" :href="contact.link" target="_blank" rel="noopener noreferrer" data-testid="qq-link">
+      {{ t('community.openLink') }}
+    </a>
+    <QqGroupDialog v-if="contact.qr" :brand="brand" :show="showDialog" @close="showDialog = false" />
   </div>
 </template>
 
@@ -30,17 +34,14 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import { useClipboard } from '@/composables/useClipboard'
-import { qqGroup } from '../config'
+import type { SiteBrand } from '@/types'
+import { useSiteContact } from '../siteContact'
 import QqGroupDialog from './QqGroupDialog.vue'
 
+const props = defineProps<{ brand?: SiteBrand | null }>()
+const { contact, copyNumber } = useSiteContact(() => props.brand)
 const { t } = useI18n()
 const showDialog = ref(false)
-
-// 点击时才取复制工具（它依赖全局状态），组件本身挂载不依赖全局状态
-function copyNumber() {
-  void useClipboard().copyToClipboard(qqGroup.number, t('community.copied'))
-}
 </script>
 
 <style scoped>

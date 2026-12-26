@@ -15,7 +15,7 @@ const { list, create, getKeyById, getPublicSettings, getAvailable, showSuccess, 
   showSuccess: vi.fn(),
   showError: vi.fn(),
   copyToClipboard: vi.fn().mockResolvedValue(true),
-  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; redeem_page_enabled?: boolean } | null }
+  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; site_brand?: import('@/types').SiteBrand; redeem_page_enabled?: boolean } | null }
 }))
 
 vi.mock('@/api/keys', () => ({ keysAPI: { list, create, getById: getKeyById } }))
@@ -59,7 +59,13 @@ const done = (w: Awaited<ReturnType<typeof panel>>, step: number) =>
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
-  settings.value = { payment_enabled: true }
+  settings.value = {
+    payment_enabled: true,
+    site_brand: {
+      kind: 'qq_group', account: '12345678', link: 'https://example.org/join', qr_url: '/qr.png',
+      group_file_url: '/group-file.png', help: 'Site help', reward: 'Site reward'
+    }
+  }
   list.mockResolvedValue({ items: [] })
   getPublicSettings.mockReset().mockResolvedValue({ quick_import_image_group_id: -1 })
   getKeyById.mockReset().mockImplementation(async (id: number) => {
@@ -148,7 +154,7 @@ describe('quick start panel', () => {
   })
 
   it('hides the recharge link only when both purchase and redemption are disabled', async () => {
-    settings.value = { payment_enabled: false, redeem_page_enabled: false }
+    settings.value = { ...settings.value, payment_enabled: false, redeem_page_enabled: false }
     const w = await panel()
     expect(w.find('[data-testid="quick-start-recharge"]').exists()).toBe(false)
     expect(w.find('[data-testid="quick-start-reward"]').exists()).toBe(true)
@@ -158,18 +164,32 @@ describe('quick start panel', () => {
     expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
   })
 
+  it('keeps top-up and tutorials usable when contact and promotions are blank', async () => {
+    settings.value = { payment_enabled: true }
+    const w = await panel()
+    for (const id of ['header-help', 'reward', 'group-lead', 'qq-copy', 'qq-scan']) {
+      expect(w.find('[data-testid="quick-start-' + id + '"]').exists()).toBe(false)
+    }
+    expect(w.get('[data-testid="quick-start-tutorial"]').attributes('href')).toBe(quickConnect.docsHome)
+    expect(w.get('[data-testid="quick-start-recharge"]').exists()).toBe(true)
+    expect(w.get('[data-testid="quick-start-import-lead"]').text()).toContain('selectAgentsDirect')
+    await w.get('[data-testid="quick-start-collapse"]').trigger('click')
+    expect(w.find('[data-testid="quick-start-copy-qq"]').exists()).toBe(false)
+    expect(w.get('[data-testid="quick-start-expand"]').exists()).toBe(true)
+  })
+
   it('copies the QQ number on desktop and links to the group on mobile', async () => {
     const w = await panel()
     await w.get('[data-testid="quick-start-qq-copy"]').trigger('click')
-    expect(copyToClipboard).toHaveBeenCalledWith('1020015031', 'community.copied')
-    expect(w.get('[data-testid="quick-start-qq-mobile"]').attributes('href')).toBe('https://qm.qq.com/q/o80PFAbey4')
+    expect(copyToClipboard).toHaveBeenCalledWith('12345678', 'community.copied')
+    expect(w.get('[data-testid="quick-start-qq-mobile"]').attributes('href')).toBe('https://example.org/join')
   })
 
   it('retains the QQ link, tutorial destinations and four non-interactive screenshots', async () => {
     const w = await panel({ balance: 3 })
     const connect = w.get('[data-testid="quick-start-step-2"]')
     expect(connect.get('[data-testid="quick-start-step-badge"]').text()).toBe('dashboard.quickStart.step3Badge')
-    expect(connect.get('[data-testid="quick-start-group-join"]').text()).toContain('1020015031')
+    expect(connect.get('[data-testid="quick-start-group-join"]').text()).toContain('12345678')
     expect(connect.get('[data-testid="quick-start-group-join"] img').attributes('src')).toBe('/brand/qq-penguin.png')
     const links = connect.get('[data-testid="quick-start-install"]').findAll('a')
     expect(links.map(link => link.attributes('href'))).toEqual([
@@ -242,7 +262,7 @@ describe('quick start panel', () => {
   it('preserves the original recharge guidance and highlights the connection step after top-up', async () => {
     const w = await panel()
     expect(w.get('[data-testid="quick-start-step-1"]').classes()).toContain('step-guide')
-    expect(w.get('[data-testid="quick-start-reward"]').element.parentElement?.querySelector('[data-testid="guide-bubble"]')?.textContent).toContain('dashboard.quickStart.guide.step2')
+    expect(w.get('[data-testid="quick-start-reward"]').element.parentElement?.querySelector('[data-testid="guide-bubble"]')?.textContent).toContain('Site reward')
     await w.setProps({ balance: 1 })
     expect(w.get('[data-testid="quick-start-step-2"]').classes()).toContain('step-guide')
     expect(w.find('[data-testid="guide-bubble"]').exists()).toBe(false)
@@ -267,7 +287,7 @@ describe('PowerShell helper instructions', () => {
     try {
       const w = await panel()
       expect(w.find('[data-testid="quick-start-helper-help"]').exists()).toBe(false)
-      expect(w.get('[data-testid="quick-start-group-join"]').text()).toContain('1020015031')
+      expect(w.get('[data-testid="quick-start-group-join"]').text()).toContain('12345678')
       expect(w.get('[data-testid="quick-start-trust"]').text()).toBe('dashboard.quickStart.step3TrustMac')
     } finally {
       ua.mockRestore()
@@ -281,9 +301,8 @@ describe('help to keep newcomers', () => {
     const dialog = w.findAllComponents({ name: 'QqGroupDialog' }).at(-1)!
     await w.get('[data-testid="quick-start-header-help"]').trigger('click')
     expect(dialog.props('show')).toBe(true)
-    expect(w.get('[data-testid="quick-start-header-help"]').text()).toBe('dashboard.quickStart.headerHelp')
-    expect(w.get('[data-testid="quick-start-qq-help"]').text()).toBe('dashboard.quickStart.qqHelp')
-    expect(w.get('[data-testid="quick-start-qq-help-mobile"]').text()).toBe('dashboard.quickStart.qqHelp')
+    expect(w.get('[data-testid="quick-start-header-help"]').text()).toBe('Site help')
+    expect(w.get('[data-testid="quick-start-qq-help"]').text()).toBe('Site help')
     const html = w.html()
     expect(html.indexOf('quick-start-qq-scan')).toBeLessThan(html.indexOf('quick-start-tutorial'))
     expect(w.get('[data-testid="quick-start-qq-scan"]').classes()).not.toContain('btn-sm')

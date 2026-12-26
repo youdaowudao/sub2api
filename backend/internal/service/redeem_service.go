@@ -223,9 +223,14 @@ func (s *RedeemService) GenerateCodes(ctx context.Context, req GenerateCodesRequ
 		value = 0
 	}
 
+	generate := s.GenerateRandomCode
+	if PartnerIssuer(ctx) > 0 && codeType == RedeemTypeInvitation {
+		// Keep the same entropy in the original 32-character database column.
+		generate = GenerateRedeemCode
+	}
 	codes := make([]RedeemCode, 0, req.Count)
 	for i := 0; i < req.Count; i++ {
-		code, err := s.GenerateRandomCode()
+		code, err := generate()
 		if err != nil {
 			return nil, fmt.Errorf("generate code: %w", err)
 		}

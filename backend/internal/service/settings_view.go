@@ -164,6 +164,8 @@ type SystemSettings struct {
 	SiteSubtitle            string
 	APIBaseURL              string
 	ContactInfo             string
+	SiteBrand               *SiteBrand
+	PartnerPolicy           *PartnerPolicy
 	DocURL                  string
 	HomeContent             string
 	CompactHomeEnabled      bool
@@ -389,6 +391,9 @@ type PublicSettings struct {
 	SiteSubtitle                        string
 	APIBaseURL                          string
 	ContactInfo                         string
+	SiteBrand                           *SiteBrand
+	PartnerCustomer                     bool
+	PartnerEnabled                      bool
 	DocURL                              string
 	HomeContent                         string
 	CompactHomeEnabled                  bool

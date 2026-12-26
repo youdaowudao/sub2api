@@ -57,6 +57,7 @@ func SetupRouter(
 	refreshFrameOrigins() // 启动时初始化
 
 	// 应用中间件
+	r.Use(handlers.User.ResolvePartner)
 	r.Use(middleware2.GlobalAccessIPBlacklist(opsService))
 	r.Use(drain.TrackWebSocketSessions())
 	r.Use(middleware2.RequestLogger())

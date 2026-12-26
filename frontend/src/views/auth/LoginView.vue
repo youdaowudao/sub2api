@@ -9,7 +9,7 @@
         <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
           {{ t('auth.signInToAccount') }}
         </p>
-        <QqGroupInline />
+        <QqGroupInline :brand="siteBrand" />
       </div>
       <!-- Login Form -->
       <form @submit.prevent="handleLogin" class="space-y-5">
@@ -267,6 +267,7 @@ const registerLink = computed(() => router.currentRoute.value.query.redirect ===
   : '/register')
 const authStore = useAuthStore()
 const appStore = useAppStore()
+const siteBrand = ref<import('@/types').SiteBrand | null>(null)
 
 // ==================== State ====================
 
@@ -389,6 +390,7 @@ onMounted(async () => {
 
   try {
     const settings = await getPublicSettings()
+    siteBrand.value = settings.site_brand ?? null
     registrationEnabled.value = settings.registration_enabled === true
     const sceneFlags = captchaSceneFlags(settings, 'login')
     turnstileEnabled.value = sceneFlags.turnstile

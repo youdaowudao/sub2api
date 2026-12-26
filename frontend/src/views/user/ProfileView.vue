@@ -15,9 +15,9 @@
           <div v-if="!activeTab" class="flex justify-center py-12"><LoadingSpinner /></div>
           <div v-show="activeTab === 'checkin'" class="ci-pane">
             <UserDashboardCheckin ref="checkinCard" class="ci-card" :checkin="checkin" />
-            <ProfileCheckinRecords :checkin="checkin" :visible="activeTab === 'checkin'" />
+            <ProfileCheckinRecords v-if="!isPartner" :checkin="checkin" :visible="activeTab === 'checkin'" />
           </div>
-          <ProfileRechargeRecords v-show="activeTab === 'recharge'" @count="rechargeCount = $event" />
+          <ProfileRechargeRecords v-if="!isPartner" v-show="activeTab === 'recharge'" @count="rechargeCount = $event" />
           <section v-show="activeTab === 'security'" class="card profile-security">
             <ProfilePasswordForm embedded />
             <ProfileTotpCard />
@@ -58,7 +58,9 @@ const route = useRoute()
 const router = useRouter()
 const activeTab = ref<ProfileTab | null>(null)
 const settingsReady = ref(false)
-const checkin = reactive(useDashboardCheckin())
+const appStore = useAppStore()
+const isPartner = computed(() => appStore.cachedPublicSettings?.partner_customer === true)
+const checkin = reactive(useDashboardCheckin(!isPartner.value))
 const checkinCard = ref<InstanceType<typeof UserDashboardCheckin> | null>(null)
 const checkinDisabled = computed(() => checkin.loading || checkin.submitting || !!checkinCard.value?.actionBusy || checkin.details?.status === 'too_new')
 async function activateCheckin() {
@@ -68,15 +70,16 @@ async function activateCheckin() {
   if (['available', 'bind_email'].includes(checkin.details?.status || '')) checkinCard.value?.fromHeader()
 }
 const rechargeCount = ref<number | null>(null)
-const tabList = computed(() => profileTabs.filter(tab => tab !== 'notify' || balanceLowNotifyEnabled.value))
+const tabList = computed(() => profileTabs.filter(tab => isPartner.value ? ['account', 'security'].includes(tab) : tab !== 'notify' || balanceLowNotifyEnabled.value))
 async function selectTab(tab: ProfileTab) {
   activeTab.value = tab
   if (route.query.tab !== tab) await router.replace({ query: { ...route.query, tab } })
 }
 watch(() => route.query.tab, value => {
-  if (validProfileTab(value, balanceLowNotifyEnabled.value)) activeTab.value = value
+  if (isPartner.value) {
+    activeTab.value = value === 'security' ? 'security' : 'account'
+  } else if (validProfileTab(value, balanceLowNotifyEnabled.value)) activeTab.value = value
 })
-const appStore = useAppStore()
 const authStore = useAuthStore()
 const user = computed(() => authStore.user)
 
@@ -109,6 +112,10 @@ function refreshAfterBinding() {
 }
 
 onMounted(async () => {
+  if (isPartner.value) {
+    activeTab.value = route.query.tab === 'security' ? 'security' : 'account'
+    return
+  }
   const profileRefresh = authStore.refreshUser().catch((error) => {
     console.error('Failed to refresh profile:', error)
   })

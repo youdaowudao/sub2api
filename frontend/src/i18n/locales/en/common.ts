@@ -9,6 +9,7 @@ export default {
     peakRateImageNote: '; image tokens billed as tokens are also affected, per-image billing is unaffected',
     save: 'Save',
     saved: 'Saved successfully',
+    saveFailed: 'Could not save changes. Please try again.',
     deleted: 'Deleted successfully',
     cancel: 'Cancel',
     delete: 'Delete',

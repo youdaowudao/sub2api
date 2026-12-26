@@ -427,7 +427,7 @@ func (h *AuthHandler) findLinuxDoCompatEmailUser(ctx context.Context, email stri
 	}
 
 	userEntity, err := client.User.Query().
-		Where(userNormalizedEmailPredicate(email)).
+		Where(mainOAuthUser, userNormalizedEmailPredicate(email)).
 		Order(dbent.Asc(dbuser.FieldID)).
 		All(ctx)
 	if err != nil {

@@ -1,12 +1,15 @@
 <template>
-  <!-- 收起：一条 QQ 群 + 文档 + 展开 -->
+  <!-- 收起时保留教程和轮换提示 -->
   <div v-if="!expanded" class="card qs-bar" data-testid="quick-start-collapsed">
-    <img :src="qqGroup.penguinImage" alt="" class="h-6 w-auto" />
-    <span class="text-sm text-gray-500 dark:text-dark-400">{{ t('community.qqGroup') }}</span>
-    <span class="text-base font-bold tabular-nums text-gray-900 dark:text-white">{{ qqGroup.number }}</span>
-    <button type="button" class="btn btn-sec btn-sm hidden sm:inline-flex" data-testid="quick-start-copy-qq" @click="copyQq">{{ t('community.copyNumber') }}</button>
-    <button type="button" class="btn btn-primary btn-sm hidden sm:inline-flex" @click="showQr = true">{{ t('community.scanToJoin') }}</button>
-    <a :href="qqGroup.link" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm sm:hidden">{{ t('community.joinGroup') }}</a>
+    <template v-if="contact">
+      <img v-if="contact.isQQ" src="/brand/qq-penguin.png" alt="" class="h-6 w-auto" />
+      <span class="text-sm text-gray-500 dark:text-dark-400">{{ contact.label }}</span>
+      <button v-if="contact.account" type="button" class="inline-flex items-center gap-1 font-bold" data-testid="quick-start-copy-qq" @click="copyNumber">
+        {{ contact.account }}<Icon name="copy" size="sm" />
+      </button>
+      <button v-if="contact.qr" type="button" class="btn btn-primary btn-sm" @click="showQr = true">{{ t('community.scanToJoin') }}</button>
+      <a v-if="contact.link" :href="contact.link" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">{{ t('community.openLink') }}</a>
+    </template>
     <a :href="quickConnect.docsHome" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-primary-600 dark:text-dark-300">
       <Icon name="book" size="sm" />{{ t('dashboard.quickStart.tutorial') }}
     </a>
@@ -14,14 +17,15 @@
     <p class="qs-tip" :data-tip="tip.id" data-testid="quick-start-tip">
       <Icon name="lightbulb" size="sm" class="flex-none text-amber-500" />
       <span class="flex-none font-medium text-amber-600 dark:text-amber-400">{{ t('dashboard.quickStart.tipsLabel') }}</span>
-      <span class="min-w-0 md:truncate" :title="t(`dashboard.quickStart.tips.${tip.id}`)">{{ t(`dashboard.quickStart.tips.${tip.id}`) }}</span>
+      <span class="min-w-0 md:truncate" :title="tipText">{{ tipText }}</span>
       <router-link v-if="'to' in tip" :to="tip.to" class="flex-none whitespace-nowrap font-medium text-primary-600 hover:underline dark:text-primary-400" data-testid="quick-start-tip-action">{{ t(`dashboard.quickStart.tipActions.${tip.id}`) }} →</router-link>
-      <button v-else-if="'qr' in tip" type="button" class="flex-none whitespace-nowrap font-medium text-primary-600 hover:underline dark:text-primary-400" data-testid="quick-start-tip-action" @click="showQr = true">{{ t(`dashboard.quickStart.tipActions.${tip.id}`) }} →</button>
+      <button v-else-if="'qr' in tip && contact?.qr" type="button" class="flex-none text-primary-600 hover:underline" data-testid="quick-start-tip-action" @click="showQr = true">{{ t('community.scanToJoin') }} →</button>
+      <a v-else-if="'qr' in tip && contact?.link" :href="contact.link" target="_blank" rel="noopener noreferrer" data-testid="quick-start-tip-action">{{ contact.label }} →</a>
     </p>
     <button type="button" class="ml-auto inline-flex items-center gap-1 text-sm text-primary-600 dark:text-primary-400" data-testid="quick-start-expand" @click="expanded = true">
       {{ t('dashboard.quickStart.expand') }}<Icon name="chevronDown" size="sm" />
     </button>
-    <QqGroupDialog :show="showQr" @close="showQr = false" />
+    <QqGroupDialog v-if="contact?.qr" :brand="brand" :show="showQr" @close="showQr = false" />
   </div>
 
   <section v-else ref="quickStartPanel" class="card qs-full" data-testid="quick-start">
@@ -33,9 +37,8 @@
           <span class="tagline-text">{{ t('dashboard.quickStart.tagline') }}</span>
         </span>
       </div>
-      <!-- 标题行右侧：劝留文案，点了弹出扫码加群；窄屏放不下就不显示 -->
-      <button type="button" class="header-help ml-auto hidden lg:inline-flex" data-testid="quick-start-header-help" @click="showQr = true">
-        <img :src="qqGroup.penguinImage" alt="" class="h-4 w-auto" />{{ t('dashboard.quickStart.headerHelp') }}
+      <button v-if="contact?.help" type="button" class="header-help ml-auto hidden lg:inline-flex" data-testid="quick-start-header-help" @click="openContact">
+        {{ contact.help }}
       </button>
       <button type="button" class="ml-4 flex-none text-sm text-gray-500 hover:text-gray-700 dark:text-dark-400 dark:hover:text-dark-200" data-testid="quick-start-collapse" @click="expanded = false">
         {{ t('dashboard.quickStart.collapse') }}
@@ -52,14 +55,13 @@
             <p class="step-label">{{ t('dashboard.quickStart.step2Label') }}</p>
             <p class="step-value tabular-nums" :class="hasBalance ? 'text-emerald-600 dark:text-emerald-400' : ''" data-testid="quick-start-balance">¥{{ balance.toFixed(2) }}</p>
           </div>
-          <!-- 指引充值时卡片又窄、一行放不下：「进群领 2 元」排上面、「去充值」排下面，气泡在上方留出的空位里，不压住按钮 -->
           <div class="step-foot flex-wrap gap-x-3 gap-y-2" :class="{ '!pt-14 step2-foot-guided': guideStep === 1 }">
             <router-link v-if="rechargePath" :to="rechargePath" class="btn" :class="guideStep === 1 ? 'btn-primary' : 'btn-secondary'" data-testid="quick-start-recharge">{{ t('dashboard.quickStart.step2Action') }}</router-link>
-            <span class="relative inline-flex">
-              <button type="button" class="inline-flex items-center gap-1.5 whitespace-nowrap text-[15px] font-medium text-primary-600 hover:underline dark:text-primary-400" data-testid="quick-start-reward" @click="showQr = true">
-                <img :src="qqGroup.penguinImage" alt="" class="h-4 w-auto" />{{ t('dashboard.quickStart.step2Reward') }}
+            <span v-if="contact?.reward" class="relative inline-flex">
+              <button type="button" class="inline-flex items-center gap-1.5 text-[15px] font-medium text-primary-600 hover:underline dark:text-primary-400" data-testid="quick-start-reward" @click="openContact">
+                {{ contact.reward }}
               </button>
-              <GuideBubble v-if="guideStep === 1" :text="t('dashboard.quickStart.guide.step2')" align="end" wrap class="card-bubble" />
+              <GuideBubble v-if="guideStep === 1" :text="contact.reward" align="end" wrap class="card-bubble" />
             </span>
           </div>
         </div>
@@ -75,18 +77,21 @@
                 {{ t('dashboard.quickStart.installAgents') }}
                 <a v-for="app in agentTutorials" :key="app.name" :href="app.href" target="_blank" rel="noopener noreferrer" class="agent-link">{{ app.name }}</a>
               </p>
-              <p class="step3-lead" data-testid="quick-start-group-lead">
-                {{ t('dashboard.quickStart.step3GroupLead') }}
-                <button type="button" class="step3-group-qq-link" :title="t('community.scanToJoin')" :aria-label="`${t('community.scanToJoin')} ${qqGroup.number}`" data-testid="quick-start-group-join" @click="showQr = true">
-                  <img :src="qqGroup.penguinImage" alt="" />
-                  <span>{{ t('dashboard.quickStart.step3GroupLabel', { number: qqGroup.number }) }}</span>
-                </button>
-                {{ t('dashboard.quickStart.step3GroupTail') }}
-                <span class="helper-file-name">{{ t('dashboard.quickStart.step3HelperFile') }}</span>{{ t('dashboard.quickStart.unpackHelper') }}
-              </p>
-              <img :src="groupFileImage" :alt="t('dashboard.quickStart.step3HelperFile')" width="318" height="218" loading="lazy" draggable="false" class="group-file-shot tutorial-image" />
+              <template v-if="contact?.groupFile">
+                <p class="step3-lead" data-testid="quick-start-group-lead">
+                  {{ t('dashboard.quickStart.step3GroupLead') }}
+                  <button type="button" class="step3-group-qq-link" data-testid="quick-start-group-join" @click="openContact">
+                    <img src="/brand/qq-penguin.png" alt="" />
+                    <span>{{ contact.label }} {{ contact.account }}</span>
+                  </button>
+                  {{ t('dashboard.quickStart.step3GroupTail') }}
+                  <span class="helper-file-name">{{ t('dashboard.quickStart.step3HelperFile') }}</span>{{ t('dashboard.quickStart.unpackHelper') }}
+                </p>
+                <img :src="contact.groupFile" :alt="t('dashboard.quickStart.step3HelperFile')" width="318" height="218"
+                  referrerpolicy="no-referrer" loading="lazy" draggable="false" class="group-file-shot tutorial-image" data-testid="quick-start-group-file" />
+              </template>
               <p class="step3-lead" data-testid="quick-start-import-lead">
-                {{ t('dashboard.quickStart.selectAgents') }}
+                {{ t(contact?.groupFile ? 'dashboard.quickStart.selectAgents' : 'dashboard.quickStart.selectAgentsDirect') }}
                 <button type="button" class="connect-summary-link" :aria-expanded="showConnectPictures" aria-controls="quick-start-connect-pictures" data-testid="quick-start-connect-pictures-toggle" @click="showConnectPictures = !showConnectPictures">
                   <Icon name="chevronRight" size="sm" class="helper-chevron" :class="{ 'rotate-90': showConnectPictures }" />
                   {{ t('dashboard.quickStart.connectPictures') }}
@@ -107,7 +112,7 @@
               </figure>
             </div>
           </div>
-          <details v-if="os === 'windows'" class="helper-help mt-2" data-testid="quick-start-helper-help">
+          <details v-if="os === 'windows'" :key="contact?.groupFile" :open="!contact?.groupFile" class="helper-help mt-2" data-testid="quick-start-helper-help">
             <summary class="helper-summary">
               <Icon name="chevronRight" size="sm" class="helper-chevron" />
               <span>{{ t('dashboard.quickStart.step3HelperTitle') }}</span>
@@ -164,41 +169,33 @@
       </li>
     </ol>
 
-    <!-- 底部 QQ 群：电脑点群号复制、扫码；手机整行跳转加群 -->
-    <div class="quick-qq-foot border-t border-gray-100 bg-gray-50/70 px-5 py-4 dark:border-dark-700 dark:bg-dark-800/40">
-      <a :href="qqGroup.link" target="_blank" rel="noopener noreferrer" class="flex items-center gap-3 sm:hidden" data-testid="quick-start-qq-mobile">
-        <img :src="qqGroup.penguinImage" alt="" class="h-8 w-auto" />
-        <span class="flex min-w-0 flex-col">
-          <span class="whitespace-nowrap text-xs text-gray-500 dark:text-dark-400">{{ t('community.qqGroup') }}</span>
-          <span class="whitespace-nowrap text-xl font-extrabold tabular-nums text-gray-900 dark:text-white">{{ qqGroup.number }}</span>
-        </span>
-        <span class="btn btn-primary ml-auto whitespace-nowrap">{{ t('dashboard.quickStart.qqTap') }}</span>
-      </a>
-      <a :href="qqGroup.link" target="_blank" rel="noopener noreferrer" class="support-link mt-2.5 inline-flex !items-start sm:hidden" data-testid="quick-start-qq-help-mobile">
-        <img :src="qqGroup.penguinImage" alt="" class="mt-0.5 h-4 w-auto flex-none" /><span class="whitespace-normal">{{ t('dashboard.quickStart.qqHelp') }}</span>
-      </a>
-      <div class="hidden flex-wrap items-center gap-x-4 gap-y-3 sm:flex">
-        <img :src="qqGroup.penguinImage" alt="" class="h-9 w-auto" />
-        <span class="text-sm text-gray-500 dark:text-dark-400">{{ t('community.qqGroup') }}</span>
-        <button type="button" class="group inline-flex items-baseline gap-2" :title="t('dashboard.quickStart.qqCopyHint')" data-testid="quick-start-qq-copy" @click="copyQq">
-          <span class="text-2xl font-extrabold tabular-nums tracking-wide text-gray-900 group-hover:text-primary-600 dark:text-white">{{ qqGroup.number }}</span>
-          <Icon name="copy" size="sm" class="text-gray-400 group-hover:text-primary-600" />
-        </button>
-        <!-- 扫码按钮紧跟群号，放在左边 -->
-        <button type="button" class="btn btn-primary" data-testid="quick-start-qq-scan" @click="showQr = true">{{ t('community.scanToJoin') }}</button>
-        <span class="flex flex-col gap-0.5 text-sm">
-          <span class="text-gray-500 dark:text-dark-400">{{ t('community.newcomerReward') }}</span>
-          <!-- 求助文案带小企鹅，点了弹出扫码加群 -->
-          <button type="button" class="support-link inline-flex" data-testid="quick-start-qq-help" @click="showQr = true">
-            <img :src="qqGroup.penguinImage" alt="" class="h-4 w-auto" />{{ t('dashboard.quickStart.qqHelp') }}
-          </button>
-        </span>
-        <a :href="quickConnect.docsHome" target="_blank" rel="noopener noreferrer" class="btn btn-secondary ml-auto" data-testid="quick-start-tutorial">
-          <Icon name="book" size="sm" />{{ t('dashboard.quickStart.tutorial') }}
+    <!-- 教程入口始终可用，联系方式随当前站点配置显示。 -->
+    <div class="quick-qq-foot flex flex-wrap items-center gap-4 border-t border-gray-100 bg-gray-50/70 px-5 py-4 dark:border-dark-700 dark:bg-dark-800/40">
+      <template v-if="contact">
+        <a v-if="contact.link" :href="contact.link" target="_blank" rel="noopener noreferrer" class="flex items-center gap-3 sm:hidden" data-testid="quick-start-qq-mobile">
+          <img v-if="contact.isQQ" src="/brand/qq-penguin.png" alt="" class="h-8 w-auto" />
+          <span>{{ contact.label }} {{ contact.account }}</span>
+          <Icon name="externalLink" size="sm" />
         </a>
-      </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <img v-if="contact.isQQ" src="/brand/qq-penguin.png" alt="" class="hidden h-9 w-auto sm:block" />
+          <span :class="{ 'hidden sm:inline': contact.link }">{{ contact.label }}</span>
+          <button v-if="contact.account" type="button" class="inline-flex items-center gap-2 font-semibold"
+            :title="t('community.copyNumber')" data-testid="quick-start-qq-copy" @click="copyNumber">
+            <span class="break-all text-xl">{{ contact.account }}</span>
+            <Icon name="copy" size="sm" />
+          </button>
+          <button v-if="contact.qr" type="button" class="btn btn-primary" data-testid="quick-start-qq-scan" @click="showQr = true">{{ t('community.scanToJoin') }}</button>
+          <a v-if="contact.link" :href="contact.link" target="_blank" rel="noopener noreferrer" class="btn btn-secondary hidden sm:inline-flex">{{ t('community.openLink') }}</a>
+          <span v-if="contact.reward" class="text-sm">{{ contact.reward }}</span>
+          <button v-if="contact.help" type="button" class="support-link inline-flex" data-testid="quick-start-qq-help" @click="openContact">{{ contact.help }}</button>
+        </div>
+      </template>
+      <a :href="quickConnect.docsHome" target="_blank" rel="noopener noreferrer" class="btn btn-secondary ml-auto" data-testid="quick-start-tutorial">
+        <Icon name="book" size="sm" />{{ t('dashboard.quickStart.tutorial') }}
+      </a>
     </div>
-    <QqGroupDialog :show="showQr" @close="showQr = false" />
+    <QqGroupDialog v-if="contact?.qr" :brand="brand" :show="showQr" @close="showQr = false" />
   </section>
 </template>
 
@@ -207,7 +204,8 @@ import { computed, defineComponent, h, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import QqGroupDialog from '@/features/brand/components/QqGroupDialog.vue'
-import { currentTipIndex, qqGroup, quickConnect, quickStartTips } from '@/features/brand/config'
+import { currentTipIndex, quickConnect, quickStartTips } from '@/features/brand/config'
+import { useSiteContact } from '@/features/brand/siteContact'
 import GuideBubble from '@/features/brand/components/GuideBubble.vue'
 import { hasUsedQuickImportKey, useQuickImportUsage } from '@/features/brand/useQuickImportUsage'
 import { keysAPI } from '@/api/keys'
@@ -215,7 +213,6 @@ import { useAppStore } from '@/stores/app'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { useClipboard } from '@/composables/useClipboard'
 import type { ApiKey } from '@/types'
-import groupFileImage from '@/assets/quick-start/group-file.png'
 import chooseAppsImage from '@/assets/quick-start/choose-apps.png'
 import connectedImage from '@/assets/quick-start/connected.png'
 import chooseModelImage from '@/assets/quick-start/choose-model.png'
@@ -235,7 +232,15 @@ const showQr = ref(false)
 const showConnectPictures = ref(false)
 const quickStartPanel = ref<HTMLElement | null>(null)
 const keys = ref<ApiKey[]>([])
-const tip = quickStartTips[currentTipIndex()]
+const brand = computed(() => appStore.cachedPublicSettings?.site_brand)
+const { contact, copyNumber } = useSiteContact(() => brand.value)
+const tip = computed(() => {
+  const tips = appStore.cachedPublicSettings?.partner_customer
+    ? quickStartTips.filter(item => !('to' in item))
+    : quickStartTips
+  return tips[currentTipIndex(Date.now(), tips.length)]
+})
+const tipText = computed(() => ('qr' in tip.value && contact.value?.help) || t('dashboard.quickStart.tips.' + tip.value.id))
 
 const hasBalance = computed(() => props.balance > 0)
 const accountId = computed(() => props.accountId)
@@ -303,6 +308,7 @@ const connectPictures = computed(() => [
 
 const rechargePath = computed(() => {
   const settings = appStore.cachedPublicSettings
+  if (settings?.partner_customer) return null
   if (settings?.payment_enabled !== false) return '/purchase'
   return resolveFeatureFlag(settings, FeatureFlags.redeemPage) ? '/redeem' : null
 })
@@ -321,9 +327,10 @@ function stepClass(index: number, done: boolean) {
 }
 
 const guideStep = computed<1 | 2 | null>(() => !hasBalance.value ? 1 : !hasUsage.value ? 2 : null)
-
-function copyQq() {
-  void useClipboard().copyToClipboard(qqGroup.number, t('community.copied'))
+function openContact() {
+  if (contact.value?.qr) showQr.value = true
+  else if (contact.value?.link) window.open(contact.value.link, '_blank', 'noopener,noreferrer')
+  else copyNumber()
 }
 
 const StepHead = defineComponent({

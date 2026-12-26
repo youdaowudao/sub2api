@@ -1,0 +1,180 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strconv"
+
+	"github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+type partnerRepository struct {
+	client             *ent.Client
+	defaultConcurrency int
+}
+
+func NewPartnerRepository(client *ent.Client, cfg *config.Config) service.PartnerRepository {
+	return &partnerRepository{client: client, defaultConcurrency: cfg.Default.UserConcurrency}
+}
+
+func (r *partnerRepository) InTransaction(ctx context.Context, fn func(context.Context) error) error {
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = fn(ent.NewTxContext(ctx, tx)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// The two blacklists deliberately do not appear here. Snapshot only the choices,
+// never the owner's contact information, payment or provider credentials.
+func (r *partnerRepository) OwnerSnapshot(ctx context.Context, ownerID int64, lock bool) (*service.PartnerSnapshot, error) {
+	keys := []string{service.SettingKeyPartnerPolicy}
+	suffix := ""
+	if lock {
+		keys = append(keys, service.SettingKeyRegistrationEnabled, service.SettingKeyEmailVerifyEnabled,
+			service.SettingKeyRegistrationEmailSuffixWhitelist, service.SettingKeyRegistrationEmailDomainQuotaEnabled,
+			service.SettingKeyRegistrationOverseasVerifyEnabled, service.SettingKeyRegistrationOverseasEmailVerifyEnabled,
+			service.SettingKeyRegistrationRepeatIPVerifyEnabled, service.SettingKeyInvitationCodeEnabled,
+			service.SettingKeyAuthSourceDefaultEmailGrantOnSignup, service.SettingKeyAuthSourceDefaultEmailConcurrency,
+			service.SettingKeyCaptchaScenePolicy, service.SettingKeyTotpEnabled, service.SettingKeyDefaultConcurrency, service.SettingKeyDefaultUserRPMLimit)
+		suffix = " FOR UPDATE OF u"
+	}
+	filter, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	const query = `SELECT u.created_at,now(),
+ COALESCE((SELECT jsonb_object_agg(key,value) FROM settings WHERE key IN (SELECT jsonb_array_elements_text($2::jsonb))), '{}'::jsonb),
+ COALESCE((to_jsonb(s)-'registration'-'owner_id'-'brand') || jsonb_build_object('site_brand',s.brand,'host',COALESCE(d.hostname,'')),'null'::jsonb)
+ FROM users u LEFT JOIN partner_sites s ON s.owner_id=u.id
+ LEFT JOIN partner_domains d ON d.site_id=s.id AND d.active
+ WHERE u.id=$1 AND u.partner_site_id IS NULL AND u.deleted_at IS NULL AND u.status='active'`
+	var result service.PartnerSnapshot
+	var settings, site []byte
+	err = scanSingleRow(ctx, clientFromContext(ctx, r.client), query+suffix, []any{ownerID, string(filter)}, &result.RegisteredAt, &result.AsOf, &settings, &site)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrUserNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal(settings, &result.Settings); err != nil {
+		return nil, err
+	}
+	if lock {
+		if n, err := strconv.Atoi(result.Settings[service.SettingKeyDefaultConcurrency]); err != nil || n < 1 {
+			result.Settings[service.SettingKeyDefaultConcurrency] = strconv.Itoa(r.defaultConcurrency)
+		}
+	}
+	if err = json.Unmarshal(site, &result.Site); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func readPartnerSite(ctx context.Context, client *ent.Client, q string, args ...any) (*service.PartnerSite, error) {
+	var raw []byte
+	if err := scanSingleRow(ctx, client, q, args, &raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrPartnerSiteNotFound
+		}
+		return nil, err
+	}
+	var site service.PartnerSite
+	if err := json.Unmarshal(raw, &site); err != nil {
+		return nil, err
+	}
+	return &site, nil
+}
+
+func (r *partnerRepository) CreateSite(ctx context.Context, ownerID int64, reason string, defaults map[string]string) (*service.PartnerSite, error) {
+	metadata, err := json.Marshal(defaults)
+	if err != nil {
+		return nil, err
+	}
+	// The owner lock serializes the normal case. A concurrent transaction may
+	// already have taken its snapshot before the lock was released. Only the
+	// transaction that inserts the site writes its address and opening event.
+	const query = `WITH candidate AS (
+ SELECT nextval(pg_get_serial_sequence('partner_sites','id')) AS id
+ ), site AS (
+ INSERT INTO partner_sites(id,owner_id,opened_by,registration)
+ SELECT id,$1,$2,$3::jsonb FROM candidate
+ ON CONFLICT(owner_id) DO UPDATE SET owner_id=EXCLUDED.owner_id
+ RETURNING *
+ ), address AS (
+ INSERT INTO partner_domains(hostname,site_id)
+ SELECT 'partner-'||site.id||'.localhost',site.id FROM site JOIN candidate USING(id)
+ RETURNING hostname
+ ), event AS (
+ INSERT INTO partner_events(site_id,actor_id,action,after_data,client_ip)
+ SELECT site.id,$1,'create',jsonb_build_object('opened_by',site.opened_by),NULLIF($4,'')::inet FROM site JOIN candidate USING(id)
+ )
+ SELECT (to_jsonb(site)-'owner_id'-'registration'-'brand') ||
+ jsonb_build_object('host',COALESCE((SELECT hostname FROM address),'partner-'||site.id||'.localhost'),'site_brand',site.brand)
+ FROM site`
+	return readPartnerSite(ctx, clientFromContext(ctx, r.client), query, ownerID, reason, string(metadata), service.PartnerClientIP(ctx))
+}
+
+func (r *partnerRepository) UpdateBrand(ctx context.Context, ownerID int64, name, logo string, brand *service.SiteBrand) (*service.PartnerSite, error) {
+	data, err := json.Marshal(brand)
+	if err != nil {
+		return nil, err
+	}
+	const query = `WITH previous AS (
+ SELECT id,name,logo,brand FROM partner_sites WHERE owner_id=$1 FOR UPDATE
+ ), site AS (
+ UPDATE partner_sites s SET name=$2,logo=$3,brand=$4::jsonb, updated_at=now()
+ FROM previous p WHERE s.id=p.id
+ RETURNING s.*,jsonb_build_object('name',p.name,'logo',p.logo,'brand',p.brand) AS old
+ ), event AS (
+ INSERT INTO partner_events(site_id,actor_id,action,before_data,after_data,client_ip)
+ SELECT id,$1,'brand',old,jsonb_build_object('name',name,'logo',logo,'brand',brand),NULLIF($5,'')::inet FROM site
+ WHERE old IS DISTINCT FROM jsonb_build_object('name',name,'logo',logo,'brand',brand)
+ )
+ SELECT (to_jsonb(site)-'owner_id'-'registration'-'brand'-'old') ||
+ jsonb_build_object('host',COALESCE(d.hostname,''),'site_brand',site.brand)
+ FROM site LEFT JOIN partner_domains d ON d.site_id=site.id AND d.active`
+	return readPartnerSite(ctx, r.client, query, ownerID, name, logo, string(data), service.PartnerClientIP(ctx))
+}
+
+func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*service.PartnerHost, error) {
+	const query = `SELECT s.id,s.owner_id,u.email, s.name,s.logo,d.hostname,s.brand,s.registration,
+        s.state='active' AND d.active AND u.status='active' AND u.partner_site_id IS NULL AND u.deleted_at IS NULL,
+        COALESCE((SELECT value FROM settings WHERE key=$2),'')
+        FROM partner_domains d
+        JOIN partner_sites s ON s.id=d.site_id
+        JOIN users u ON u.id=s.owner_id
+        WHERE d.hostname=$1`
+	var site service.PartnerHost
+	var brand, registration []byte
+	var policy string
+	var allowed bool
+	err := scanSingleRow(ctx, r.client, query, []any{host, service.SettingKeyPartnerPolicy}, &site.ID, &site.OwnerID, &site.OwnerEmail, &site.Name, &site.Logo, &site.Host, &brand, &registration, &allowed, &policy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrPartnerSiteNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	site.Enabled = allowed && service.ParsePartnerPolicy(policy).Enabled
+	if err = json.Unmarshal(registration, &site.Registration); err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal(brand, &site.Brand); err != nil {
+		return nil, err
+	}
+	site.Brand, err = service.NormalizeSiteBrand(site.Brand)
+	if err != nil {
+		return nil, err
+	}
+	return &site, nil
+}

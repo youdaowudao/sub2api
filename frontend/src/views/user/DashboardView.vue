@@ -1,6 +1,12 @@
 <template>
   <AppLayout>
-    <template #header-actions>
+    <section v-if="isPartner" class="space-y-5">
+      <h1 class="text-xl font-semibold">{{ t('nav.dashboard') }}</h1>
+      <UserDashboardQuickStart :account-id="user?.id" :stats-account-id="user?.id"
+        :account-created-at="user?.created_at" :total-api-keys="0" :total-requests="0" :balance="user?.balance || 0" />
+      <router-link to="/profile" class="btn btn-secondary">{{ t('nav.profile') }}</router-link>
+    </section>
+    <template v-if="!isPartner" #header-actions>
       <button v-if="checkin.enabled" data-testid="checkin-header" class="daily-top-sign" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="headerDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="checkinCard?.fromHeader()">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M7.5 3v4M16.5 3v4M3.5 10h17"/><path v-if="checkin.details?.status==='done'" d="m8 15 2.7 2.7 5.3-5.1"/><path v-else d="M12 12.8v5M9.5 15.3h5"/>
@@ -8,6 +14,7 @@
         <span>{{ checkin.details?.status === 'done' ? t('checkin.signed') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</span>
       </button>
     </template>
+    <template v-if="!isPartner">
     <div class="redesign">
       <div class="page">
         <div v-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
@@ -35,10 +42,12 @@
         </template>
       </div>
     </div>
+    </template>
   </AppLayout>
 </template>
 
 <script setup lang="ts">
+import { useAppStore } from '@/stores/app'
 import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'; import { useAuthStore } from '@/stores/auth'; import { usageAPI, type UserDashboardStats as UserStatsType } from '@/api/usage'
 import { useI18n } from 'vue-i18n'
 import { useDashboardCheckin } from '@/composables/useDashboardCheckin'
@@ -61,7 +70,9 @@ import { captureCanvasIdentity } from '@/features/canvas/session'
 import { getTodayRangeDates, getGranularityForDateRange } from '@/utils/dateRange'
 
 const { t } = useI18n()
-const checkin = reactive(useDashboardCheckin())
+const appStore = useAppStore()
+const isPartner = computed(() => appStore.cachedPublicSettings?.partner_customer === true)
+const checkin = reactive(useDashboardCheckin(!isPartner.value))
 const checkinCard = ref<InstanceType<typeof UserDashboardCheckin> | null>(null)
 const headerDisabled = computed(() => !checkinCard.value || checkin.loading || checkin.submitting || checkinCard.value.actionBusy || !['available','bind_email'].includes(checkin.details?.status || ''))
 const chartRef = ref<InstanceType<typeof DashboardTrendCard> | null>(null)
@@ -149,7 +160,7 @@ const applyDateRange = () => {
 const loadPlatformQuotas = async () => { try { const data = await getMyPlatformQuotas(); platformQuotas.value = data.platform_quotas ?? [] } catch (error) { console.warn('Failed to load platform quotas:', error); platformQuotas.value = [] } }
 const refreshAll = () => { loadStats(); loadRangeData(); loadPlatformQuotas() }
 
-onMounted(() => { refreshAll() })
+onMounted(() => { if (!isPartner.value) refreshAll() })
 onUnmounted(() => { ++chartsSeq; ++recentSeq })
 </script>
 

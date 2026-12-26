@@ -17,6 +17,8 @@ const (
 
 // EmailTask 邮件发送任务
 type EmailTask struct {
+	partner                   *PartnerHost
+	bindingUserID             int64
 	Email                     string
 	SiteName                  string
 	TaskType                  string // "verify_code" or "password_reset"
@@ -27,6 +29,7 @@ type EmailTask struct {
 
 // EmailQueueService 异步邮件队列服务
 type EmailQueueService struct {
+	partnerQueue chan EmailTask
 	emailService *EmailService
 	taskChan     chan EmailTask
 	wg           sync.WaitGroup
@@ -49,6 +52,9 @@ func NewEmailQueueService(emailService *EmailService, workers int) *EmailQueueSe
 
 	// 启动工作协程
 	service.start()
+	service.partnerQueue = make(chan EmailTask, cap(service.taskChan))
+	service.wg.Add(1)
+	go service.partnerWorker()
 
 	return service
 }
@@ -63,6 +69,35 @@ func (s *EmailQueueService) start() {
 }
 
 // worker 工作协程
+// A bounded, shared partner lane prevents an unavailable customer relay
+// from occupying the main site's workers. Never log the recipient or relay errors.
+func (s *EmailQueueService) partnerWorker() {
+	defer s.wg.Done()
+	for {
+		select {
+		case <-s.stopChan:
+			return
+		case task := <-s.partnerQueue:
+			s.processTask(0, task)
+		}
+	}
+}
+func (s *EmailQueueService) enqueuePartnerCode(site *PartnerHost, email, locale string, human bool, userID int64) error {
+	if site == nil || site.ID <= 0 || s == nil || s.emailService == nil {
+		return ErrRegistrationVerificationUnavailable
+	}
+	if _, err := site.smtpConfig(); err != nil {
+		return err
+	}
+	task := EmailTask{partner: site, bindingUserID: userID, Email: email, SiteName: site.PublicSettings().SiteName, TaskType: TaskTypeVerifyCode,
+		Locale: locale, RegistrationHumanVerified: human}
+	select {
+	case s.partnerQueue <- task:
+		return nil
+	default:
+		return ErrServiceUnavailable
+	}
+}
 func (s *EmailQueueService) worker(id int) {
 	defer s.wg.Done()
 
@@ -82,6 +117,16 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	if task.partner != nil {
+		ctx = WithPartnerHost(ctx, task.partner)
+		if task.bindingUserID != 0 {
+			ctx = partnerBindContext(ctx, task.bindingUserID)
+		}
+		if err := s.emailService.sendRegistrationVerifyCode(ctx, task.Email, task.SiteName, task.RegistrationHumanVerified, task.Locale); err != nil {
+			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Partner delivery did not complete, site=%d", task.partner.ID)
+		}
+		return
+	}
 	switch task.TaskType {
 	case TaskTypeVerifyCode:
 		if err := s.emailService.sendRegistrationVerifyCode(ctx, task.Email, task.SiteName, task.RegistrationHumanVerified, task.Locale); err != nil {

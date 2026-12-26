@@ -212,7 +212,29 @@ export interface LoginAgreementDocument {
   content_md: string
 }
 
+export interface SiteBrand {
+  kind?: 'qq_group' | 'qq' | 'wechat' | 'other'
+  label?: string
+  account?: string
+  link?: string
+  qr_url?: string
+  group_file_url?: string
+  welcome?: string
+  help?: string
+  reward?: string
+  signup?: string
+}
+
+export interface PartnerPolicy {
+  enabled: boolean
+  min_recharge: number
+  min_days: number
+}
+
 export interface PublicSettings {
+  partner_customer?: boolean
+  partner_enabled?: boolean
+  site_brand?: SiteBrand | null
   captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy
   captcha_scene_policy_invalid?: boolean
   registration_enabled: boolean

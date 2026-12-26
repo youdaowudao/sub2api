@@ -9,7 +9,7 @@
         <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
           {{ t('auth.signUpToStart', { siteName }) }}
         </p>
-        <QqGroupInline />
+        <QqGroupInline :brand="siteBrand" />
       </div>
 
       <!-- Registration Disabled Message -->
@@ -421,6 +421,7 @@ const route = useRoute()
 const helperReturn = computed(() => route.query.redirect === autoConnectPath ? autoConnectPath : undefined)
 const authStore = useAuthStore()
 const appStore = useAppStore()
+const siteBrand = ref<import('@/types').SiteBrand | null>(null)
 
 // ==================== State ====================
 
@@ -581,6 +582,7 @@ onMounted(async () => {
 
   try {
     const settings = await getPublicSettings()
+    siteBrand.value = settings.site_brand ?? null
     registrationEnabled.value = settings.registration_enabled
     emailVerifyEnabled.value = settings.email_verify_enabled
     promoCodeEnabled.value = settings.promo_code_enabled

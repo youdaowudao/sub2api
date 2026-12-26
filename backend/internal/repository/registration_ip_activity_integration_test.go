@@ -127,7 +127,7 @@ func TestRegistrationActivityExpiredDuringRowLockWait(t *testing.T) {
 	const address = "2001:db8::201"
 	_, err := integrationDB.ExecContext(ctx, `INSERT INTO registration_ip_activity(client_ip,last_registered_at)
 VALUES ($1::inet, clock_timestamp()-INTERVAL '24 hours'+INTERVAL '3 seconds')
-ON CONFLICT(client_ip) DO UPDATE SET last_registered_at=EXCLUDED.last_registered_at`, address)
+ON CONFLICT(partner_site_id,client_ip) DO UPDATE SET last_registered_at=EXCLUDED.last_registered_at`, address)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM registration_ip_activity WHERE client_ip=$1::inet`, address)

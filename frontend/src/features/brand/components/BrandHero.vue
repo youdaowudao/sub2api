@@ -30,13 +30,13 @@
           {{ t('home.login') }}
         </router-link>
       </div>
-      <p v-if="showRegister" class="hero-gift" data-testid="hero-signup-bonus">
+      <p v-if="showRegister && brand?.signup?.trim()" class="hero-gift" data-testid="hero-signup-bonus">
         <Icon name="gift" size="sm" />
-        {{ t('community.signupBonus') }}
+        {{ brand.signup }}
       </p>
     </template>
 
-    <QqGroupCard />
+    <QqGroupCard :brand="brand" />
   </section>
 </template>
 
@@ -46,7 +46,10 @@ import Icon from '@/components/icons/Icon.vue'
 import BrandName from './BrandName.vue'
 import QqGroupCard from './QqGroupCard.vue'
 
+import type { SiteBrand } from '@/types'
+
 defineProps<{
+  brand?: SiteBrand | null
   siteName: string
   siteLogo: string
   siteSubtitle: string

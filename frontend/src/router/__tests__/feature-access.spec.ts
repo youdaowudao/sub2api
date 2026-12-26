@@ -8,7 +8,7 @@ type NavigationGuard = (
 
 const routerHarness = vi.hoisted(() => ({
   guard: null as NavigationGuard | null,
-  routes: [] as Array<{ path: string; meta?: Record<string, unknown> }>,
+  routes: [] as Array<{ path: string; redirect?: string; meta?: Record<string, unknown> }>,
 }))
 
 const authStore = vi.hoisted(() => ({
@@ -28,6 +28,8 @@ const appStore = vi.hoisted(() => ({
     risk_control_enabled?: boolean
     subscription_enabled?: boolean
     redeem_page_enabled?: boolean
+    partner_customer?: boolean
+    partner_enabled?: boolean
     custom_menu_items?: []
   },
   fetchPublicSettings: vi.fn(),
@@ -115,6 +117,41 @@ describe('feature route guard', () => {
     appStore.publicSettingsLoaded = false
     appStore.cachedPublicSettings = null
     appStore.fetchPublicSettings.mockReset()
+  })
+
+  it('resolves the customer root and rejected guest links to a reachable home page', async () => {
+    authStore.isAuthenticated = false
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { partner_customer: true }
+    const root = routerHarness.routes.find(route => route.path === '/')
+    expect(root?.redirect).toBe('/home')
+    const home = routerHarness.routes.find(route => route.path === root?.redirect)!
+    const landing = runGuard(home.meta ?? {}, home.path)
+    await landing.navigation
+    expect(landing.next).toHaveBeenCalledWith()
+    const owner = runGuard({}, '/partner')
+    await owner.navigation
+    expect(owner.next).toHaveBeenCalledWith({ path: home.path, replace: true })
+  })
+
+  it('lets a guest follow the registration link to the real email verification page on the same site', async () => {
+    authStore.isAuthenticated = false
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { partner_customer: true }
+    const { navigation, next } = runGuard({ requiresAuth: false }, '/email-verify')
+    await navigation
+    expect(next).toHaveBeenCalledWith()
+  })
+
+  it('keeps customer records available without opening the owner workspace on the customer domain', async () => {
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { partner_customer: true }
+    const profile = runGuard({}, '/profile')
+    await profile.navigation
+    expect(profile.next).toHaveBeenCalledWith()
+    const owner = runGuard({}, '/partner')
+    await owner.navigation
+    expect(owner.next).toHaveBeenCalledWith({ path: '/dashboard', replace: true })
   })
 
   it('waits for the first public-settings request before deciding payment access', async () => {

@@ -54,10 +54,10 @@ export default {
       step2: 'Top up',
       step2Label: 'Balance',
       step2Action: 'Top up',
-      step2Reward: 'Ask support in the group for ¥2',
       connectTitle: 'Connect software',
       installAgents: '1. Download and install the agents you need:',
       unpackHelper: ', unzip it and open the helper.',
+      selectAgentsDirect: '2. Select the agents you want to connect and click Connect.',
       selectAgents: '3. Select the agents you want to connect and click Connect.',
       autoConnectKeys: 'Keys are reused or created automatically.',
       connectPictures: 'Picture guide',
@@ -69,11 +69,10 @@ export default {
       step3: 'Connect {app}',
       step3Badge: 'One click · No config',
       step3GroupLead: '2. Join',
-      step3GroupLabel: 'QQ group {number}',
       step3GroupTail: ', then download this file from the group files:',
       step3HelperFile: '"中转站自动接入助手.zip"',
       step3ImportLead: '2. Select your key, then click the button to import it to {app}',
-      step3HelperTitle: 'Prefer not to join the group? Use PowerShell',
+      step3HelperTitle: 'Connect with PowerShell',
       step3HelperOpenTitle: 'Open PowerShell',
       step3HelperOpen: 'Press Win+X and open PowerShell ("Terminal" on Windows 11).',
       step3HelperRunTitle: 'Copy, paste and press Enter',
@@ -102,13 +101,9 @@ export default {
       step4SampleImage: 'Draw a red apple on a white background',
       step4Waiting: 'Waiting',
       step4Done: 'Received',
-      qqTap: 'Tap to join',
-      qqCopyHint: 'Click to copy',
-      qqHelp: 'Still stuck on setup? No worries, join the group and support will set it up for free!',
-      headerHelp: 'Worried setup is too hard? Don\'t leave, just join the group for quick help!',
       guide: {
         step1: 'New here? Start by creating a key',
-        step2: 'Ask support in the group for ¥2',
+        step2: 'Top up your balance',
         import: 'Opened the helper? Click here to import to {app}'
       },
       autoKeyCreated: 'Created key "{name}" for you, importing now',
@@ -119,13 +114,13 @@ export default {
         newChat: "Don't keep one chat going too long: long context costs more. Start a new chat for each new task.",
         oneAccount: 'Create three keys at once: one for Claude, one for Codex and one in the image group, then use whichever you need.',
         keySafe: 'Never share your key or post it publicly. If it leaks, disable it and create a new one right away.',
-        error: "Hit an error? Don't struggle alone: take a screenshot and ask support in the group."
+        error: 'Save the error message for troubleshooting.'
       },
       tipActions: {
         invite: 'Invite',
         keySafe: 'Manage keys',
         oneAccount: 'Create key',
-        error: 'Join group'
+        error: 'Contact support'
       }
     },
     chartsLoadFailed: 'Could not load charts for the selected dates. Please refresh to retry.',

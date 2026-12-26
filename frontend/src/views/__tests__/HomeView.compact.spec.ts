@@ -42,7 +42,7 @@ function mountHome(settings: Record<string, unknown> | null = {}) {
   appStore.publicSettingsLoaded = settings !== null
   appStore.cachedPublicSettings = settings === null
     ? null
-    : { site_name: 'Test site', site_subtitle: 'Test subtitle', ...settings }
+    : { site_name: 'Test site', site_subtitle: 'Test subtitle', site_brand: { kind: 'qq_group', account: '12345678', signup: 'Site signup' }, ...settings }
 
   return mount(HomeView, {
     global: {
@@ -232,7 +232,7 @@ describe('HomeView brand hero', () => {
     const wrapper = mountHome({ compact_home_enabled: true, registration_enabled: true })
 
     expect(linkTargets(wrapper)).toEqual(['/register', '/login'])
-    expect(wrapper.find('[data-testid="hero-signup-bonus"]').text()).toContain('community.signupBonus')
+    expect(wrapper.find('[data-testid="hero-signup-bonus"]').text()).toContain('Site signup')
   })
 
   it.each([
@@ -253,11 +253,18 @@ describe('HomeView brand hero', () => {
     expect(wrapper.find('[data-testid="hero-signup-bonus"]').exists()).toBe(false)
   })
 
+  it('hides the contact and signup copy when no brand was published', () => {
+    const wrapper = mountHome({ compact_home_enabled: true, registration_enabled: true, site_brand: null })
+    expect(wrapper.find('[data-testid="hero-signup-bonus"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="qq-card"]').exists()).toBe(false)
+    expect(linkTargets(wrapper)).toEqual(['/register', '/login'])
+  })
+
   it('keeps the QQ group card in every state and drops the footer copyright', () => {
     const wrapper = mountHome({ compact_home_enabled: true, registration_enabled: true })
     const compact = wrapper.get('[data-testid="compact-home"]')
 
-    expect(compact.find('[data-testid="qq-card"]').text()).toContain('1020015031')
+    expect(compact.find('[data-testid="qq-card"]').text()).toContain('12345678')
     expect(compact.find('footer').exists()).toBe(false)
     expect(compact.text()).not.toContain('©')
   })

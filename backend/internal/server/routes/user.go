@@ -29,6 +29,17 @@ func RegisterUserRoutes(
 		user := authenticated.Group("/user")
 		{
 			user.GET("/profile", h.User.GetProfile)
+			user.GET("/partner", h.User.GetPartner)
+			user.POST("/partner", h.User.CreatePartner)
+			user.PUT("/partner/brand", h.User.SavePartnerBrand)
+			user.GET("/partner/registration", h.User.PartnerRegistration)
+			user.PUT("/partner/registration", h.User.UpdatePartnerRegistration)
+			user.GET("/partner/invitations", h.User.PartnerInvitations)
+			user.POST("/partner/invitations", h.User.IssuePartnerInvitations)
+			user.POST("/partner/invitations/void", h.User.VoidPartnerInvitations)
+			user.GET("/partner/events", h.User.PartnerEvents)
+			user.GET("/partner/customers", h.User.PartnerCustomers)
+			user.PUT("/partner/customers/:customerID/state", h.User.SetPartnerCustomerState)
 			user.GET("/video-tasks", h.VideoRelay.ListForUser)
 			if h.ModelPlaza != nil {
 				user.GET("/video-models", h.ModelPlaza.GetUserVideoCatalog)

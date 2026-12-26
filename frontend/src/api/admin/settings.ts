@@ -7,6 +7,8 @@ import { apiClient, type SessionRequestOptions } from "../client";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import type {
   AccountPlatform,
+  SiteBrand,
+  PartnerPolicy,
   CustomEndpoint,
   CustomMenuItem,
   LoginAgreementDocument,
@@ -575,6 +577,8 @@ export interface SystemSettings {
   site_subtitle: string;
   api_base_url: string;
   contact_info: string;
+  site_brand?: SiteBrand | null;
+  partner_policy?: PartnerPolicy;
   doc_url: string;
   home_content: string;
   compact_home_enabled: boolean;
@@ -997,6 +1001,8 @@ export interface UpdateSettingsRequest {
   site_subtitle?: string;
   api_base_url?: string;
   contact_info?: string;
+  site_brand?: SiteBrand;
+  partner_policy?: PartnerPolicy;
   doc_url?: string;
   home_content?: string;
   compact_home_enabled?: boolean;

@@ -12,11 +12,13 @@ const testSession = (id: number) => `test.${btoa(JSON.stringify({ user_id: id, s
 vi.mock('@/api/usage', () => ({ usageAPI: { getDashboardStats: stats, getDashboardTrend: trend, getDashboardModels: models, getByDateRange: recent } }))
 vi.mock('@/api/checkin', () => ({ checkinAPI: { get: vi.fn().mockResolvedValue({enabled:false}) } }))
 vi.mock('@/api/user', () => ({ getMyPlatformQuotas: vi.fn().mockResolvedValue({ platform_quotas: [] }) }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: null, contactInfo: '' }) }))
+const { dashboardSettings } = vi.hoisted(() => ({ dashboardSettings: { partner_customer: false } }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: dashboardSettings, contactInfo: '' }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: testUser, isSimpleMode: false, isAuthenticated: true, isLoggingOut: false, logoutVersion: 0, refreshUser }) }))
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (k: string) => k, locale: ref('en') }) }))
 enableAutoUnmount(afterEach)
 beforeEach(() => {
+  dashboardSettings.partner_customer = false
   vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 9, 25, 12))
   vi.clearAllMocks()
   localStorage.setItem('auth_token', testSession(testUser.id))
@@ -38,6 +40,16 @@ async function range(w: ReturnType<typeof mount>, start: string, end: string) {
 }
 function deferred<T>() { let resolve!: (v: T) => void; let reject!: (e: Error) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b }); return { promise, resolve, reject } }
 describe('user dashboard applied range', () => {
+  it('shows the site quick start without querying main usage or check-in', async () => {
+    dashboardSettings.partner_customer = true
+    const w = await view()
+    expect(w.findComponent(QuickStart).exists()).toBe(true)
+    expect(w.findComponent(Charts).exists()).toBe(false)
+    for (const request of [stats, trend, models, recent]) expect(request).not.toHaveBeenCalled()
+    const { checkinAPI } = await import('@/api/checkin')
+    expect(checkinAPI.get).not.toHaveBeenCalled()
+  })
+
   it('binds usage totals to the account that requested them', async () => {
     stats.mockResolvedValueOnce({ total_requests: 3 })
     const w = await view()

@@ -195,6 +195,9 @@ http	GET	/api/v1/admin/ops/upstream-errors	admin.(*OpsHandler).ListUpstreamError
 http	GET	/api/v1/admin/ops/upstream-errors/:id	admin.(*OpsHandler).GetUpstreamError-fm	主站	管理后台
 http	GET	/api/v1/admin/ops/user-concurrency	admin.(*OpsHandler).GetUserConcurrencyStats-fm	主站	管理后台
 http	GET	/api/v1/admin/ops/ws/qps	admin.(*OpsHandler).QPSWSHandler-fm	主站	管理后台
+http	GET	/api/v1/admin/partners	handler.(*UserHandler).ListAdminPartners-fm	主站	阶段1，主站管理员通过分站管理操作指定站
+http	GET	/api/v1/admin/partners/:siteID/customers	handler.(*UserHandler).AdminPartnerCustomers-fm	主站	阶段1，主站管理员通过分站管理操作指定站
+http	GET	/api/v1/admin/partners/:siteID/events	handler.(*UserHandler).AdminPartnerEvents-fm	主站	阶段1，主站管理员通过分站管理操作指定站
 http	GET	/api/v1/admin/payment/config	admin.(*PaymentHandler).GetConfig-fm	主站	管理后台
 http	GET	/api/v1/admin/payment/dashboard	admin.(*PaymentHandler).GetDashboard-fm	主站	管理后台
 http	GET	/api/v1/admin/payment/orders	admin.(*PaymentHandler).ListOrders-fm	主站	管理后台
@@ -347,11 +350,16 @@ http	GET	/api/v1/user/checkin/records	handler.(*CheckinHandler).ListMonth-fm	主
 http	GET	/api/v1/user/mcp/authorize	handler.(*MCPOAuthHandler).Preview-fm	主站	分站不开 MCP
 http	GET	/api/v1/user/mcp/config	handler.(*MCPOAuthHandler).ConnectionConfig-fm	主站	分站不开 MCP
 http	GET	/api/v1/user/mcp/grants	handler.(*MCPOAuthHandler).ListGrants-fm	主站	分站不开 MCP
+http	GET	/api/v1/user/partner	handler.(*UserHandler).GetPartner-fm	主站	阶段1，站长用主站登录身份管理自己的分站
+http	GET	/api/v1/user/partner/customers	handler.(*UserHandler).PartnerCustomers-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
+http	GET	/api/v1/user/partner/events	handler.(*UserHandler).PartnerEvents-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
+http	GET	/api/v1/user/partner/invitations	handler.(*UserHandler).PartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
+http	GET	/api/v1/user/partner/registration	handler.(*UserHandler).PartnerRegistration-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
 http	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	全站只认一个域名，分站先不开
 http	GET	/api/v1/user/platform-quotas	handler.(*UserHandler).GetMyPlatformQuotas-fm	都能用	阶段2。只看自己的，金额是本站售价
 http	GET	/api/v1/user/profile	handler.(*UserHandler).GetProfile-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
-http	GET	/api/v1/user/totp/status	handler.(*TotpHandler).GetStatus-fm	都能用	阶段1。凭证写明站号
-http	GET	/api/v1/user/totp/verification-method	handler.(*TotpHandler).GetVerificationMethod-fm	都能用	阶段1。分站先固定用密码确认，不看全站的邮箱验证开关；阶段4接好站长邮箱再加邮箱验证
+http	GET	/api/v1/user/totp/status	handler.(*TotpHandler).GetStatus-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
+http	GET	/api/v1/user/totp/verification-method	handler.(*TotpHandler).GetVerificationMethod-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 http	GET	/api/v1/user/video-models	handler.(*ModelPlazaHandler).GetUserVideoCatalog-fm	都能用	阶段6。要登录；只列这个客户能用、本站又开放的分组，换成本站售价。接好以前分站打不开
 http	GET	/api/v1/user/video-tasks	handler.(*VideoRelayHandler).ListForUser-fm	都能用	阶段6。只看本站自己的任务
 http	GET	/api/v1/user/video-tasks/:request_id/content	handler.(*VideoRelayHandler).DownloadForUser-fm	都能用	阶段6。只看本站自己的任务
@@ -666,7 +674,7 @@ http	POST	/api/v1/auth/register	handler.(*AuthHandler).Register-fm	都能用	阶
 http	POST	/api/v1/auth/reset-password	handler.(*AuthHandler).ResetPassword-fm	都能用	阶段4。用站长邮箱发，凭证写明站号；接好以前分站打不开
 http	POST	/api/v1/auth/revoke-all-sessions	handler.(*AuthHandler).RevokeAllSessions-fm	都能用	阶段1。凭证里的站号要等于正在打开的站
 http	POST	/api/v1/auth/send-verify-code	handler.(*AuthHandler).SendVerifyCode-fm	都能用	阶段4。用站长邮箱发，凭证写明站号；接好以前分站打不开
-http	POST	/api/v1/auth/validate-invitation-code	handler.(*AuthHandler).ValidateInvitationCode-fm	主站	邀请码是主站的；分站没有邀请返利
+http	POST	/api/v1/auth/validate-invitation-code	handler.(*AuthHandler).ValidateInvitationCode-fm	都能用	按访问域名从本站邀请码中查找，实际注册仍在原事务中核销
 http	POST	/api/v1/auth/validate-promo-code	handler.(*AuthHandler).ValidatePromoCode-fm	主站	分站没有优惠码
 http	POST	/api/v1/keys	handler.(*APIKeyHandler).Create-fm	都能用	阶段2，和本站分组一起开。只管自己的 Key；服务端核对所选分组是本站开放的，倍率换成本站售价；站长停用的 Key，客户不能自己启用、换分组
 http	POST	/api/v1/mcp	gin.WrapH.func1	主站	分站不开 MCP
@@ -698,13 +706,16 @@ http	POST	/api/v1/user/checkin/email-code	handler.(*CheckinHandler).SendEmailCod
 http	POST	/api/v1/user/mcp/authorize	handler.(*MCPOAuthHandler).Decide-fm	主站	分站不开 MCP
 http	POST	/api/v1/user/notify-email/send-code	handler.(*UserHandler).SendNotifyEmailCode-fm	都能用	阶段4。用站长邮箱发，凭证写明站号
 http	POST	/api/v1/user/notify-email/verify	handler.(*UserHandler).VerifyNotifyEmail-fm	都能用	阶段4。用站长邮箱发，凭证写明站号
+http	POST	/api/v1/user/partner	handler.(*UserHandler).CreatePartner-fm	主站	阶段1，站长用主站登录身份管理自己的分站
+http	POST	/api/v1/user/partner/invitations	handler.(*UserHandler).IssuePartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
+http	POST	/api/v1/user/partner/invitations/void	handler.(*UserHandler).VoidPartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	POST	/api/v1/user/passkeys/register/begin	handler.(*PasskeyHandler).BeginRegistration-fm	主站	全站只认一个域名，分站先不开
 http	POST	/api/v1/user/passkeys/register/finish	handler.(*PasskeyHandler).FinishRegistration-fm	主站	全站只认一个域名，分站先不开
-http	POST	/api/v1/user/totp/disable	handler.(*TotpHandler).Disable-fm	都能用	阶段1。分站先固定用密码确认，不看全站的邮箱验证开关；阶段4接好站长邮箱再加邮箱验证
-http	POST	/api/v1/user/totp/enable	handler.(*TotpHandler).Enable-fm	都能用	阶段1。凭证写明站号
+http	POST	/api/v1/user/totp/disable	handler.(*TotpHandler).Disable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
+http	POST	/api/v1/user/totp/enable	handler.(*TotpHandler).Enable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 http	POST	/api/v1/user/totp/send-code	handler.(*TotpHandler).SendVerifyCode-fm	都能用	阶段4。用站长邮箱发验证码
-http	POST	/api/v1/user/totp/setup	handler.(*TotpHandler).InitiateSetup-fm	都能用	阶段1。分站先固定用密码确认，不看全站的邮箱验证开关；阶段4接好站长邮箱再加邮箱验证
-http	POST	/api/v1/user/totp/step-up	handler.(*TotpHandler).StepUp-fm	都能用	阶段1。凭证写明站号
+http	POST	/api/v1/user/totp/setup	handler.(*TotpHandler).InitiateSetup-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
+http	POST	/api/v1/user/totp/step-up	handler.(*TotpHandler).StepUp-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 http	POST	/api/v3/contents/generations/tasks	handler.(*OpenAIGatewayHandler).SeedanceTasks-fm	都能用	阶段2。提交时占住余额、冻结两种价格，失败退回、做完分账，全接好才放行
 http	POST	/audio/speech	handler.(*OpenAIGatewayHandler).Speech-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
 http	POST	/backend-api/codex/alpha/search	handler.(*OpenAIGatewayHandler).AlphaSearch-fm	都能用	阶段2。客户用 Key 调用，验 Key 的站号
@@ -805,6 +816,8 @@ http	PUT	/api/v1/admin/ops/runtime/alert	admin.(*OpsHandler).UpdateAlertRuntimeS
 http	PUT	/api/v1/admin/ops/runtime/logging	admin.(*OpsHandler).UpdateRuntimeLogConfig-fm	主站	管理后台
 http	PUT	/api/v1/admin/ops/settings/metric-thresholds	admin.(*OpsHandler).UpdateMetricThresholds-fm	主站	管理后台
 http	PUT	/api/v1/admin/ops/upstream-errors/:id/resolve	admin.(*OpsHandler).ResolveUpstreamError-fm	主站	管理后台
+http	PUT	/api/v1/admin/partners/:siteID/customers/:customerID/state	handler.(*UserHandler).SetAdminPartnerCustomerState-fm	主站	阶段1，主站管理员通过分站管理操作指定站
+http	PUT	/api/v1/admin/partners/:siteID/state	handler.(*UserHandler).SetPartnerState-fm	主站	阶段1，主站管理员通过分站管理操作指定站
 http	PUT	/api/v1/admin/payment/config	admin.(*PaymentHandler).UpdateConfig-fm	主站	管理后台
 http	PUT	/api/v1/admin/payment/plans/:id	admin.(*PaymentHandler).UpdatePlan-fm	主站	管理后台
 http	PUT	/api/v1/admin/payment/providers/:id	admin.(*PaymentHandler).UpdateProvider-fm	主站	管理后台
@@ -843,6 +856,9 @@ http	PUT	/api/v1/admin/video-success	handler.(*ModelPlazaHandler).VideoSuccessSo
 http	PUT	/api/v1/keys/:id	handler.(*APIKeyHandler).Update-fm	都能用	阶段2，和本站分组一起开。只管自己的 Key；服务端核对所选分组是本站开放的，倍率换成本站售价；站长停用的 Key，客户不能自己启用、换分组
 http	PUT	/api/v1/user	handler.(*UserHandler).UpdateProfile-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
 http	PUT	/api/v1/user/notify-email/toggle	handler.(*UserHandler).ToggleNotifyEmail-fm	都能用	阶段4。用站长邮箱发，凭证写明站号
+http	PUT	/api/v1/user/partner/brand	handler.(*UserHandler).SavePartnerBrand-fm	主站	阶段1，站长用主站登录身份管理自己的分站
+http	PUT	/api/v1/user/partner/customers/:customerID/state	handler.(*UserHandler).SetPartnerCustomerState-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
+http	PUT	/api/v1/user/partner/registration	handler.(*UserHandler).UpdatePartnerRegistration-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
 http	PUT	/api/v1/user/password	handler.(*UserHandler).ChangePassword-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
 mcp	DELETE	/api/v1/admin/accounts/:id	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
 mcp	DELETE	/api/v1/admin/accounts/:id/ollama-cloud-usage/session	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
@@ -1018,6 +1034,9 @@ mcp	GET	/api/v1/admin/ops/upstream-errors	admin.(*OpsHandler).ListUpstreamErrors
 mcp	GET	/api/v1/admin/ops/upstream-errors/:id	admin.(*OpsHandler).GetUpstreamError-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/admin/ops/user-concurrency	admin.(*OpsHandler).GetUserConcurrencyStats-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/admin/ops/ws/qps	admin.(*OpsHandler).QPSWSHandler-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/partners	handler.(*UserHandler).ListAdminPartners-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/partners/:siteID/customers	handler.(*UserHandler).AdminPartnerCustomers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/partners/:siteID/events	handler.(*UserHandler).AdminPartnerEvents-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/admin/plugins	admin.(*PluginHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/admin/plugins/:id	admin.(*PluginHandler).Get-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/admin/plugins/:id/config	admin.(*PluginHandler).GetConfig-fm	主站	分站不开 MCP；和网页同一个接口
@@ -1128,11 +1147,16 @@ mcp	GET	/api/v1/user/checkin/records	handler.(*CheckinHandler).ListMonth-fm	主�
 mcp	GET	/api/v1/user/mcp/authorize	handler.(*MCPOAuthHandler).Preview-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/mcp/config	handler.(*MCPOAuthHandler).ConnectionConfig-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/mcp/grants	handler.(*MCPOAuthHandler).ListGrants-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/partner	handler.(*UserHandler).GetPartner-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/partner/customers	handler.(*UserHandler).PartnerCustomers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/partner/events	handler.(*UserHandler).PartnerEvents-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/partner/invitations	handler.(*UserHandler).PartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/partner/registration	handler.(*UserHandler).PartnerRegistration-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/platform-quotas	handler.(*UserHandler).GetMyPlatformQuotas-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/profile	handler.(*UserHandler).GetProfile-fm	主站	分站不开 MCP；和网页同一个接口
-mcp	GET	/api/v1/user/totp/status	handler.(*TotpHandler).GetStatus-fm	主站	分站不开 MCP；和网页同一个接口
-mcp	GET	/api/v1/user/totp/verification-method	handler.(*TotpHandler).GetVerificationMethod-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/totp/status	handler.(*TotpHandler).GetStatus-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
+mcp	GET	/api/v1/user/totp/verification-method	handler.(*TotpHandler).GetVerificationMethod-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 mcp	GET	/api/v1/user/video-models	handler.(*ModelPlazaHandler).GetUserVideoCatalog-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/video-tasks	handler.(*VideoRelayHandler).ListForUser-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/video-tasks/:request_id/content	handler.(*VideoRelayHandler).DownloadForUser-fm	主站	分站不开 MCP；和网页同一个接口
@@ -1321,13 +1345,16 @@ mcp	POST	/api/v1/user/checkin/email-code	handler.(*CheckinHandler).SendEmailCode
 mcp	POST	/api/v1/user/mcp/authorize	handler.(*MCPOAuthHandler).Decide-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/notify-email/send-code	handler.(*UserHandler).SendNotifyEmailCode-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/notify-email/verify	handler.(*UserHandler).VerifyNotifyEmail-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/partner	handler.(*UserHandler).CreatePartner-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/partner/invitations	handler.(*UserHandler).IssuePartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/partner/invitations/void	handler.(*UserHandler).VoidPartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/passkeys/register/begin	handler.(*PasskeyHandler).BeginRegistration-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/passkeys/register/finish	handler.(*PasskeyHandler).FinishRegistration-fm	主站	分站不开 MCP；和网页同一个接口
-mcp	POST	/api/v1/user/totp/disable	handler.(*TotpHandler).Disable-fm	主站	分站不开 MCP；和网页同一个接口
-mcp	POST	/api/v1/user/totp/enable	handler.(*TotpHandler).Enable-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/totp/disable	handler.(*TotpHandler).Disable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
+mcp	POST	/api/v1/user/totp/enable	handler.(*TotpHandler).Enable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 mcp	POST	/api/v1/user/totp/send-code	handler.(*TotpHandler).SendVerifyCode-fm	主站	分站不开 MCP；和网页同一个接口
-mcp	POST	/api/v1/user/totp/setup	handler.(*TotpHandler).InitiateSetup-fm	主站	分站不开 MCP；和网页同一个接口
-mcp	POST	/api/v1/user/totp/step-up	handler.(*TotpHandler).StepUp-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/totp/setup	handler.(*TotpHandler).InitiateSetup-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
+mcp	POST	/api/v1/user/totp/step-up	handler.(*TotpHandler).StepUp-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 mcp	PUT	/api/v1/admin/accounts/:id	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/accounts/:id/grok-media-eligibility	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/accounts/:id/ollama-cloud-usage/auto-refresh	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
@@ -1369,6 +1396,8 @@ mcp	PUT	/api/v1/admin/ops/runtime/alert	admin.(*OpsHandler).UpdateAlertRuntimeSe
 mcp	PUT	/api/v1/admin/ops/runtime/logging	admin.(*OpsHandler).UpdateRuntimeLogConfig-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/ops/settings/metric-thresholds	admin.(*OpsHandler).UpdateMetricThresholds-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/ops/upstream-errors/:id/resolve	admin.(*OpsHandler).ResolveUpstreamError-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/partners/:siteID/customers/:customerID/state	handler.(*UserHandler).SetAdminPartnerCustomerState-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/partners/:siteID/state	handler.(*UserHandler).SetPartnerState-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/plugins/:id/config	admin.(*PluginHandler).SaveConfig-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/promo-codes/:id	admin.(*PromoHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/prompt-audit/config	securityaudit.(*PromptAdminHandler).UpdateConfig-fm	主站	分站不开 MCP；和网页同一个接口
@@ -1404,6 +1433,9 @@ mcp	PUT	/api/v1/admin/video-success	handler.(*ModelPlazaHandler).VideoSuccessSou
 mcp	PUT	/api/v1/keys/:id	handler.(*APIKeyHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/user	handler.(*UserHandler).UpdateProfile-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/user/notify-email/toggle	handler.(*UserHandler).ToggleNotifyEmail-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/user/partner/brand	handler.(*UserHandler).SavePartnerBrand-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/user/partner/customers/:customerID/state	handler.(*UserHandler).SetPartnerCustomerState-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/user/partner/registration	handler.(*UserHandler).UpdatePartnerRegistration-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/user/password	handler.(*UserHandler).ChangePassword-fm	主站	分站不开 MCP；和网页同一个接口
 setup	GET	/setup/status	setup.getStatus	系统	只在首次安装时出现，装好就没有了
 setup	POST	/setup/install	setup.install	系统	只在首次安装时出现，装好就没有了

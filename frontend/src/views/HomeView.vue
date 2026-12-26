@@ -70,6 +70,7 @@
 
     <main class="relative z-[1] flex min-w-0 flex-1 items-center justify-center px-4 pb-24 pt-8 sm:px-6 sm:pb-20">
       <BrandHero
+        :brand="appStore.cachedPublicSettings?.site_brand"
         :site-name="siteName"
         :site-logo="siteLogo"
         :site-subtitle="siteSubtitle"

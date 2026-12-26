@@ -158,18 +158,20 @@ type SystemSettings struct {
 	GoogleOAuthRedirectURL            string `json:"google_oauth_redirect_url"`
 	GoogleOAuthFrontendRedirectURL    string `json:"google_oauth_frontend_redirect_url"`
 
-	SiteName                string  `json:"site_name"`
-	SiteLogo                string  `json:"site_logo"`
-	SiteSubtitle            string  `json:"site_subtitle"`
-	APIBaseURL              string  `json:"api_base_url"`
-	ContactInfo             string  `json:"contact_info"`
-	DocURL                  string  `json:"doc_url"`
-	HomeContent             string  `json:"home_content"`
-	CompactHomeEnabled      bool    `json:"compact_home_enabled"`
-	HideCcsImportButton     bool    `json:"hide_ccs_import_button"`
-	QuickImportImageGroupID int64   `json:"quick_import_image_group_id"`
-	QuickImportGPTGroupIDs  []int64 `json:"quick_import_gpt_group_ids"`
-	QuickImportTextModelID  string  `json:"quick_import_text_model_id"`
+	SiteName                string                 `json:"site_name"`
+	SiteLogo                string                 `json:"site_logo"`
+	SiteSubtitle            string                 `json:"site_subtitle"`
+	APIBaseURL              string                 `json:"api_base_url"`
+	ContactInfo             string                 `json:"contact_info"`
+	SiteBrand               *service.SiteBrand     `json:"site_brand"`
+	PartnerPolicy           *service.PartnerPolicy `json:"partner_policy"`
+	DocURL                  string                 `json:"doc_url"`
+	HomeContent             string                 `json:"home_content"`
+	CompactHomeEnabled      bool                   `json:"compact_home_enabled"`
+	HideCcsImportButton     bool                   `json:"hide_ccs_import_button"`
+	QuickImportImageGroupID int64                  `json:"quick_import_image_group_id"`
+	QuickImportGPTGroupIDs  []int64                `json:"quick_import_gpt_group_ids"`
+	QuickImportTextModelID  string                 `json:"quick_import_text_model_id"`
 
 	AutoConnectCodexGroupID       int64 `json:"auto_connect_codex_group_id"`
 	AutoConnectClaudeGroupID      int64 `json:"auto_connect_claude_group_id"`
@@ -424,6 +426,9 @@ type PublicSettings struct {
 	SiteSubtitle                        string                      `json:"site_subtitle"`
 	APIBaseURL                          string                      `json:"api_base_url"`
 	ContactInfo                         string                      `json:"contact_info"`
+	SiteBrand                           *service.SiteBrand          `json:"site_brand"`
+	PartnerCustomer                     bool                        `json:"partner_customer"`
+	PartnerEnabled                      bool                        `json:"partner_enabled"`
 	DocURL                              string                      `json:"doc_url"`
 	HomeContent                         string                      `json:"home_content"`
 	CompactHomeEnabled                  bool                        `json:"compact_home_enabled"`

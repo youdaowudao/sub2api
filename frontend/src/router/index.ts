@@ -287,6 +287,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/partner',
+    name: 'Partner',
+    component: () => import('@/views/user/PartnerView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Partner', titleKey: 'partner.title' }
+  },
+  {
     path: '/affiliate',
     name: 'Affiliate',
     component: () => import('@/views/user/AffiliateView.vue'),
@@ -500,6 +506,12 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'admin.audit.title',
       descriptionKey: 'admin.audit.description'
     }
+  },
+  {
+    path: '/admin/partners',
+    name: 'AdminPartners',
+    component: () => import('@/views/admin/PartnersView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Partner sites', titleKey: 'partner.admin.directory' }
   },
   {
     path: '/admin/users',
@@ -915,6 +927,17 @@ router.beforeEach(async (to, _from, next) => {
 
   // Set page title
   const appStore = useAppStore()
+  if (appStore.cachedPublicSettings?.partner_customer) {
+    const publicPages = ['/home', '/login', '/register', '/email-verify']
+    const customerPages = ['/dashboard', '/profile']
+    if (!publicPages.includes(to.path) && !customerPages.includes(to.path)) {
+      next({ path: authStore.isAuthenticated ? '/dashboard' : '/home', replace: true })
+      return
+    }
+  } else if (to.path === '/partner' && appStore.publicSettingsLoaded && !appStore.cachedPublicSettings?.partner_enabled) {
+    next({ path: '/dashboard', replace: true })
+    return
+  }
   const adminSettingsStore = useAdminSettingsStore()
   const customMenuItems = [
     ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),

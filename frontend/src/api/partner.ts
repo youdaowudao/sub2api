@@ -1,0 +1,156 @@
+import { apiClient } from './client'
+import type { PartnerPolicy, SiteBrand } from '@/types'
+
+export interface PartnerSite {
+  id: number
+  name: string
+  logo: string
+  host: string
+  state: string
+  pause_reason: string
+  site_brand: SiteBrand | null
+  created_at: string
+  opened_by: 'age' | 'recharge' | 'both'
+}
+
+export interface PartnerWorkspace {
+  site: PartnerSite | null
+  policy: PartnerPolicy
+  recharge: number
+  age_days: number
+  eligible: boolean
+}
+
+export async function getWorkspace(create = false) {
+  const { data } = await apiClient.request<PartnerWorkspace>({
+    method: create ? 'POST' : 'GET',
+    url: '/user/partner'
+  })
+  return data
+}
+
+export async function saveBrand(form: Pick<PartnerSite, 'name' | 'logo' | 'site_brand'>) {
+  const { data } = await apiClient.put<PartnerSite>('/user/partner/brand', form)
+  return data
+}
+
+export interface PartnerVerification {
+  fields: Record<string, string>
+  configured: string[]
+  secrets?: Record<string, string>
+}
+
+export interface PartnerRegistration {
+  verification?: PartnerVerification
+  registration_enabled: boolean
+  email_verify_enabled: boolean
+  registration_email_suffix_whitelist: string[]
+  registration_email_domain_quota_enabled: boolean
+  registration_overseas_verify_enabled: boolean
+  registration_overseas_email_verify_enabled: boolean
+  registration_repeat_ip_verify_enabled: boolean
+  invitation_code_enabled: boolean
+  registration_email_blacklist: string[]
+  registration_ip_blacklist: string[]
+  default_concurrency: number
+  default_user_rpm_limit: number
+  captcha_scene_policy: import('@/utils/captchaScenes').CaptchaScenePolicy | null
+}
+
+export interface PartnerSummary {
+  id: number
+  owner_id: number
+  email: string
+  host: string
+  name: string
+  state: string
+  pause_reason: string
+  customers: number
+  created_at: string
+}
+export interface PartnerDirectory {
+  sites: PartnerSummary[]
+  total: number
+  running: number
+  customers: number
+}
+export interface PartnerCustomer {
+  id: number
+  site_id: number
+  email: string
+  username: string
+  status: string
+  reason: string
+  balance: number
+  concurrency: number
+  rpm: number
+  created_at: string
+}
+export interface PartnerEvent {
+  id: number
+  actor_id: number
+  action: string
+  before: Record<string, unknown> | null
+  after: Record<string, unknown> | null
+  reason: string
+  ip: string
+  created_at: string
+}
+
+export async function getRegistration() {
+  return (await apiClient.get<PartnerRegistration>('/user/partner/registration')).data
+}
+
+export async function saveRegistration(values: PartnerRegistration) {
+  return (await apiClient.put<PartnerRegistration>('/user/partner/registration', values)).data
+}
+
+export async function getPartnerDirectory(search = '', page = 1) {
+  return (await apiClient.get<PartnerDirectory>('/admin/partners', { params: { search, page } })).data
+}
+
+export async function setPartnerState(id: number, active: boolean, reason: string) {
+  return (await apiClient.put<{ active: boolean }>('/admin/partners/' + id + '/state', { active, reason })).data
+}
+
+function managementPath(adminSiteId?: number) {
+  return adminSiteId ? '/admin/partners/' + adminSiteId : '/user/partner'
+}
+
+export async function partnerList(mode: 'customers' | 'events', page: number, search: string, adminSiteId?: number) {
+  return (await apiClient.get<{ items: (PartnerEvent | PartnerCustomer)[]; total: number; pages: number }>(
+    managementPath(adminSiteId) + '/' + mode, { params: { page, search } }
+  )).data
+}
+
+export async function setPartnerCustomerState(customer: PartnerCustomer, active: boolean, reason: string, adminSiteId?: number) {
+  const uri = managementPath(adminSiteId) + '/customers/' + customer.id + '/state'
+  return (await apiClient.put<{ active: boolean }>(uri, { site_id: customer.site_id, active, reason })).data
+}
+
+export interface PartnerInvitation {
+  id: number
+  code: string
+  status: string
+  used_by: number | null
+  used_at: string | null
+  created_at: string
+}
+
+const invitationURL = '/user/partner/invitations'
+
+export async function listInvitations(page: number) {
+  return (await apiClient.get<{ items: PartnerInvitation[]; pages: number }>(invitationURL, { params: { page } })).data
+}
+
+export async function exportInvitations() {
+  return (await apiClient.get<PartnerInvitation[]>(invitationURL, { params: { export: true } })).data
+}
+
+export async function issueInvitations(count: number) {
+  return (await apiClient.post<PartnerInvitation[]>(invitationURL, { count })).data
+}
+
+export async function voidInvitations(ids: number[]) {
+  return (await apiClient.post<{ count: number }>(invitationURL + '/void', { ids })).data
+}
