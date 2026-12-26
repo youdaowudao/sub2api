@@ -2262,6 +2262,7 @@ func setDefaults() {
 		"api.moonshot.cn",
 		"open.bigmodel.cn",
 		"api.minimaxi.com", // MiniMax CN quota + inference
+		"api.minimax.cn",   // MiniMax mainland M Plan
 		"api.minimax.io",   // MiniMax intl; frozen allowlists must add this host to use the intl site
 		"opencode.ai",
 		"ollama.com",
