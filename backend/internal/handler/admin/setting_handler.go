@@ -460,6 +460,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 	}
 	data["upstream_failure_rules"] = settings.UpstreamFailureRules
 	data["auto_upstream_cooldown"] = service.NewAutoCooldownSettingsView(settings.AutoUpstreamCooldown)
+	if h.opsService != nil {
+		data["request_body_fixes"] = gin.H{"saved": settings.RequestBodyFixes, "effective": h.opsService.EffectiveRequestBodyFixes()}
+	}
 	response.Success(c, data)
 }
 

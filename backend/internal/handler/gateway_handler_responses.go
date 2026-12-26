@@ -724,6 +724,9 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
+		if delegated && h.openAIHandler.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
+			return
+		}
 		if actor.probe == nil && delegated {
 			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
 		} else if actor.probe == nil && service.GetOpsCyberPolicy(c) != nil {

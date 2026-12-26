@@ -206,21 +206,20 @@ func buildWSOwnedRetryPayload(ctx context.Context, payload []byte, items []json.
 	return body, owner, true, nil
 }
 
-// wsMaterializer is a per-transformation scope, never a global allocation
-// registry. Each producer records its exact independently owned output; the
-// caller transfers the returned allocation and drops the remaining temporary
-// results when the existing shared helper returns. Nil is the unchanged HTTP
-// and budget-disabled path.
+// The bridge and the opt-in HTTP tool adapter share raw JSON replay and
+// reservation lifetimes. A materializer borrows input intervals and owns
+// temporary outputs until the transformation closes or transfers them.
 type wsMaterializedBody struct {
 	body  []byte
 	owner *pkghttputil.WSBodyMemoryOwner
 	next  *wsMaterializedBody
 }
 type wsMaterializer struct {
-	ctx      context.Context
-	outputs  *wsMaterializedBody
-	decoders []func()
-	err      error
+	preciseTools bool // fixed for this bridge turn or HTTP forwarding attempt
+	ctx          context.Context
+	outputs      *wsMaterializedBody
+	decoders     []func()
+	err          error
 }
 
 func newWSMaterializer(ctx context.Context) *wsMaterializer {
@@ -553,7 +552,7 @@ func (m *wsMaterializer) matchesStringField(body []byte, path, target string, tr
 		return false
 	}
 	if bytes.ContainsRune(raw, '\\') {
-		owner, err := pkghttputil.ReserveWSBodyMemoryOwner(m.ctx, 4*int64(len(raw))+8192)
+		owner, err := pkghttputil.ReserveRequestBodyMemoryOwner(m.ctx, 4*int64(len(raw))+8192)
 		if err != nil {
 			m.err = err
 			return false
@@ -647,7 +646,7 @@ func (m *wsMaterializer) reserveText(n int64) (func(), error) {
 	if m.err != nil {
 		return nil, m.err
 	}
-	owner, err := pkghttputil.ReserveWSBodyMemoryOwner(m.ctx, n)
+	owner, err := pkghttputil.ReserveRequestBodyMemoryOwner(m.ctx, n)
 	if err != nil {
 		m.err = err
 		return nil, err
@@ -665,7 +664,7 @@ func (m *wsMaterializer) string(body []byte) string {
 	if m.err != nil {
 		return ""
 	}
-	owner, err := pkghttputil.ReserveWSBodyMemoryOwner(m.ctx, int64(len(body)))
+	owner, err := pkghttputil.ReserveRequestBodyMemoryOwner(m.ctx, int64(len(body)))
 	if err != nil {
 		m.err = err
 		return ""
@@ -695,7 +694,7 @@ func (m *wsMaterializer) join(values []string, sep string) string {
 			return ""
 		}
 	}
-	owner, err := pkghttputil.ReserveWSBodyMemoryOwner(m.ctx, size)
+	owner, err := pkghttputil.ReserveRequestBodyMemoryOwner(m.ctx, size)
 	if err != nil {
 		m.err = err
 		return ""

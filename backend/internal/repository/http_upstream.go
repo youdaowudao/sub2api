@@ -218,6 +218,7 @@ func NewHTTPUpstream(cfg *config.Config) service.HTTPUpstream {
 func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
 	if req != nil {
 		if err := service.VideoRelayTrackingCanceled(req.Context()); err != nil {
+			pkghttputil.CloseUnsentUpstreamBody(req)
 			return nil, err
 		}
 	}
@@ -226,15 +227,18 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 		if req != nil {
 			service.MarkGeminiImageTaskUnsent(req.Context())
 		}
+		pkghttputil.CloseUnsentUpstreamBody(req)
 		return nil, groupProbePreDispatchError(req, err, "The upstream address failed local safety validation; request not sent")
 	}
 	if err := service.ValidateWhitelistTestRequest(req, accountID, proxyURL); err != nil {
 		service.MarkGeminiImageTaskUnsent(req.Context())
+		pkghttputil.CloseUnsentUpstreamBody(req)
 		return nil, err
 	}
 	profile := service.HTTPUpstreamProfileDefault
 	if req != nil {
 		if err := service.VideoRelayTrackingCanceled(req.Context()); err != nil {
+			pkghttputil.CloseUnsentUpstreamBody(req)
 			return nil, err
 		}
 		profile = service.HTTPUpstreamProfileFromContext(req.Context())
@@ -244,6 +248,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	entry, err := s.getClientEntry(proxyURL, accountID, accountConcurrency, profile, true, true, service.AccountTestPoolBudget(req.Context()))
 	if err != nil {
 		service.MarkGeminiImageTaskUnsent(req.Context())
+		pkghttputil.CloseUnsentUpstreamBody(req)
 		return nil, groupProbePreDispatchError(req, accountTestPoolError(req, err), "The upstream client could not be prepared locally; request not sent")
 	}
 
@@ -259,6 +264,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 		// 请求失败，立即减少计数
 		atomic.AddInt64(&entry.inFlight, -1)
 		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
+
 		return nil, err
 	}
 	s.recordOpenAIHTTP2Success(profile, entry.protocolMode, entry.proxyKey)
@@ -374,6 +380,7 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 	}
 	ctx, cancel := pkghttputil.NewUpstreamAttemptContext(req.Context(), drainTimeout)
 	if err := service.VideoRelayTrackingCanceled(ctx); err != nil {
+		pkghttputil.CloseUnsentUpstreamBody(req)
 		cancel()
 		return nil, err
 	}

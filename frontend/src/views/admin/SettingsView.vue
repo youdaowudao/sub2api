@@ -4484,6 +4484,7 @@
         <!-- Tab: Gateway — Claude Code, Scheduling -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
           <WSIngressSettingsCard :config="wsIngressConfig" @saved="wsIngressConfig = $event" />
+          <RequestBodyFixesCard v-if="requestBodyFixes" :view="requestBodyFixes" @saved="requestBodyFixes = $event" />
           <!-- Claude Code Settings -->
           <div class="card">
             <div
@@ -9321,6 +9322,7 @@ import type {
   AuthSourceType,
   SystemSettings,
   WSIngressConfigView,
+  BodyFixView,
   AutoUpstreamCooldownView,
   UpstreamFailureRules,
   UpdateSettingsRequest,
@@ -9356,6 +9358,7 @@ import GroupBadge from "@/components/common/GroupBadge.vue";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import WSIngressSettingsCard from "@/components/admin/settings/WSIngressSettingsCard.vue";
+import RequestBodyFixesCard from "@/components/admin/settings/RequestBodyFixesCard.vue";
 import UpstreamFailureRulesCard from "@/components/admin/settings/UpstreamFailureRulesCard.vue";
 import AutoUpstreamCooldownCard from "@/components/admin/settings/AutoUpstreamCooldownCard.vue";
 import ProxySelector from "@/components/common/ProxySelector.vue";
@@ -9407,6 +9410,7 @@ import {
 
 const { t, locale } = useI18n();
 const wsIngressConfig = ref<WSIngressConfigView | null>(null);
+const requestBodyFixes = ref<BodyFixView | null>(null);
 const upstreamFailureRules = ref<UpstreamFailureRules>();
 const autoUpstreamCooldown = ref<AutoUpstreamCooldownView | null>(null);
 const appStore = useAppStore();
@@ -11555,6 +11559,7 @@ async function loadSettings() {
   try {
     const settings = await adminAPI.settings.getSettings();
     wsIngressConfig.value = settings.ws_ingress_config ?? null;
+    requestBodyFixes.value = settings.request_body_fixes ?? null;
     upstreamFailureRules.value = settings.upstream_failure_rules;
     autoUpstreamCooldown.value = settings.auto_upstream_cooldown ?? null;
     nativeTPMRecoverySupported.value =

@@ -207,6 +207,7 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 		SettingKeyOpsAdvancedSettings,
 		SettingKeyOpsRuntimeLogConfig,
 		SettingKeyWSIngressSettings,
+		SettingKeyRequestBodyFixes,
 		SettingKeyAutoUpstreamCooldown,
 		SettingKeyOpenAIKey403Policy,
 		SettingKeyGlobalAccessIPBlacklist,
@@ -223,6 +224,11 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 
 	if s.openAIGatewayService != nil {
 		publishResponsesHistoryFailover(values[SettingKeyOpenAIResponsesHistoryFailoverEnabled] == "true", &historyEpoch)
+	}
+	if fixes := readRequestBodyFixes(values); fixes != nil {
+		s.PublishRequestBodyFixes(*fixes)
+	} else {
+		slog.Warn("ops.invalid_request_body_fixes")
 	}
 	rawBlacklist, hasBlacklist := values[SettingKeyGlobalAccessIPBlacklist]
 	s.refreshGlobalAccessIPBlacklist(rawBlacklist, hasBlacklist)

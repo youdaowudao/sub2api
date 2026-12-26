@@ -14,6 +14,7 @@ func firstNonEmpty(values ...string) string {
 type SystemSettings struct {
 	UpstreamFailureRules                   UpstreamFailureRules `json:"-"`
 	AutoUpstreamCooldown                   AutoCooldownPolicy
+	RequestBodyFixes                       *RequestBodyFixes `json:"-"`
 	CaptchaScenePolicy                     *CaptchaScenePolicy
 	CaptchaScenePolicyInvalid              bool
 	Checkin                                *CheckinConfigResult

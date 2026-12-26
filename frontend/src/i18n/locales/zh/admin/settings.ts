@@ -1,5 +1,22 @@
 export default {
     settings: {
+      requestBodyFixes: {
+        title: "多图请求处理",
+        hint: "每个开关单独保存。当前实例从下一次请求或下一轮对话起生效，其他实例通常在约半分钟内同步。",
+        ws_bridge_tool_detection: "WS 桥接误判修复",
+        ws_bridge_tool_detectionHint: "避免配文中的工具名或文件路径导致大图上传被误拒。关闭后恢复原来的识别方式。",
+        http_tool_rewrite: "HTTP 工具转换优化",
+        http_tool_rewriteHint: "转换工具说明时减少图片复制，并把新增内存计入正文预算。关闭后恢复旧处理，高并发时内存占用可能大幅上升。",
+        warning: "大图流量高时，建议先调低正文总预算，等已占用的内存回落后再关闭 HTTP 优化。",
+        unavailable: "当前无法确认开关状态。请刷新页面核对。",
+        busy: "正在保存…",
+        unknown: "无法确认保存结果，请刷新页面核对后再操作。",
+        conflict: "其他管理员已修改设置，请刷新后再操作。",
+        saved: "设置已保存。",
+        syncing: "本实例还在同步，当前生效状态为",
+        on: "已开启",
+        off: "已关闭",
+      },
       wsIngress: {
         httpRemaining: "WS 用满子额度时，总额度内还剩 {value} 可供 HTTP/视频竞争。",
         fixedDefaultAboveRange: "当前固定默认值超过该机器的手动额度范围，可按需要调小。",

@@ -388,12 +388,13 @@ func prepareOpenAIWSHTTPBridgeObject(account *Account, body map[string]any) {
 	body["stream"] = true
 }
 
-func prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx context.Context, account *Account, payload []byte) ([]byte, *pkghttputil.WSBodyMemoryOwner, error) {
+func prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx context.Context, account *Account, payload []byte, precise ...bool) ([]byte, *pkghttputil.WSBodyMemoryOwner, error) {
 	if !pkghttputil.HasWSRequestBodyMemory(ctx) {
 		body, err := prepareOpenAIWSHTTPBridgeBody(account, payload)
 		return body, nil, err
 	}
 	mem := newWSMaterializer(ctx)
+	mem.preciseTools = len(precise) > 0 && precise[0]
 	defer mem.close()
 	skeleton, replay, rawInput, err := wsRawInputSkeleton(payload, mem)
 	if err != nil {
@@ -416,7 +417,7 @@ func prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx context.Context, account *Accou
 	}
 	items := make([]any, len(replay.items))
 	for i, raw := range replay.items {
-		if wsRawItemNeedsNormalization(raw) {
+		if rawInputNeedsNormalization(raw, mem.preciseTools) {
 			if err := mem.decode(raw, &items[i]); err != nil {
 				return nil, nil, err
 			}
@@ -714,7 +715,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 	responseModelObserver := &upstreamResponseModelObserver{}
 
-	body, preparedOwner, err := prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx, account, payload)
+	preciseTools := s.requestBodyFixes().WSBridge
+	body, preparedOwner, err := prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx, account, payload, preciseTools)
 	if err != nil {
 		if errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
 			return nil, NewOpenAIWSBodyMemoryCloseError(err)
@@ -797,6 +799,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				}
 			}
 			inheritedToolCount = len(inheritedTools)
+			if mem != nil {
+				mem.preciseTools = preciseTools
+			}
 			next, mapping, err := adaptResponsesClientToolsForFunctionUpstreamWithMemory(body, openAIWSHTTPBridgeToolUpstreamName(account), inheritedState.ClientMapping, mem, inheritedTools)
 			if err != nil {
 				return nil, err
@@ -1697,7 +1702,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	return resultWithUsage(true), terminalErr
 }
 
-func resolveGrokWSCacheIdentity(c *gin.Context, account *Account, seedPayload, currentPayload []byte, originalModel string) (string, error) {
+func resolveGrokWSCacheIdentity(c *gin.Context, account *Account, seedPayload, currentPayload []byte, originalModel string, precise ...bool) (string, error) {
 	// Same exclusions as resolveGrokCacheIdentity. Do not reparse and
 	// normalize the conversation seed when cache routing is inapplicable.
 	if getAPIKeyIDFromContext(c) <= 0 || isOpenAIResponsesCompactPath(c) {
@@ -1707,7 +1712,7 @@ func resolveGrokWSCacheIdentity(c *gin.Context, account *Account, seedPayload, c
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
-	body, owner, err := prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx, account, seedPayload)
+	body, owner, err := prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx, account, seedPayload, precise...)
 	if err != nil {
 		return "", err
 	}

@@ -38,7 +38,7 @@ func HasRequestBodyMemoryBudget(ctx context.Context) bool {
 	return r != nil
 }
 
-// UpstreamBody owns a compressed array for one transport attempt. The factory
+// UpstreamBody owns a body allocation for local transport attempts. The factory
 // and each opened reader hold one reference. Finish prevents new readers but
 // does not close readers still owned by the underlying RoundTripper.
 type UpstreamBody struct {
@@ -51,6 +51,26 @@ type UpstreamBody struct {
 
 func NewUpstreamBody(data []byte, release func()) *UpstreamBody {
 	return &UpstreamBody{data: data, release: release, refs: 1}
+}
+
+// AttachIfOriginal pins exactly this rewritten representation. A later policy
+// patch owns a different array and must retain its own reservation.
+func (b *UpstreamBody) AttachIfOriginal(req *http.Request) {
+	// Builders can apply local policy and image rewrites. Only the actual
+	// final request may decide whether it still borrows the charged array.
+	original, ok := req.Body.(*borrowedUpstreamBody)
+	if !ok {
+		return
+	}
+	body := original.data
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.finished || len(body) == 0 || len(body) != len(b.data) || &body[0] != &b.data[0] {
+		return
+	}
+	b.refs++
+	req.Body = &upstreamBodyReader{reader: bytes.NewReader(b.data), owner: b}
+	req.GetBody = b.Open
 }
 
 func (b *UpstreamBody) Open() (io.ReadCloser, error) {
@@ -88,6 +108,28 @@ type upstreamBodyReader struct {
 	mu     sync.Mutex
 	reader *bytes.Reader
 	owner  *UpstreamBody
+}
+
+// Bytes borrows the original input only until this reader closes. Request
+// compression holds the forwarding factory open throughout its local reads.
+func (r *upstreamBodyReader) Bytes() []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.owner == nil {
+		return nil
+	}
+	return r.owner.data
+}
+
+// CloseUnsentUpstreamBody handles local preflight rejection, when there is
+// no transport to close the first reader. Only close our own managed reader.
+func CloseUnsentUpstreamBody(req *http.Request) {
+	if req == nil {
+		return
+	}
+	if reader, ok := req.Body.(*upstreamBodyReader); ok {
+		_ = reader.Close()
+	}
 }
 
 func (r *upstreamBodyReader) Read(p []byte) (int, error) {

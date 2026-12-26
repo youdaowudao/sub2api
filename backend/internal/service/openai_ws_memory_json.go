@@ -30,7 +30,7 @@ func wsJSONDecodeScope(ctx context.Context, data []byte) (func(), error) {
 }
 
 func wsJSONDecodeScopeMode(ctx context.Context, data []byte, buffered bool) (func(), error) {
-	if !pkghttputil.HasWSRequestBodyMemory(ctx) {
+	if ctx == nil || !pkghttputil.RequestBodyMemoryEnabled(ctx) {
 		return func() {}, nil
 	}
 	var current, previous int64
@@ -559,7 +559,7 @@ func (w *wsFixedJSONWriter) Write(p []byte) (int, error) {
 // Reserve the old/new work buffers and that token's temporary append before
 // the encoder runs; the result is written into an exact pre-reserved buffer.
 func reserveWSJSONEncodingWork(ctx context.Context, value any, html bool) (int64, func(), error) {
-	if !pkghttputil.HasWSRequestBodyMemory(ctx) {
+	if ctx == nil || !pkghttputil.RequestBodyMemoryEnabled(ctx) {
 		return 0, func() {}, nil
 	}
 	z, largest, err := wsJSONEncodedSize(value, html)
@@ -612,7 +612,7 @@ func reserveWSJSONEncodingWork(ctx context.Context, value any, html bool) (int64
 }
 
 func marshalWSJSON(ctx context.Context, value any, html bool) ([]byte, *pkghttputil.WSBodyMemoryOwner, error) {
-	if !pkghttputil.HasWSRequestBodyMemory(ctx) {
+	if ctx == nil || !pkghttputil.RequestBodyMemoryEnabled(ctx) {
 		if html {
 			b, e := json.Marshal(value)
 			return b, nil, e
@@ -625,7 +625,7 @@ func marshalWSJSON(ctx context.Context, value any, html bool) ([]byte, *pkghttpu
 		return nil, nil, err
 	}
 	defer release()
-	owner, err := pkghttputil.ReserveWSBodyMemoryOwner(ctx, z)
+	owner, err := pkghttputil.ReserveRequestBodyMemoryOwner(ctx, z)
 	if err != nil {
 		return nil, nil, err
 	}

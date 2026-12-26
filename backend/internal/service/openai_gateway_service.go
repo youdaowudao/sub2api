@@ -504,6 +504,7 @@ type OpenAIGatewayService struct {
 	requestBodyBudgetOnce sync.Once
 	requestBodyBudget     *httputil.BodyMemoryBudget
 	wsQuotaFallback       wsQuotaFallbackHints
+	bodyFixes             atomic.Pointer[RequestBodyFixes]
 	wsIngressMu           sync.RWMutex
 	wsIngressView         *WSIngressConfigView
 	wsIngressConnections  int64

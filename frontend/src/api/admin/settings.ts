@@ -478,7 +478,19 @@ export interface UpstreamChargedFailureSettings {
   avoid_minutes: number;
 }
 
+export type BodyFixKey = 'ws_bridge_tool_detection' | 'http_tool_rewrite'
+
+export interface BodyFixSettings extends Record<BodyFixKey, boolean> {
+  revision: number
+}
+
+export interface BodyFixView {
+  saved: BodyFixSettings | null
+  effective: BodyFixSettings | null
+}
+
 export interface SystemSettings {
+  request_body_fixes?: BodyFixView
   auto_upstream_cooldown?: AutoUpstreamCooldownView;
   upstream_failure_rules?: UpstreamFailureRules;
   ws_ingress_config?: WSIngressConfigView;
@@ -1879,7 +1891,19 @@ export async function updateVideoPriceWarning(marginPercent: number, options?: S
  return data;
 }
 
+export async function updateRequestBodyFix(
+  field: BodyFixKey,
+  enabled: boolean,
+  baseRevision: number,
+): Promise<BodyFixView> {
+  const { data } = await apiClient.put<BodyFixView>('/admin/settings/request-body-fixes', {
+    field, enabled, base_revision: baseRevision,
+  })
+  return data
+}
+
 export const settingsAPI = {
+  updateRequestBodyFix,
   updateVideoPriceWarning,
   getSettings,
   updateWSIngressSettings,

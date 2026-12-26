@@ -13,6 +13,7 @@ enableAutoUnmount(afterEach);
 
 const {
   getSettings,
+  updateRequestBodyFix,
   updateWSIngressSettings,
   updateSettings,
   getWebSearchEmulationConfig,
@@ -43,6 +44,7 @@ const {
   showSuccess,
 } = vi.hoisted(() => ({
   getSettings: vi.fn(),
+  updateRequestBodyFix: vi.fn(),
   updateWSIngressSettings: vi.fn(),
   updateSettings: vi.fn(),
   getWebSearchEmulationConfig: vi.fn(),
@@ -98,6 +100,7 @@ const localeRef = vi.hoisted(() => ({ value: "zh-CN" }));
 vi.mock("@/api", () => ({
   adminAPI: {
     settings: {
+      updateRequestBodyFix,
       updateWSIngressSettings,
       getSettings,
       updateSettings,
@@ -691,6 +694,7 @@ describe("admin SettingsView email domain quota copy", () => {
 describe("admin SettingsView payment visible method controls", () => {
   beforeEach(() => {
     getSettings.mockReset();
+    updateRequestBodyFix.mockReset();
     updateWSIngressSettings.mockReset();
     updateSettings.mockReset();
     getWebSearchEmulationConfig.mockReset();
@@ -781,6 +785,52 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     fetchPublicSettings.mockResolvedValue(undefined);
     adminSettingsFetch.mockResolvedValue(undefined);
+  });
+
+  it("saves and rolls back each body fix without saving the whole form", async () => {
+    const off = { revision: 0, ws_bridge_tool_detection: false, http_tool_rewrite: false };
+    const bridge = { ...off, revision: 1, ws_bridge_tool_detection: true };
+    const both = { ...bridge, revision: 2, http_tool_rewrite: true };
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, request_body_fixes: { saved: off, effective: off } });
+    updateRequestBodyFix.mockResolvedValueOnce({ saved: bridge, effective: bridge })
+      .mockResolvedValueOnce({ saved: both, effective: both })
+      .mockResolvedValueOnce({ saved: { ...off, revision: 3, http_tool_rewrite: true }, effective: { ...off, revision: 3, http_tool_rewrite: true } });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const switches = wrapper.get('[data-testid="request-body-fixes"]').findAll('input[type="checkbox"]');
+    expect(switches).toHaveLength(2);
+    for (const [index, enabled] of [[0,true],[1,true],[0,false]] as const) {
+      await switches[index]!.setValue(enabled);
+      await flushPromises();
+      expect((switches[index]!.element as HTMLInputElement).checked).toBe(enabled);
+    }
+    expect(updateRequestBodyFix.mock.calls).toEqual([
+      ["ws_bridge_tool_detection",true,0],["http_tool_rewrite",true,1],["ws_bridge_tool_detection",false,2],
+    ]);
+    expect((switches[1]!.element as HTMLInputElement).checked).toBe(true);
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(updateWSIngressSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each(["stale","unknown","inconsistent"])("never shows an unconfirmed HTTP rollback as saved: %s", async (failure) => {
+    const saved = { revision: 4, ws_bridge_tool_detection: true, http_tool_rewrite: true };
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, request_body_fixes: { saved, effective: saved } });
+    if(failure==="inconsistent") updateRequestBodyFix.mockResolvedValueOnce({ saved: {...saved, revision: 5, http_tool_rewrite:false},effective: saved });
+    else updateRequestBodyFix.mockRejectedValueOnce({ status: failure==="stale"?409:503 });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const card=wrapper.get('[data-testid="request-body-fixes"]');
+    const httpSwitch = () => card.findAll('input[type="checkbox"]')[1]!;
+    await httpSwitch().setValue(false);
+    await flushPromises();
+    expect(updateRequestBodyFix).toHaveBeenCalledWith("http_tool_rewrite",false,4);
+    expect((httpSwitch().element as HTMLInputElement).checked).toBe(true);
+    expect(httpSwitch().attributes("disabled")).toBeDefined();
+    expect(card.text()).toContain("admin.settings.requestBodyFixes."+(failure==="stale"?"conflict":"unknown"));
+    wrapper.unmount();
   });
 
   it("loads WS configuration from the existing settings request and saves only the dedicated card", async () => {

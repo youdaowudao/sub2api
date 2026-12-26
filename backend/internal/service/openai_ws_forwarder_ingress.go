@@ -1149,7 +1149,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if !prewarm && account.Platform == PlatformGrok {
 				model := resolveGrokWSUpstreamModel(account, currentBridgePayload.payloadRaw, currentBridgePayload.originalModel)
 				if model != cachedSeedModel {
-					cachedSeedIdentity, err = resolveGrokWSCacheIdentity(c, account, grokCacheSeedPayload, currentBridgePayload.payloadRaw, currentBridgePayload.originalModel)
+					cachedSeedIdentity, err = resolveGrokWSCacheIdentity(c, account, grokCacheSeedPayload, currentBridgePayload.payloadRaw, currentBridgePayload.originalModel, s.requestBodyFixes().WSBridge)
 					if err != nil {
 						return fmt.Errorf("resolve Grok websocket cache identity: %w", err)
 					}

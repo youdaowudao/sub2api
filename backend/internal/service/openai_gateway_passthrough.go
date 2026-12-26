@@ -35,6 +35,77 @@ func hasOpenAIResponsesClientToolMapping(mapping apicompat.ResponsesClientToolMa
 	return len(mapping.CustomTools) > 0 || mapping.ToolSearch || len(mapping.NamespaceTools) > 0
 }
 
+// One conversion can feed several upstream attempts. The output and the
+// much smaller restoration map have distinct owners. A transport may still
+// have a live reader when its Do method returns (including a canceled send).
+type requestToolLease struct {
+	output *httputil.UpstreamBody
+	names  *httputil.WSBodyMemoryOwner
+}
+
+func (l *requestToolLease) close() {
+	if l == nil {
+		return
+	}
+	if l.output != nil {
+		l.output.Finish()
+	}
+	l.names.Drop()
+}
+func (l *requestToolLease) attach(req *http.Request) {
+	if l != nil && l.output != nil {
+		l.output.AttachIfOriginal(req)
+	}
+}
+
+func (s *OpenAIGatewayService) adaptRequestTools(ctx context.Context, c *gin.Context, body []byte) ([]byte, apicompat.ResponsesClientToolMapping, *requestToolLease, error) {
+	// Account failover may call Forward again on the same HTTP request.
+	// Each attempt gets a fresh reservation but the same adapter selection.
+	const choiceKey = "gateway.request_body_fixes.http_tools"
+	var enabled bool
+	if c == nil {
+		enabled = s.requestBodyFixes().HTTPTools
+	} else if saved, ok := c.Get(choiceKey); ok {
+		enabled, _ = saved.(bool)
+	} else {
+		enabled = s.requestBodyFixes().HTTPTools
+		c.Set(choiceKey, enabled)
+	}
+	if !enabled || ctx == nil {
+		out, mapping, err := adaptOpenAIResponsesClientTools(body)
+		return out, mapping, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, apicompat.ResponsesClientToolMapping{}, nil, err
+	}
+	// Keep the WS transport switch independent. Only the raw JSON adapter and
+	// the common body budget are shared, never connection or user WS limits.
+	work := &wsMaterializer{ctx: ctx, preciseTools: true}
+	defer work.close()
+	out, mapping, err := adaptResponsesClientToolsForFunctionUpstreamWithMemory(body, "OpenAI", apicompat.ResponsesClientToolMapping{}, work)
+	if err != nil {
+		return nil, apicompat.ResponsesClientToolMapping{}, nil, err
+	}
+	// Input spans and the rewritten bytes are separately accounted. Keep
+	// only decoded mapping names and the final result beyond conversion.
+	var retained int64
+	for key := range mapping.CustomTools {
+		retained += int64(len(key)) + 64
+	}
+	for key, pair := range mapping.NamespaceTools {
+		retained += int64(len(key)+len(pair.Name)+len(pair.Namespace)) + 128
+	}
+	names, err := httputil.ReserveRequestBodyMemoryOwner(ctx, retained)
+	if err != nil {
+		return nil, apicompat.ResponsesClientToolMapping{}, nil, err
+	}
+	lease := &requestToolLease{names: names}
+	if owner := work.take(out); owner != nil {
+		lease.output = httputil.NewUpstreamBody(out, owner.Drop)
+	}
+	return out, mapping, lease, nil
+}
+
 func adaptOpenAIResponsesClientTools(body []byte) ([]byte, apicompat.ResponsesClientToolMapping, error) {
 	if !needsOpenAIResponsesClientToolAdaptation(body) {
 		return body, apicompat.ResponsesClientToolMapping{}, nil
@@ -233,9 +304,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 	}
 
+	var toolLease *requestToolLease
 	if account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
 		!isOpenAIResponsesCompactPath(c) && needsOpenAIResponsesClientToolAdaptation(body) {
-		adaptedBody, mapping, adaptErr := adaptOpenAIResponsesClientTools(body)
+		adaptedBody, mapping, lease, adaptErr := s.adaptRequestTools(ctx, c, body)
+		toolLease = lease
+		defer toolLease.close()
 		if adaptErr != nil {
 			return nil, adaptErr
 		}
@@ -403,6 +477,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			requestobservation.From(ctx).Update(func(v *requestobservation.Snapshot) { v.UpstreamRetries++ })
 		}
 		httpAttempted = true
+		toolLease.attach(upstreamReq)
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {

@@ -332,6 +332,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	policy, policyInvalid := captchaScenePolicyFromSettings(settings)
 	result := &SystemSettings{
 		AutoUpstreamCooldown: autoCooldown,
+		RequestBodyFixes:     readRequestBodyFixes(settings),
 		UpstreamFailureRules: newUpstreamFailureRules(settings, s.cfg),
 		Checkin:              &checkin,
 		CaptchaScenePolicy:   policy, CaptchaScenePolicyInvalid: policyInvalid,

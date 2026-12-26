@@ -1,5 +1,22 @@
 export default {
     settings: {
+      requestBodyFixes: {
+        title: "Large image requests",
+        hint: "Each switch saves separately. Changes apply to new requests and turns on this instance. Other instances typically sync in about 30 seconds.",
+        ws_bridge_tool_detection: "WS bridge tool detection fix",
+        ws_bridge_tool_detectionHint: "Prevent tool names and file paths in captions from blocking large uploads. Turn off to restore the previous detection logic.",
+        http_tool_rewrite: "HTTP tool conversion optimization",
+        http_tool_rewriteHint: "Reduce image copying when converting tools and count extra memory against the body budget. Turning this off restores the original behavior and can increase memory use under load.",
+        warning: "During heavy image traffic, lower the total body budget and wait for usage to drop before turning off HTTP optimization.",
+        unavailable: "Switch status is unavailable. Reload the page to check.",
+        busy: "Saving…",
+        unknown: "Could not confirm the save. Reload before trying again.",
+        conflict: "Another administrator changed these settings. Reload before saving.",
+        saved: "Settings saved.",
+        syncing: "This instance is still syncing. Currently",
+        on: "On",
+        off: "Off",
+      },
       wsIngress: {
         httpRemaining: "When the WS budget is full, {value} of the total remains for HTTP/video requests.",
         fixedDefaultAboveRange: "The fixed default exceeds this machine’s manual range. Lower it if needed.",
