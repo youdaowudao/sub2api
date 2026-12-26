@@ -1000,6 +1000,24 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("saves a platform offer override without losing choices for absent groups", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      partner_policy: { enabled: true, min_recharge: 100, min_days: 15, group_offers: { 19: false } },
+    });
+    getGroups.mockResolvedValueOnce([
+      { id: 48, name: "Retail", platform: "openai", subscription_type: "standard", status: "active" },
+    ]);
+    const wrapper = mountView();
+    await flushPromises();
+    const selector = wrapper.get('[data-test="partner-offer-48"]');
+    await selector.setValue("disabled");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("partner_policy.group_offers", { 19: false, 48: false });
+    wrapper.unmount();
+  });
+
   it("offers active composite drawing groups and saves the choice", async () => {
     getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, quick_import_image_group_id: 0 });
     getGroups.mockResolvedValueOnce([

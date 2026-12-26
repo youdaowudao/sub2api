@@ -1,5 +1,10 @@
 export default {
   partner: {
+    salesCatalog: "Groups available to partners",
+    saleDefault: "Public standard groups are available by default. Withdrawing a group stops calls from existing customer keys bound to it.",
+    priceDefault: "Follow group visibility",
+    sellable: "Available to partners",
+    unavailable: "Withdraw from partners",
     groupPricing: {
       purchase: 'Purchase rate',
       sale: 'Selling rate',

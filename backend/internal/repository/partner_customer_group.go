@@ -24,7 +24,7 @@ func withPartnerOffer(ctx context.Context, q *dbent.GroupQuery) *dbent.GroupQuer
 		// Keep the outer reference qualified: g.id inside the subquery is a
 		// different binding even when the ORM used "groups" as the outer name.
 		expr := fmt.Sprintf(`(SELECT (jsonb_build_object(
-		'group_id',g.id,'group_name',g.name,'purchase',g.rate_multiplier::text,
+		'public',`+partnerDefaultVisible+`,'group_id',g.id,'group_name',g.name,'purchase',g.rate_multiplier::text,
 		'display_name',COALESCE(NULLIF(p.display_name,''),g.name),
 		'description',COALESCE(p.description,g.description,''),
 		'position',COALESCE(p.position,g.sort_order),'enabled',COALESCE(p.enabled,true),
@@ -39,6 +39,13 @@ func withPartnerOffer(ctx context.Context, q *dbent.GroupQuery) *dbent.GroupQuer
 }
 
 func customerPartnerGroup(ctx context.Context, m *dbent.Group) (*service.Group, error) {
+	return readPartnerGroup(ctx, m, false)
+}
+
+// The positive auth cache retains the active offer and its default publicity.
+// A platform administrator can hide or restore it on a hot key by changing the
+// existing site policy. Customer JSON and binding requests always filter first.
+func readPartnerGroup(ctx context.Context, m *dbent.Group, forAuth bool) (*service.Group, error) {
 	if m == nil {
 		return nil, nil
 	}
@@ -61,11 +68,22 @@ func customerPartnerGroup(ctx context.Context, m *dbent.Group) (*service.Group, 
 	default:
 		return nil, fmt.Errorf("invalid offer projection type %T", value)
 	}
-	var row service.PartnerGroupRow
+	var row struct {
+		service.PartnerGroupRow
+		Public bool `json:"public"`
+	}
 	if err := json.Unmarshal(data, &row); err != nil {
 		return nil, err
 	}
-	return service.PublicPartnerGroup(ctx, row, groupEntityToService(m))
+	if !forAuth && !service.PartnerFromContext(ctx).MayOfferGroup(m.ID, row.Public) {
+		return nil, nil
+	}
+	g, err := service.PublicPartnerGroup(ctx, row.PartnerGroupRow, groupEntityToService(m))
+	if err != nil {
+		return nil, err
+	}
+	g.PartnerQuote.DefaultVisible = row.Public
+	return g, nil
 }
 
 func withKeyListOffer(ctx context.Context) func(*dbent.GroupQuery) {

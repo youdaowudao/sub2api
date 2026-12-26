@@ -280,7 +280,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		keyInfo.PartnerSiteID = id
 		if site := service.PartnerFromContext(ctx); site != nil && id == site.ID {
 			keyInfo.PartnerRevision = site.PriceRevision
-			keyInfo.Group, err = customerPartnerGroup(ctx, m.Edges.Group)
+			keyInfo.Group, err = readPartnerGroup(ctx, m.Edges.Group, true)
 			if err != nil {
 				return nil, err
 			}

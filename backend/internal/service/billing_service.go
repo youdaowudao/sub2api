@@ -208,6 +208,11 @@ type UsageTokens struct {
 
 // CostBreakdown 费用明细
 type CostBreakdown struct {
+	// Keep the payable basis for the Standard tier even when the upstream
+	// account is measured at Fast. Search is not subject to token peak pricing.
+	partnerStandard   *CostBreakdown
+	partnerSearchBase float64
+	partnerBill       *PartnerBilling
 	// PricingMissingModel records an explicit missing-price fallback, independent of the amount.
 	// Non-nil (including an empty name) means the chosen cost has unresolved pricing.
 	PricingMissingModel       *string `json:"-"`

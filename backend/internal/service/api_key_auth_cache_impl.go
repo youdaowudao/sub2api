@@ -452,6 +452,9 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			RequirePrivacySet:               apiKey.Group.RequirePrivacySet,
 		}
 	}
+	if apiKey.PartnerSiteID > 0 && snapshot.Group != nil {
+		snapshot.Group.PartnerDescription = apiKey.Group.Description
+	}
 	return snapshot
 }
 
@@ -500,6 +503,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		apiKey.Group = &Group{
 			ID:                              snapshot.Group.ID,
 			PartnerQuote:                    snapshot.Group.PartnerQuote,
+			Description:                     snapshot.Group.PartnerDescription,
 			Name:                            snapshot.Group.Name,
 			Platform:                        snapshot.Group.Platform,
 			IsExclusive:                     snapshot.Group.IsExclusive,

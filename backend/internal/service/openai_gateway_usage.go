@@ -349,7 +349,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if s.cfg != nil {
 			multiplier = s.cfg.Default.RateMultiplier
 		}
-		if apiKey.GroupID != nil && apiKey.Group != nil {
+		if apiKey.PartnerSiteID != 0 && apiKey.Group != nil {
+			multiplier = apiKey.Group.RateMultiplier
+		} else if apiKey.GroupID != nil && apiKey.Group != nil {
 			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
 		}
 		// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。
@@ -501,6 +503,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			// usage row instead of dropping it on the Standard re-evaluation.
 			if standardErr == nil && cost != nil && standardCost != nil {
 				cost.ActualCost = standardCost.ActualCost
+				if apiKey.PartnerSiteID != 0 {
+					cost.partnerStandard = standardCost
+				}
 			}
 		}
 
@@ -558,6 +563,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 		// Keep the image cache split in the existing usage_logs JSONB payload.
 		imageSizeBreakdown["image_cache_read_tokens"] = result.Usage.ImageCacheReadTokens
+	}
+	if apiKey.PartnerSiteID != 0 {
+		if err := pinPartnerCharge(apiKey, cost, pricingAt, result.ImageCount > 0, isGrokVideoUsageResult(result, billingModels)); err != nil {
+			return err
+		}
 	}
 	usageLog := &UsageLog{
 		UserID:                   user.ID,
@@ -883,6 +893,9 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		return tokenCost, nil
 	}
 	// Additive: tokens + search surcharge.
+	if apiKey.PartnerSiteID != 0 {
+		tokenCost.partnerSearchBase += searchCost.TotalCost
+	}
 	tokenCost.TotalCost += searchCost.TotalCost
 	tokenCost.ActualCost += searchCost.ActualCost
 	return tokenCost, nil
@@ -990,6 +1003,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 		combined.ImageOutputCost += turnCost.ImageOutputCost
 		combined.CacheCreationCost += turnCost.CacheCreationCost
 		combined.CacheReadCost += turnCost.CacheReadCost
+		combined.partnerSearchBase += turnCost.partnerSearchBase
 		combined.TotalCost += turnCost.TotalCost
 		combined.ActualCost += turnCost.ActualCost
 		if turnCost.LongContextBillingApplied {

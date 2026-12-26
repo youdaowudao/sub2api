@@ -61,7 +61,9 @@ func (h *GatewayHandler) KeyBillingInfo(c *gin.Context) {
 	}
 
 	info := buildKeyBillingInfo(apiKey, resolvedRate, timezone.Now())
-	if keyBillingIncludes(c, "group") {
+	if apiKey.PartnerSiteID != 0 && keyBillingIncludes(c, "group") {
+		info.BillingGroupInfo = &service.BillingGroupInfo{Name: apiKey.Group.Name, Description: apiKey.Group.Description}
+	} else if keyBillingIncludes(c, "group") {
 		group, err := h.apiKeyService.GetBillingGroupInfo(c.Request.Context(), *apiKey.GroupID, c.GetHeader("Accept-Language"))
 		if err != nil {
 			slog.WarnContext(c.Request.Context(), "billing group display text unavailable", "group_id", *apiKey.GroupID, "error", err)
@@ -91,6 +93,9 @@ func keyBillingIncludes(c *gin.Context, section string) bool {
 
 func (h *GatewayHandler) resolveKeyBillingRate(c *gin.Context, apiKey *service.APIKey) (float64, bool) {
 	groupRate := apiKey.Group.RateMultiplier
+	if apiKey.PartnerSiteID != 0 {
+		return groupRate, true
+	}
 	switch apiKey.Group.Platform {
 	case service.PlatformOpenAI, service.PlatformGrok:
 		if h.openAIGatewayService == nil {

@@ -166,7 +166,9 @@ func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*s
 	if err != nil {
 		return nil, err
 	}
-	site.Enabled = allowed && service.ParsePartnerPolicy(policy).Enabled
+	policyValue := service.ParsePartnerPolicy(policy)
+	site.GroupOffers = policyValue.GroupOffers
+	site.Enabled = allowed && policyValue.Enabled
 	if err = json.Unmarshal(registration, &site.Registration); err != nil {
 		return nil, err
 	}

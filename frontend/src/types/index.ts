@@ -226,6 +226,7 @@ export interface SiteBrand {
 }
 
 export interface PartnerPolicy {
+  group_offers?: Record<number, boolean>
   enabled: boolean
   min_recharge: number
   min_days: number

@@ -62,6 +62,7 @@ type APIKeyAuthUserSnapshot struct {
 
 // APIKeyAuthGroupSnapshot 分组快照
 type APIKeyAuthGroupSnapshot struct {
+	PartnerDescription              string                            `json:"partner_description,omitempty"`
 	PartnerQuote                    *PartnerQuote                     `json:"partner_quote,omitempty"`
 	ID                              int64                             `json:"id"`
 	Name                            string                            `json:"name"`

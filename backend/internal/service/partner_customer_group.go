@@ -11,11 +11,14 @@ import (
 // PartnerQuote is server-side information, pinned when a customer chooses the
 // group. The purchase rule must never be serialized to the customer.
 type PartnerQuote struct {
-	SiteID   int64
-	GroupID  int64
-	Purchase decimal.Decimal
-	Rule     PartnerPriceRule
-	OwnerFee decimal.Decimal
+	DefaultVisible bool
+	PurchaseImage  float64
+	PurchaseVideo  float64
+	SiteID         int64
+	GroupID        int64
+	Purchase       decimal.Decimal
+	Rule           PartnerPriceRule
+	OwnerFee       decimal.Decimal
 }
 
 func (p *PartnerQuote) rate(purchase float64) (float64, error) {
@@ -43,6 +46,9 @@ func PublicPartnerGroup(ctx context.Context, offer PartnerGroupRow, raw *Group) 
 		Rule: PartnerPriceRule{Mode: offer.Mode, Value: offer.Amount, ReferenceRate: offer.Reference}}
 	var err error
 	g := *raw
+	// Keep the independent upstream rates before projecting the customer copy.
+	quote.PurchaseImage, quote.PurchaseVideo = raw.ImageRateMultiplier, raw.VideoRateMultiplier
+	quote.DefaultVisible = !raw.IsExclusive
 	g.PartnerQuote = quote
 	g.Name, g.Description, g.SortOrder = offer.DisplayName, offer.Description, offer.Position
 	g.I18n = GroupI18n{}
@@ -72,5 +78,17 @@ func PublicPartnerGroup(ctx context.Context, offer PartnerGroupRow, raw *Group) 
 func (g *Group) OfferedToPartner(ctx context.Context) bool {
 	id := PartnerSiteID(ctx)
 	return id > 0 && g != nil && g.PartnerQuote != nil && g.PartnerQuote.SiteID == id &&
-		g.PartnerQuote.GroupID == g.ID && g.IsActive()
+		g.PartnerQuote.GroupID == g.ID && g.IsActive() && PartnerFromContext(ctx).MayOfferGroup(g.ID, g.PartnerQuote.DefaultVisible)
+}
+
+// Visibility changes ride the policy already loaded by the domain gate. This
+// is also checked on warm entries, including an old L1 on another instance.
+func (h *PartnerHost) MayOfferGroup(id int64, visible bool) bool {
+	if h == nil {
+		return false
+	}
+	if allow, ok := h.GroupOffers[id]; ok {
+		return allow
+	}
+	return visible
 }

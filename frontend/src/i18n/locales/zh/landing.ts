@@ -1,5 +1,10 @@
 export default {
   partner: {
+    salesCatalog: "分站可售分组",
+    saleDefault: "默认开放普通公开分组。停止销售后，分站客户已绑定该组的 Key 也会停止调用。",
+    priceDefault: "跟随分组公开设置",
+    sellable: "允许分站销售",
+    unavailable: "停止分站销售",
     groupPricing: {
       purchase: '进货倍率',
       sale: '售价倍率',

@@ -98,6 +98,8 @@ type BatchImagePublicService struct {
 }
 
 type BatchImagePricingSnapshot struct {
+	PartnerSiteID           int64   `json:"-"`
+	PartnerPurchaseRate     float64 `json:"-"`
 	BaseUnitPrice           float64
 	GroupRateMultiplier     float64
 	AccountRateMultiplier   float64
@@ -261,20 +263,21 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	holdID := BatchImageHoldRequestID(batchID)
 	holdAmount := pricingSnapshot.HoldAmount
 	job, err := s.Repo.CreateBatchImageJob(ctx, CreateBatchImageJobParams{
-		BatchID:                 batchID,
-		GroupID:                 owner.GroupID,
-		UserID:                  owner.UserID,
-		APIKeyID:                &apiKeyID,
-		AccountID:               &accountID,
-		Provider:                provider.Name(),
-		Model:                   normalized.Model,
-		TaskName:                normalized.TaskName,
-		ParentBatchID:           parentBatchID,
-		Status:                  BatchImageJobStatusCreated,
-		ItemCount:               len(normalized.Items),
-		EstimatedCost:           pricingSnapshot.EstimatedCost,
-		HoldAmount:              &holdAmount,
-		BaseUnitPrice:           pricingSnapshot.BaseUnitPrice,
+		BatchID:       batchID,
+		GroupID:       owner.GroupID,
+		UserID:        owner.UserID,
+		APIKeyID:      &apiKeyID,
+		AccountID:     &accountID,
+		Provider:      provider.Name(),
+		Model:         normalized.Model,
+		TaskName:      normalized.TaskName,
+		ParentBatchID: parentBatchID,
+		Status:        BatchImageJobStatusCreated,
+		ItemCount:     len(normalized.Items),
+		EstimatedCost: pricingSnapshot.EstimatedCost,
+		HoldAmount:    &holdAmount,
+		BaseUnitPrice: pricingSnapshot.BaseUnitPrice,
+		PartnerSiteID: pricingSnapshot.PartnerSiteID, PartnerPurchaseRate: pricingSnapshot.PartnerPurchaseRate,
 		GroupRateMultiplier:     pricingSnapshot.GroupRateMultiplier,
 		AccountRateMultiplier:   pricingSnapshot.AccountRateMultiplier,
 		BatchDiscountMultiplier: pricingSnapshot.BatchDiscountMultiplier,
@@ -1024,6 +1027,7 @@ func (s *BatchImagePublicService) ensureGroupAllowsBatchImage(ctx context.Contex
 func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, owner BatchImageOwner, req BatchImageSubmitRequest, provider string, account *Account) (*BatchImagePricingSnapshot, error) {
 	unit := -1.0
 	groupMultiplier := 1.0
+	var purchase float64
 	discountMultiplier := defaultBatchImageDiscountMultiplier
 	holdMultiplier := defaultBatchImageHoldMultiplier
 	if owner.GroupID != nil && *owner.GroupID > 0 {
@@ -1037,12 +1041,21 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		if !group.AllowBatchImageGeneration {
 			return nil, ErrBatchImageGroupDisabled
 		}
+		if PartnerSiteID(ctx) != 0 {
+			if !group.OfferedToPartner(ctx) {
+				return nil, ErrGroupNotAllowed
+			}
+			purchase = group.PartnerQuote.Purchase.InexactFloat64()
+			if group.ImageRateIndependent {
+				purchase = group.PartnerQuote.PurchaseImage
+			}
+		}
 		groupDefaultMultiplier := group.RateMultiplier
 		if groupDefaultMultiplier < 0 {
 			groupDefaultMultiplier = 0
 		}
 		effectiveGroupMultiplier := groupDefaultMultiplier
-		if s.UserGroupRateRepo != nil {
+		if PartnerSiteID(ctx) == 0 && s.UserGroupRateRepo != nil {
 			userRate, rateErr := s.UserGroupRateRepo.GetByUserAndGroup(ctx, owner.UserID, group.ID)
 			if rateErr != nil {
 				return nil, ErrBatchImageSettlementPricingMissing
@@ -1100,6 +1113,7 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	billableUnitPrice := standardUnitPrice * discountMultiplier
 	holdUnitPrice := standardUnitPrice * holdMultiplier
 	return &BatchImagePricingSnapshot{
+		PartnerSiteID: PartnerSiteID(ctx), PartnerPurchaseRate: purchase,
 		BaseUnitPrice:           unit,
 		GroupRateMultiplier:     groupMultiplier,
 		AccountRateMultiplier:   accountMultiplier,

@@ -149,7 +149,7 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
         FROM stamp WHERE t.task_id=$1 AND t.next_check_at=$2 AND t.next_check_at>stamp.at
         AND t.created_at+interval '10 minutes'>stamp.at AND t.queued_payload IS NOT NULL
         AND COALESCE(octet_length(t.queued_inline_payload),0)=$14 AND ($14::bigint=0 OR t.queued_payload=$15)
-        AND t.billing_snapshot IS NOT DISTINCT FROM $16::jsonb
+        AND t.billing_snapshot IS NOT DISTINCT FROM $16::jsonb AND t.partner_site_id=$18
         AND t.billing_state='held' AND t.status='submitting' AND t.sent_at IS NULL AND t.upstream_task_id='' AND t.upstream_request_id=''
         AND t.user_id=$3 AND t.api_key_id=$4 AND t.group_id=$5 AND t.account_id=$6
         AND t.upstream_site_fingerprint=$7 AND t.upstream_credential_fingerprint=$8 AND t.upstream_route_fingerprint=$9
@@ -160,10 +160,10 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
             AND COALESCE(NULLIF(k.ip_whitelist,'null'::jsonb),'[]'::jsonb)=$12::jsonb
             AND COALESCE(NULLIF(k.ip_blacklist,'null'::jsonb),'[]'::jsonb)=$13::jsonb
             AND g.deleted_at IS NULL AND g.status='active' AND g.platform IN ('openai','composite') AND g.allow_image_generation
-            AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id))
+            AND `+videoOfferAccessSQL+`
             AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=t.account_id AND ag.group_id=g.id))
         RETURNING `+videoRelayColumns, claim.TaskID, claim.TrackingLease, claim.UserID, claim.APIKeyID, claim.GroupID, claim.AccountID,
-		claim.SiteFingerprint, claim.CredentialFingerprint, claim.RouteFingerprint, sources.User.Concurrency, sources.User.RestrictPublicGroups, string(white), string(black), claim.QueuedInlineLength, claim.QueuedPayload, snapshot, admission))
+		claim.SiteFingerprint, claim.CredentialFingerprint, claim.RouteFingerprint, sources.User.Concurrency, sources.User.RestrictPublicGroups, string(white), string(black), claim.QueuedInlineLength, claim.QueuedPayload, snapshot, admission, claim.PartnerSiteID))
 	if errors.Is(err, service.ErrVideoRelayNotFound) {
 		return nil, service.ErrVideoRelayQueueSourceChanged
 	}
@@ -181,16 +181,28 @@ func (r *videoRelayRepository) AcquireQueueSend(ctx context.Context, claim *serv
 
 // Dependencies ensure the task and authority rows are locked in order.
 // Do not select the customer's API key, password, balance, or the price card.
+// Check the current permission before sending, not the current rate. The
+// queue also pins both tariffs at admission, including after a worker restart.
+const videoOfferAccessSQL = `((t.partner_site_id=0 AND u.partner_site_id IS NULL AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id))) OR
+    (t.partner_site_id=u.partner_site_id AND t.partner_site_id>0 AND ` + partnerOfferPredicate + `
+        AND EXISTS(SELECT 1 FROM partner_sites s JOIN users shop ON shop.id=s.owner_id
+                   JOIN settings cfg ON cfg.key=` + "'" + service.SettingKeyPartnerPolicy + "'" + `
+                   LEFT JOIN partner_group_prices p ON p.site_id=s.id AND p.group_id=g.id
+                   WHERE s.id=u.partner_site_id AND s.state='active' AND shop.status='active' AND shop.deleted_at IS NULL
+                   AND (cfg.value::jsonb->'enabled')='true'::jsonb
+                   AND COALESCE(p.enabled,true)
+                   AND COALESCE((cfg.value::jsonb->'group_offers'->>g.id::text)::boolean,` + partnerDefaultVisible + `))))`
+
 const videoRelayQueueSourcesTemplate = `
         WITH target AS MATERIALIZED (
-            SELECT t.task_id{{gate_projection}} FROM video_relay_tasks t WHERE t.task_id=$1 AND next_check_at=$2 AND next_check_at>clock_timestamp() AND queued_payload IS NOT NULL{{inline_match}}
+            SELECT t.task_id,t.partner_site_id{{gate_projection}} FROM video_relay_tasks t WHERE t.task_id=$1 AND next_check_at=$2 AND next_check_at>clock_timestamp() AND queued_payload IS NOT NULL{{inline_match}}
             {{task_lock}}
         ), u AS MATERIALIZED (
-            SELECT x.id,x.status,x.deleted_at,x.concurrency,x.restrict_public_groups FROM users x CROSS JOIN target WHERE x.id=$3 {{key_lock}}
+            SELECT x.id,x.status,x.deleted_at,x.concurrency,x.partner_site_id,x.restrict_public_groups FROM users x CROSS JOIN target WHERE x.id=$3 {{key_lock}}
         ), k AS MATERIALIZED (
             SELECT x.id,x.user_id,x.group_id,x.status,x.deleted_at,x.expires_at,x.ip_whitelist,x.ip_blacklist FROM api_keys x CROSS JOIN u WHERE x.id=$4 {{key_lock}}
         ), g AS MATERIALIZED (
-            SELECT x.id,x.status,x.deleted_at,x.platform,x.subscription_type,x.is_exclusive,x.allow_image_generation,x.require_privacy_set FROM groups x CROSS JOIN k WHERE x.id=$5 {{source_lock}}
+            SELECT x.id,x.partner_available,x.status,x.deleted_at,x.platform,x.subscription_type,x.is_exclusive,x.allow_image_generation,x.require_privacy_set FROM groups x CROSS JOIN k WHERE x.id=$5 {{source_lock}}
         ), a AS MATERIALIZED (
             SELECT x.id,x.deleted_at,x.name,x.platform,x.type,x.credentials,x.extra,x.proxy_id,x.proxy_fallback_origin_id,
                 x.concurrency,x.load_factor,x.priority,x.rate_multiplier,x.status,x.error_message,x.last_used_at,x.expires_at,
@@ -210,9 +222,9 @@ const videoRelayQueueSourcesTemplate = `
             FROM channel_groups cg JOIN channels c ON c.id=cg.channel_id WHERE cg.group_id=$5
         )
         SELECT clock_timestamp(),to_jsonb(u),to_jsonb(k),to_jsonb(g),to_jsonb(a),to_jsonb(p),to_jsonb(pa),to_jsonb(ch),
-            EXISTS(SELECT 1 FROM ug),EXISTS(SELECT 1 FROM ag),
+            EXISTS(SELECT 1 FROM ug),EXISTS(SELECT 1 FROM ag) AND ` + videoOfferAccessSQL + `,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('platform',m.platform,'models',m.models) ORDER BY m.id) FROM channel_model_pricing m WHERE m.channel_id=ch.id AND ch.restrict_models),'[]'::jsonb){{gate_result}}
-        FROM target LEFT JOIN u ON true LEFT JOIN k ON true LEFT JOIN g ON true LEFT JOIN a ON true
+        FROM target t LEFT JOIN u ON true LEFT JOIN k ON true LEFT JOIN g ON true LEFT JOIN a ON true
         LEFT JOIN proxies p ON p.id=a.proxy_id AND p.deleted_at IS NULL LEFT JOIN parent pa ON true
         LEFT JOIN ch ON true`
 
@@ -233,7 +245,7 @@ var videoRelayPrepareInlineSourcesSQL = strings.NewReplacer(
 		AND q.upstream_credential_fingerprint=t.upstream_credential_fingerprint AND q.queued_payload IS NOT NULL
 		AND (q.created_at,q.task_id)<(t.created_at,t.task_id)) AS blocked`,
 	"{{inline_match}}", " AND octet_length(t.queued_inline_payload)=$7 AND t.queued_payload=$8",
-	"{{gate_result}}", ",target.blocked",
+	"{{gate_result}}", ",t.blocked",
 	"{{task_lock}}", "", "{{key_lock}}", "", "{{source_lock}}", "",
 ).Replace(videoRelayQueueSourcesTemplate)
 
@@ -288,7 +300,7 @@ func readVideoRelayQueueSources(ctx context.Context, q videoRelayQueueSourceQuer
 	if out.AllowedGroup {
 		out.User.AllowedGroups = []int64{claim.GroupID}
 	}
-	out.Key = &service.APIKey{ID: key.ID, UserID: key.UserID, GroupID: key.GroupID, Status: key.Status, ExpiresAt: key.ExpiresAt, IPWhitelist: key.IPWhitelist, IPBlacklist: key.IPBlacklist, User: out.User}
+	out.Key = &service.APIKey{PartnerSiteID: claim.PartnerSiteID, ID: key.ID, UserID: key.UserID, GroupID: key.GroupID, Status: key.Status, ExpiresAt: key.ExpiresAt, IPWhitelist: key.IPWhitelist, IPBlacklist: key.IPBlacklist, User: out.User}
 	out.Group = &service.Group{ID: group.ID, Status: group.Status, Platform: group.Platform, SubscriptionType: group.SubscriptionType, IsExclusive: group.IsExclusive, AllowImageGeneration: group.AllowImageGeneration, RequirePrivacySet: group.RequirePrivacySet}
 	if claim.HasDynamicBilling() && len(group.ModelPricing) > 0 {
 		if err = json.Unmarshal(group.ModelPricing, &out.Group.ModelPricing); err != nil {

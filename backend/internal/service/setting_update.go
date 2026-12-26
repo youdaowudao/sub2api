@@ -119,6 +119,9 @@ func (s *SettingService) writeSystemSettings(ctx context.Context, updates map[st
 	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
 		return err
 	}
+	if raw, ok := updates[SettingKeyPartnerPolicy]; ok {
+		notifyPartnerPolicy(ParsePartnerPolicy(raw))
+	}
 	s.publishForwardedIPValues(updates)
 	return nil
 }

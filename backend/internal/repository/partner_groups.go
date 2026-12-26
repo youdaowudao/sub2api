@@ -11,7 +11,13 @@ import (
 
 // Groups use the main administrator's shared rate. Personal discounts on the
 // owner account belong to that account only. New listings have no override row.
-const partnerOfferPredicate = "g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard'   AND COALESCE(g.partner_available, NOT g.is_exclusive)"
+const partnerOfferPredicate = "g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard'"
+
+const partnerDefaultVisible = "COALESCE(g.partner_available, NOT g.is_exclusive)"
+
+const partnerOwnerOffers = partnerOfferPredicate + ` AND COALESCE(
+    (SELECT (value::jsonb->'group_offers'->>g.id::text)::boolean FROM settings WHERE key=$2),
+    ` + partnerDefaultVisible + ")"
 
 // Missing policies are disabled, just like the workstation. The same
 // predicate runs on the write, even if the owner's page was already open.
@@ -30,7 +36,7 @@ func (r *partnerRepository) PartnerGroupCatalog(ctx context.Context, ownerID int
 		'revision',COALESCE(p.revision,0)
 	) ORDER BY COALESCE(p.position,g.sort_order),g.id) FILTER (WHERE g.id IS NOT NULL),'[]'::jsonb)
 	FROM partner_sites s
-	LEFT JOIN groups g ON ` + partnerOfferPredicate + `
+	LEFT JOIN groups g ON ` + partnerOwnerOffers + `
 	LEFT JOIN partner_group_prices p ON p.site_id=s.id AND p.group_id=g.id
 	WHERE s.owner_id=$1 AND ` + partnerCanPrice + ` GROUP BY s.id`
 	var data []byte
@@ -65,7 +71,7 @@ func (r *partnerRepository) StorePartnerGroups(ctx context.Context, ownerID int6
 		SELECT t.id AS site_id,i.*,to_jsonb(old) AS previous FROM target t CROSS JOIN input i
 		JOIN groups g ON g.id=i.group_id AND g.rate_multiplier=i.purchase
 		LEFT JOIN partner_group_prices old ON old.site_id=t.id AND old.group_id=g.id
-		WHERE ` + partnerOfferPredicate + ` AND COALESCE(old.revision,0)=i.revision-1
+		WHERE ` + partnerOwnerOffers + ` AND COALESCE(old.revision,0)=i.revision-1
 		ORDER BY g.id FOR SHARE OF g
 	), changed AS (
 		INSERT INTO partner_group_prices AS p
@@ -82,16 +88,21 @@ func (r *partnerRepository) StorePartnerGroups(ctx context.Context, ownerID int6
 		INSERT INTO partner_events(site_id,actor_id,action,before_data,after_data,client_ip)
 		SELECT c.site_id,$1,'groups',jsonb_build_object('groups',jsonb_agg(a.previous ORDER BY c.group_id)),
 			jsonb_build_object('groups',jsonb_agg(to_jsonb(c) ORDER BY c.group_id)),NULLIF($4,'')::inet
-		FROM changed c JOIN allowed a USING(site_id,group_id) GROUP BY c.site_id
+		FROM changed c JOIN allowed a USING(site_id,group_id) GROUP BY c.site_id RETURNING id
 	)
-	SELECT count(*) FROM changed`
+	SELECT count(*),COALESCE((SELECT id FROM logged),0) FROM changed`
+	var revision int64
 	var count int
-	err = scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{ownerID, service.SettingKeyPartnerPolicy, string(raw), service.PartnerClientIP(ctx)}, &count)
+	err = scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{ownerID, service.SettingKeyPartnerPolicy, string(raw), service.PartnerClientIP(ctx)}, &count, &revision)
 	if err != nil {
 		return err
 	}
-	if count != len(rows) {
+	if count != len(rows) || count == 0 || revision == 0 {
 		return service.InvalidPartnerSetting("groups")
+	}
+	// Both the domain and the open connection use the committed event ID.
+	for i := range rows {
+		rows[i].CatalogEvent = revision
 	}
 	return nil
 }

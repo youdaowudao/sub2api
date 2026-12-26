@@ -215,6 +215,11 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			}
 		}
 		if isResponsesWebSocketRoute(c) {
+			if strings.EqualFold(c.GetHeader("Upgrade"), "websocket") && service.PartnerFromContext(c.Request.Context()) != nil {
+				turns := service.WatchPartnerTurns(service.PartnerFromContext(c.Request.Context()))
+				defer turns.Close()
+				c.Set("partner_stream", turns)
+			}
 			bindWSGenerationAuthRefresh(c, apiKeyService, subscriptionService, cfg, apiKeyString)
 		}
 
@@ -368,9 +373,15 @@ func wsGenerationSamePolicy(initial, latest *service.APIKey) bool {
 
 func bindWSGenerationAuthRefresh(c *gin.Context, keySvc *service.APIKeyService, subSvc *service.SubscriptionService, cfg *config.Config, credential string) {
 	clientIP := ip.GetSecurityClientIP(c, cfg.TrustForwardedIPForAPIKeyACL())
+	v, _ := c.Get("partner_stream")
+	turns, _ := v.(*service.PartnerTurns)
 	c.Set(wsGenerationAuthRefreshContextKey, WSGenerationAuthRefresh(func(ctx context.Context, initial *service.APIKey) (*service.APIKey, *service.UserSubscription, *WSGenerationAuthRejection) {
 		if keySvc == nil || credential == "" {
 			return nil, nil, &WSGenerationAuthRejection{Status: 503, Code: "API_KEY_AUTH_OVERLOADED", Message: "API key authentication is temporarily unavailable"}
+		}
+		ctx, available := turns.Current(ctx)
+		if !available {
+			return nil, nil, &WSGenerationAuthRejection{Status: 401, Code: "INVALID_API_KEY", Message: "Invalid API key（API Key 无效，请检查是否填写正确）"}
 		}
 		latest, err := keySvc.GetByKey(ctx, credential)
 		if err != nil {

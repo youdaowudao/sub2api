@@ -756,6 +756,7 @@ function buildSelfNavItems(): NavItem[] {
     return [
       { path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
       { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
+      { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
       { path: '/profile', label: t('nav.profile'), icon: UserIcon }
     ]
   }

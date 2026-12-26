@@ -83,6 +83,11 @@ func captureBatchImageBalanceHold(ctx context.Context, repo UsageBillingReposito
 	if err != nil {
 		return err
 	}
+	if job.PartnerSiteID > 0 {
+		// Group cost is charged only for successful items. The provider rate
+		// is for account statistics and must not change the site's purchase.
+		cmd.Partner = partnerMediaBill(job.PartnerSiteID, float64(job.SuccessCount)*job.BaseUnitPrice*job.AccountRateMultiplier*job.BatchDiscountMultiplier, job.PartnerPurchaseRate)
+	}
 	if _, err := repo.CaptureBatchImageBalance(ctx, cmd); err != nil {
 		return ErrBatchImageSettlementBillingFailed.WithCause(err)
 	}

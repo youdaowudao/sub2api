@@ -40,12 +40,18 @@ async function range(w: ReturnType<typeof mount>, start: string, end: string) {
 }
 function deferred<T>() { let resolve!: (v: T) => void; let reject!: (e: Error) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b }); return { promise, resolve, reject } }
 describe('user dashboard applied range', () => {
-  it('shows the site quick start without querying main usage or check-in', async () => {
+  it('shows the site quick start with scoped totals and leaves check-in and charts off', async () => {
     dashboardSettings.partner_customer = true
+    stats.mockResolvedValueOnce({ total_requests: 13, total_api_keys: 4 })
     const w = await view()
     expect(w.findComponent(QuickStart).exists()).toBe(true)
     expect(w.findComponent(Charts).exists()).toBe(false)
-    for (const request of [stats, trend, models, recent]) expect(request).not.toHaveBeenCalled()
+    expect(stats).toHaveBeenCalledTimes(1)
+    expect(stats.mock.calls[0][0].sessionGuard(testSession(7))).toBe(true)
+    expect(stats.mock.calls[0][0].sessionGuard(testSession(8))).toBe(false)
+    expect(w.getComponent(QuickStart).props('totalRequests')).toBe(13)
+    expect(w.getComponent(QuickStart).props('totalApiKeys')).toBe(4)
+    for (const request of [trend, models, recent]) expect(request).not.toHaveBeenCalled()
     const { checkinAPI } = await import('@/api/checkin')
     expect(checkinAPI.get).not.toHaveBeenCalled()
   })

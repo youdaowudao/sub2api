@@ -3,7 +3,7 @@
     <section v-if="isPartner" class="space-y-5">
       <h1 class="text-xl font-semibold">{{ t('nav.dashboard') }}</h1>
       <UserDashboardQuickStart :account-id="user?.id" :stats-account-id="user?.id"
-        :account-created-at="user?.created_at" :total-api-keys="0" :total-requests="0" :balance="user?.balance || 0" />
+        :account-created-at="user?.created_at" :total-api-keys="stats?.total_api_keys || 0" :total-requests="stats?.total_requests || 0" :balance="user?.balance || 0" />
       <router-link to="/profile" class="btn btn-secondary">{{ t('nav.profile') }}</router-link>
     </section>
     <template v-if="!isPartner" #header-actions>
@@ -160,7 +160,10 @@ const applyDateRange = () => {
 const loadPlatformQuotas = async () => { try { const data = await getMyPlatformQuotas(); platformQuotas.value = data.platform_quotas ?? [] } catch (error) { console.warn('Failed to load platform quotas:', error); platformQuotas.value = [] } }
 const refreshAll = () => { loadStats(); loadRangeData(); loadPlatformQuotas() }
 
-onMounted(() => { if (!isPartner.value) refreshAll() })
+onMounted(() => {
+  if (isPartner.value) void loadStats()
+  else refreshAll()
+})
 onUnmounted(() => { ++chartsSeq; ++recentSeq })
 </script>
 

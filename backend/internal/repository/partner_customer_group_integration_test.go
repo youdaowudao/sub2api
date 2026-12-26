@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
@@ -119,6 +120,32 @@ func TestPartnerCustomerOffers(t *testing.T) {
 	require.Equal(t, ownerGroup.Name, base.Name)
 	require.Equal(t, 0.8, base.RateMultiplier)
 	edit = saved[0].PartnerGroupEdit
+	// A main administrator can withdraw a group in the same policy editor.
+	denied := &service.PartnerPolicy{Enabled: true, GroupOffers: map[int64]bool{ownerGroup.ID: false}}
+	rawPolicy, err := json.Marshal(denied)
+	require.NoError(t, err)
+	require.NoError(t, settings.Set(ctx, key, string(rawPolicy)))
+	host, err = sites.FindSiteByHost(ctx, site.Host)
+	require.NoError(t, err)
+	scoped = service.WithPartnerHost(ctx, host)
+	revoked, err := keyRepo.GetByID(scoped, k.ID)
+	require.NoError(t, err)
+	require.Nil(t, revoked.Group)
+	frozen, err := keyRepo.GetByKeyForAuth(scoped, seed)
+	require.NoError(t, err)
+	require.NotNil(t, frozen.Group)
+	require.False(t, frozen.Group.OfferedToPartner(scoped))
+	_, err = groupRepo.GetByID(scoped, ownerGroup.ID)
+	require.Error(t, err)
+	offers, err := app.PartnerGroups(ctx, owner.ID)
+	require.NoError(t, err)
+	for _, row := range offers.Groups {
+		require.NotEqual(t, ownerGroup.ID, row.GroupID)
+	}
+	require.NoError(t, settings.Set(ctx, key, `{"enabled":true}`))
+	host, err = sites.FindSiteByHost(ctx, site.Host)
+	require.NoError(t, err)
+	scoped = service.WithPartnerHost(ctx, host)
 	edit.Enabled = false
 	_, err = app.SavePartnerGroups(ctx, owner.ID, decimal.Zero, []service.PartnerGroupEdit{edit})
 	require.NoError(t, err)

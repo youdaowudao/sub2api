@@ -9,6 +9,7 @@ import (
 )
 
 type PartnerHost struct {
+	GroupOffers        map[int64]bool `json:"-"`
 	PriceRevision      int64
 	verificationCipher SecretEncryptor
 	ID                 int64

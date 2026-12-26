@@ -6824,6 +6824,23 @@
                     <input v-model.number="form.partner_policy.min_days" type="number" min="0" step="1" class="input" required />
                   </label>
                 </div>
+              <div class="mt-5 space-y-3 border-t border-gray-200 pt-4 dark:border-gray-700">
+                  <h4 class="font-medium">{{ t("partner.salesCatalog") }}</h4>
+                  <p class="text-sm text-gray-500">{{ t("partner.saleDefault") }}</p>
+                  <label v-for="group in partnerStandardGroups" :key="group.id" class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="min-w-0 break-words">{{ group.name }}</span>
+                    <select
+                      class="input w-auto"
+                      :data-test="`partner-offer-${group.id}`"
+                      :value="form.partner_policy.group_offers?.[group.id] === undefined ? 'default' : form.partner_policy.group_offers[group.id] ? 'enabled' : 'disabled'"
+                      @change="setPartnerGroupSale(group, $event)"
+                    >
+                      <option value="default">{{ t("partner.priceDefault") }}</option>
+                      <option value="enabled">{{ t("partner.sellable") }}</option>
+                      <option value="disabled">{{ t("partner.unavailable") }}</option>
+                    </select>
+                  </label>
+                </div>
               </fieldset>
 
               <!-- Contact Info -->
@@ -9544,6 +9561,18 @@ const eligibleGroups = ref<AdminGroupOption[]>([]);
 const groupListLoaded = ref(false);
 const groupListFailed = ref(false);
 const groupsLoading = ref(false);
+const partnerStandardGroups = computed(() => eligibleGroups.value.filter(
+  (group) => group.subscription_type === "standard",
+));
+function setPartnerGroupSale(group: AdminGroupOption, event: Event) {
+  if (!form.partner_policy) return;
+  const value = (event.target as HTMLSelectElement).value;
+  const options = { ...form.partner_policy.group_offers };
+  if (value === "default") delete options[group.id];
+  else options[group.id] = value === "enabled";
+  form.partner_policy.group_offers = options;
+}
+
 const subscriptionGroups = computed(() => eligibleGroups.value.filter(
   (group) => group.subscription_type === "subscription",
 ));

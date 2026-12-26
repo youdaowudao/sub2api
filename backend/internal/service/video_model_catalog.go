@@ -127,7 +127,7 @@ func (s *OpenAIGatewayService) VideoCatalogForKey(ctx context.Context, key *APIK
 	}
 	group := key.Group
 	return s.videoCatalogForGroupWithRate(withVideoSuccess(ctx, false), group, func() float64 {
-		if group.VideoRateIndependent {
+		if key.PartnerSiteID != 0 || group.VideoRateIndependent {
 			return resolveVideoRateMultiplier(key, group.RateMultiplier)
 		}
 		return s.ResolveUserGroupRateMultiplier(ctx, key.UserID, group.ID, group.RateMultiplier)

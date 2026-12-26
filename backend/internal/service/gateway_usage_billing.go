@@ -375,6 +375,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	}
 
 	cmd := &UsageBillingCommand{
+		Partner:            p.Cost.partnerBill,
 		RequestID:          requestID,
 		APIKeyID:           p.APIKey.ID,
 		UserID:             p.User.ID,
@@ -442,6 +443,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
+	if p.APIKey != nil && p.APIKey.PartnerSiteID > 0 && (cmd == nil || cmd.Partner == nil || cmd.Partner.SiteID != p.APIKey.PartnerSiteID || repo == nil || cmd.RequestID == "" || p.IsSubscriptionBill || p.SimpleModeKeyRateLimitOnly) {
+		return false, ErrBillingServiceUnavailable
+	}
 	if cmd != nil {
 		p.DeductionKey = balanceNotifyDeductionKey(cmd.APIKeyID, cmd.RequestID)
 	}
@@ -981,6 +985,11 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	// 创建使用日志
 	accountRateMultiplier := account.BillingRateMultiplier()
+	if apiKey.PartnerSiteID != 0 {
+		if err := pinPartnerCharge(apiKey, cost, pricingAt, result.ImageCount > 0, false); err != nil {
+			return err
+		}
+	}
 	usageLog := s.buildRecordUsageLog(ctx, input, result, apiKey, user, account, subscription,
 		requestedModel, multiplier, imageMultiplier, accountRateMultiplier, billingType, cacheTTLOverridden, cost)
 
@@ -1040,7 +1049,7 @@ func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *API
 	}
 	if apiKey.GroupID != nil && apiKey.Group != nil {
 		multiplier = apiKey.Group.RateMultiplier
-		if user != nil {
+		if user != nil && apiKey.PartnerSiteID == 0 {
 			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, multiplier)
 		}
 	}

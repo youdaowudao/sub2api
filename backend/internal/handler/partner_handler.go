@@ -88,7 +88,31 @@ func (h *UserHandler) ResolvePartner(c *gin.Context) {
 	c.Request = c.Request.WithContext(service.WithPartnerHost(c.Request.Context(), site))
 	// Only expose routes that already consume the bound site. Do not send a
 	// customer to a main-site mutation handler while its scope is being wired.
-	switch c.FullPath() {
+	// Only the already registered compatibility routes have API-key
+	// middleware. Owner-only, store, shared upstream assets and management
+	// endpoints are not reachable through a partner host.
+	pattern := c.FullPath()
+	if strings.HasPrefix(pattern, "/v1/") && !strings.HasPrefix(pattern, "/v1/custom-voices") ||
+		strings.HasPrefix(pattern, "/v1beta/") || strings.HasPrefix(pattern, "/videos/") ||
+		strings.HasPrefix(pattern, "/backend-api/codex/") || strings.HasPrefix(pattern, "/antigravity/") {
+		return
+	}
+	switch pattern {
+	case "/alpha/search", "/api/event_logging/batch", "/api/v1/usage",
+		"/api/v1/usage/:id", "/api/v1/usage/cache-hit-rate", "/api/v1/usage/dashboard/models",
+		"/api/v1/usage/dashboard/snapshot-v2", "/api/v1/usage/dashboard/stats", "/api/v1/usage/dashboard/trend",
+		"/api/v1/usage/errors", "/api/v1/usage/errors/:id", "/api/v1/usage/stats",
+		"/api/v1/user/api-keys/:id/usage/daily", "/api/v1/user/platform-quotas", "/api/v3/contents/generations/tasks",
+		"/api/v3/contents/generations/tasks/:task_id", "/audio/speech", "/chat/completions",
+		"/contents/generations/tasks", "/contents/generations/tasks/:task_id", "/embeddings",
+		"/files", "/files/:file_id", "/images/edits",
+		"/images/edits/async", "/images/generations", "/images/generations/async",
+		"/images/tasks/:task_id", "/messages/count_tokens", "/models",
+		"/models/*model", "/realtime", "/responses",
+		"/responses/*subpath", "/stt", "/tts",
+		"/v3/contents/generations/tasks", "/v3/contents/generations/tasks/:task_id", "/videos",
+		"/web_search", "/x_search":
+		return
 	case "":
 		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead || strings.HasPrefix(path, "/api/") {
 			c.AbortWithStatus(http.StatusNotFound)

@@ -26,12 +26,18 @@ func PartnerClientIP(ctx context.Context) string {
 }
 
 type PartnerPolicy struct {
-	Enabled     bool    `json:"enabled"`
-	MinRecharge float64 `json:"min_recharge"`
-	MinDays     int     `json:"min_days"`
+	GroupOffers map[int64]bool `json:"group_offers,omitempty"`
+	Enabled     bool           `json:"enabled"`
+	MinRecharge float64        `json:"min_recharge"`
+	MinDays     int            `json:"min_days"`
 }
 
 func (p PartnerPolicy) Validate() error {
+	for id := range p.GroupOffers {
+		if id < 1 {
+			return errors.New("partner_policy: invalid group ID")
+		}
+	}
 	if p.MinRecharge < 0 || math.IsNaN(p.MinRecharge) || math.IsInf(p.MinRecharge, 0) || p.MinDays < 0 {
 		return errors.New("partner_policy: recharge and days must be non-negative")
 	}
@@ -119,6 +125,8 @@ func (s *PartnerService) Workspace(ctx context.Context, ownerID int64, create bo
 			return err
 		}
 		result = &PartnerWorkspace{Site: snapshot.Site, Policy: ParsePartnerPolicy(snapshot.Settings[SettingKeyPartnerPolicy])}
+		// A list of private groups is only for the platform administrator.
+		result.Policy.GroupOffers = nil
 		if snapshot.Site != nil {
 			return nil
 		}

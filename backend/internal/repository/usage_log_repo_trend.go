@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"strings"
 	"time"
 
@@ -551,6 +552,12 @@ func (r *usageLogRepository) getGroupStatsWithFilters(ctx context.Context, start
 	`
 
 	args := []any{startTime, endTime}
+	if id := service.PartnerSiteID(ctx); id > 0 {
+		query = strings.Replace(query, "COALESCE(g.name, '') as group_name", "COALESCE(NULLIF(offer.display_name,''),g.name,'') as group_name", 1)
+		query = strings.Replace(query, "LEFT JOIN groups g ON g.id = ul.group_id",
+			"LEFT JOIN groups g ON g.id=ul.group_id LEFT JOIN partner_group_prices offer ON offer.group_id=ul.group_id AND offer.site_id=$3", 1)
+		args = append(args, id)
+	}
 	if userID > 0 {
 		query += fmt.Sprintf(" AND ul.user_id = $%d", len(args)+1)
 		args = append(args, userID)
@@ -582,7 +589,7 @@ func (r *usageLogRepository) getGroupStatsWithFilters(ctx context.Context, start
 	if upstreamModelMismatch != nil {
 		query += " AND " + upstreamModelMismatchCondition("ul.upstream_model_mismatch", *upstreamModelMismatch)
 	}
-	query += " GROUP BY ul.group_id, g.name ORDER BY total_tokens DESC"
+	query += " GROUP BY ul.group_id, 2 ORDER BY total_tokens DESC"
 
 	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {

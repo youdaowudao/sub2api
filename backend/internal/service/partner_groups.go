@@ -22,6 +22,7 @@ type PartnerGroupEdit struct {
 }
 
 type PartnerGroupRow struct {
+	CatalogEvent int64 `json:"-"`
 	PartnerGroupEdit
 	GroupName    string          `json:"group_name"`
 	Reference    decimal.Decimal `json:"reference_rate"`
@@ -117,6 +118,9 @@ func (s *PartnerService) SavePartnerGroups(ctx context.Context, owner int64, fee
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(rows) > 0 && rows[0].CatalogEvent != 0 {
+		notifyPartnerQuote(owner, rows[0].CatalogEvent)
 	}
 	return rows, nil
 }

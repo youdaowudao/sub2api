@@ -721,7 +721,7 @@ func TestPartnerKeySiteScope(t *testing.T) {
 				reads++
 				k := &APIKey{ID: 9, UserID: 42, User: &User{ID: 42}, PartnerSiteID: tc.site}
 				if tc.site > 0 {
-					g := &Group{ID: 30, Status: StatusActive, PartnerQuote: &PartnerQuote{SiteID: tc.site, GroupID: 30}}
+					g := &Group{ID: 30, Status: StatusActive, PartnerQuote: &PartnerQuote{DefaultVisible: true, SiteID: tc.site, GroupID: 30}}
 					k.Group, k.GroupID = g, &g.ID
 				}
 				return k, nil
@@ -744,6 +744,14 @@ func TestPartnerKeySiteScope(t *testing.T) {
 			}
 			// A foreign host cannot supply the site's quote. After that cold
 			// miss only the owner's first request needs to load it.
+			if tc.site > 0 {
+				blocked := WithPartnerHost(main, &PartnerHost{ID: tc.site, GroupOffers: map[int64]bool{30: false}})
+				_, err := svc.GetByKey(blocked, fixture)
+				require.ErrorIs(t, err, ErrAPIKeyNotFound)
+				restored, err := svc.GetByKey(tc.match, fixture)
+				require.NoError(t, err)
+				require.Equal(t, tc.site, restored.PartnerSiteID)
+			}
 			wantReads := 1
 			if tc.site != 0 {
 				wantReads++

@@ -425,12 +425,18 @@ func (r *usageLogRepository) loadGroups(ctx context.Context, ids []int64) (map[i
 	if len(ids) == 0 {
 		return out, nil
 	}
-	models, err := r.client.Group.Query().Where(dbgroup.IDIn(ids...)).All(ctx)
+	models, err := withPartnerOffer(ctx, r.client.Group.Query().Where(dbgroup.IDIn(ids...))).All(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, m := range models {
-		out[m.ID] = groupEntityToService(m)
+		item, err := customerPartnerGroup(ctx, m)
+		if err != nil {
+			return nil, err
+		}
+		if item != nil {
+			out[m.ID] = item
+		}
 	}
 	return out, nil
 }

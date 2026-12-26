@@ -929,7 +929,7 @@ router.beforeEach(async (to, _from, next) => {
   const appStore = useAppStore()
   if (appStore.cachedPublicSettings?.partner_customer) {
     const publicPages = ['/home', '/login', '/register', '/email-verify']
-    const customerPages = ['/dashboard', '/keys', '/profile']
+    const customerPages = ['/dashboard', '/keys', '/usage', '/profile']
     if (!publicPages.includes(to.path) && !customerPages.includes(to.path)) {
       next({ path: authStore.isAuthenticated ? '/dashboard' : '/home', replace: true })
       return

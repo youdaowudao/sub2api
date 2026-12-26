@@ -98,7 +98,7 @@ func (s *VideoRelayService) CheckSubmitMode(key *APIKey) *VideoRelayError {
 func (s *OpenAIGatewayService) videoRelayMultiplier(ctx context.Context, key *APIKey) float64 {
 	group := key.Group
 	multiplier := resolveVideoRateMultiplier(key, group.RateMultiplier)
-	if !group.VideoRateIndependent {
+	if key.PartnerSiteID == 0 && !group.VideoRateIndependent {
 		multiplier = s.ResolveUserGroupRateMultiplier(ctx, key.UserID, group.ID, group.RateMultiplier)
 	}
 	return multiplier
@@ -352,6 +352,7 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			return nil, nil, nil, videoRelayBillingUnavailable()
 		}
 		task := &VideoRelayTask{
+			PartnerSiteID: key.PartnerSiteID, PartnerPurchaseRate: partnerVideoPurchase(key.Group),
 			TaskID: "video_" + hex.EncodeToString(randomID[:]), UserID: key.UserID, APIKeyID: key.ID, GroupID: key.Group.ID, AccountID: account.ID,
 			Model: input.Model, UpstreamModel: finalModel, Seconds: seconds, Resolution: resolution,
 			TotalCost: cost.TotalCost, HoldAmount: cost.ActualCost, RateMultiplier: multiplier, UpstreamCost: upstreamCost, ReservationQuote: quote, BillingSnapshotRaw: snapshot,

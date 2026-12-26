@@ -69,7 +69,11 @@ func (s *PartnerService) Directory(ctx context.Context, q PartnerDirectoryQuery)
 }
 
 func (s *PartnerService) SetState(ctx context.Context, actorID, siteID int64, active bool, reason string) error {
-	return s.sites.SetState(ctx, actorID, siteID, active, reason)
+	err := s.sites.SetState(ctx, actorID, siteID, active, reason)
+	if err == nil {
+		notifyPartnerState(siteID, active)
+	}
+	return err
 }
 
 func (s *PartnerService) Events(ctx context.Context, scope PartnerScope, offset, limit int) ([]PartnerEvent, int64, error) {

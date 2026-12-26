@@ -964,6 +964,10 @@ func (s *GatewayService) resolveGroupByID(ctx context.Context, groupID int64) (*
 	if group := s.groupFromContext(ctx, groupID); group != nil {
 		return group, nil
 	}
+	// Fallback routes serve the Key's original quote. They need not be separate shop offers.
+	if PartnerSiteID(ctx) > 0 {
+		ctx = WithPartnerHost(ctx, nil)
+	}
 	group, err := s.groupRepo.GetByIDLite(ctx, groupID)
 	if err != nil {
 		return nil, fmt.Errorf("get group failed: %w", err)
