@@ -1,9 +1,8 @@
 name: Security Scan
 
 on:
-  # 与 CI 相同：只在推送非 main 分支时运行；main 由每周定时扫描覆盖。
-  push:
-    branches: ['**', '!main']
+  # 完整验收时手动启动，另保留默认分支的每周扫描。
+  workflow_dispatch:
   schedule:
     - cron: '0 3 * * 1'
 

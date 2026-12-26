@@ -4,19 +4,179 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: '选择手动检查：shell 部署检查、release-helpers 发布工具测试，或 both 两者'
+        description: '选择专项检查。both 仅运行部署和发布工具检查'
         required: true
         type: choice
         default: both
         options:
+          - go-unit
+          - go-integration
+          - go-race
+          - frontend-test
+          - preview
+          - partner-preview
+          - ent
           - shell
           - release-helpers
           - both
+      go_package:
+        description: 'Go 单个包，相对 backend，例如 ./internal/service'
+        type: string
+      go_test:
+        description: '可选完整测试名，含子用例路径。留空测试所选包'
+        type: string
+      frontend_file:
+        description: 'Vitest 单个测试文件，相对 frontend'
+        type: string
 
 permissions:
   contents: read
 
 jobs:
+  focused-go:
+    if: ${{ inputs.task == 'go-unit' || inputs.task == 'go-integration' || inputs.task == 'go-race' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Run selected Go tests
+        working-directory: backend
+        shell: bash
+        env:
+          TASK: ${{ inputs.task }}
+          PACKAGE: ${{ inputs.go_package }}
+          TEST_NAME: ${{ inputs.go_test }}
+        run: |
+          case "$TASK" in
+            go-unit) flags=(-tags=unit) ;;
+            go-integration) flags=(-tags=integration) ;;
+            go-race) flags=(-tags=unit -race) ;;
+          esac
+          if [[ "$PACKAGE" != . && "$PACKAGE" != ./* || "$PACKAGE" == *...* || ! -d "$PACKAGE" ]]; then
+            echo '::error::请指定 backend 下的一个 Go 包'
+            exit 1
+          fi
+          case "$(realpath "$PACKAGE")" in
+            "$PWD"|"$PWD"/*) ;;
+            *) echo '::error::Go 包必须位于 backend 内'; exit 1 ;;
+          esac
+          pattern=$(python3 -c 'import re, sys; print("/".join("^" + re.escape(part) + "$" for part in sys.argv[1].split("/")))' "$TEST_NAME")
+          go test -count=1 -json "${flags[@]}" -run "${TEST_NAME:+$pattern}" "$PACKAGE" | tee "$RUNNER_TEMP/go-tests.jsonl"
+          python3 - "$RUNNER_TEMP/go-tests.jsonl" <<'PY'
+          import json, os, sys
+          target = os.environ['TEST_NAME']
+          with open(sys.argv[1]) as events:
+              passed = {event['Test'] for event in map(json.loads, events)
+                        if event.get('Test') and event.get('Action') == 'pass'}
+          if not passed or (target and target not in passed):
+              sys.exit('目标测试未执行或未通过，请核对包、标签和完整测试名')
+          PY
+
+  focused-frontend:
+    if: ${{ inputs.task == 'frontend-test' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Run selected Vitest file
+        working-directory: frontend
+        env:
+          TEST_FILE: ${{ inputs.frontend_file }}
+        run: |
+          file="${TEST_FILE#./}"
+          if [[ "$file" != src/* || ! -f "$file" ]]; then
+            echo '::error::请指定 frontend/src 下的测试文件'
+            exit 1
+          fi
+          pnpm install --frozen-lockfile
+          pnpm run test:run "$file"
+
+  preview:
+    if: ${{ inputs.task == 'preview' || inputs.task == 'partner-preview' }}
+    runs-on: ubuntu-latest
+    env:
+      PREVIEW_NAME: ${{ (github.ref_name == 'partner' || inputs.task == 'partner-preview') && 'partner' || 'preview' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Build embedded preview
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend run build
+          cd backend
+          mkdir -p "$RUNNER_TEMP/preview"
+          CGO_ENABLED=0 go build -tags=embed -trimpath \
+            -ldflags="-s -w -X main.Version=$(cat cmd/server/VERSION) -X main.Commit=${GITHUB_SHA} -X main.BuildType=release" \
+            -o "$RUNNER_TEMP/preview/sub2api" ./cmd/server
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/preview/COMMIT"
+      - name: Partner ownership inventory
+        if: ${{ env.PREVIEW_NAME == 'partner' }}
+        run: |
+          python3 -B -m unittest discover -s tools/partner -p 'test_*.py'
+          go run tools/partner/user_scan.go backend > "$RUNNER_TEMP/preview/user_code.txt"
+          (cd backend && PARTNER_ROUTES_OUT="$RUNNER_TEMP/preview/routes.txt" \
+            go test -tags=unit -count=1 -v -run '^TestPartnerRouteInventory$' ./internal/server)
+          python3 -B tools/partner/inventory.py check \
+            --users "$RUNNER_TEMP/preview/user_code.txt" --routes "$RUNNER_TEMP/preview/routes.txt"
+      - name: Pack preview
+        run: |
+          cd "$RUNNER_TEMP"
+          (cd preview && sha256sum sub2api > SHA256SUMS)
+          if [[ "$PREVIEW_NAME" == partner ]]; then
+            mv preview partner
+          fi
+          tar -czf "$PREVIEW_NAME-preview.tgz" "$PREVIEW_NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PREVIEW_NAME == 'partner' && 'partner-preview' || 'preview' }}
+          path: ${{ runner.temp }}/*-preview.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  generate-ent:
+    if: ${{ inputs.task == 'ent' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Generate Ent patch
+        working-directory: backend
+        run: |
+          go generate ./ent
+          git add -N -- ent
+          git diff --stat HEAD -- ent
+          git diff --binary HEAD -- ent > "$RUNNER_TEMP/ent.patch"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ent-${{ github.sha }}
+          path: ${{ runner.temp }}/ent.patch
+          if-no-files-found: error
+          retention-days: 2
+
   shell:
     if: ${{ inputs.task == 'shell' || inputs.task == 'both' }}
     runs-on: macos-15
