@@ -1,4 +1,5 @@
 import { sortGroupsForDisplay, type DisplayGroup, type GroupDisplayHeader } from './groupDisplayOrder'
+import { platformUsesGateway } from '@/constants/platformCatalog'
 import type { GroupPlatform } from '@/types'
 
 export const GROUP_DISPLAY_ICON_PLATFORMS = [
@@ -29,6 +30,10 @@ export function groupIconPlatform<Platform extends string>(group: { platform: Pl
 export function groupPlazaPlatform(group: GroupWithCategory): string {
   const category = group.display_category?.trim()
   return category === 'openai' || category === 'anthropic' || category === 'gemini' ? category : group.platform
+}
+
+export function supportsDSH(group?: GroupWithCategory | null): boolean {
+  return group?.display_category === 'domestic' && platformUsesGateway(group.platform, 'openai')
 }
 
 export function groupCategory(group: GroupWithCategory): Category {

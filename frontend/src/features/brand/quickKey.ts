@@ -1,4 +1,5 @@
 import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
+import { supportsDSH } from '@/utils/groupDisplay'
 import { keysAPI } from '@/api/keys'
 import { getPublicSettings } from '@/api/auth'
 import { importAppForGroup, type ImportApp } from './config'
@@ -44,12 +45,15 @@ export async function getCurrentQuickImport(selected: ApiKey, target: ImportApp)
   }
   const [key, settings] = await Promise.all([
     keysAPI.getById(selected.id).catch(error => offline(error, selected)),
-    getPublicSettings().catch(error => offline(error, 'offline' as const))
+    target === 'dsh' ? null : getPublicSettings().catch(error => offline(error, 'offline' as const))
   ])
   const group = key.group
   if (key.id !== selected.id || !isImportableKey(key) || group?.status !== 'active' ||
       group.platform !== selected.group?.platform || group.id !== selected.group?.id) {
     return { key, app: null }
+  }
+  if (settings === null) {
+    return { key, app: supportsDSH(group) && supportsDSH(selected.group) ? target : null }
   }
   const app = settings === 'offline' ? target : importAppForGroup(group, settings.quick_import_image_group_id)
   return { key, app }

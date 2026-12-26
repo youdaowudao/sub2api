@@ -174,6 +174,7 @@ type SystemSettings struct {
 	AutoConnectCodexGroupID       int64 `json:"auto_connect_codex_group_id"`
 	AutoConnectClaudeGroupID      int64 `json:"auto_connect_claude_group_id"`
 	AutoConnectAntigravityGroupID int64 `json:"auto_connect_antigravity_group_id"`
+	AutoConnectDSHGroupID         int64 `json:"auto_connect_dsh_group_id"`
 
 	PurchaseSubscriptionEnabled bool             `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL     string           `json:"purchase_subscription_url"`

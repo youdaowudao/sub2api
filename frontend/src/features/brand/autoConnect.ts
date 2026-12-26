@@ -12,7 +12,7 @@ type Item =
   | { app: string; key: string; name: string; notice?: string }
   | { app: string; error: 'NO_GROUP' | 'NO_KEY' | 'CREATE_FAILED' | 'OFFLINE' | 'UNSUPPORTED' }
 type Session = Omit<CanvasKeyContext, 'groupId'>
-const supportedApps: readonly ImportApp[] = ['codex', 'image', 'claude', 'antigravity']
+const supportedApps: readonly ImportApp[] = ['codex', 'image', 'claude', 'antigravity', 'dsh']
 
 // The API orders by created_at DESC, id DESC. Only an exhaustive, valid search permits creation.
 async function latest(ctx: CanvasKeyContext, group: AutoConnectGroup) {
@@ -77,6 +77,7 @@ export async function handoff(req: ConnectRequest, session: Session, balance?: n
     if (!groups || typeof groups !== 'object' || Array.isArray(groups)) return { app, error: 'OFFLINE' }
     try {
       const group = groups[app as ImportApp]
+      if (group === undefined && app === 'dsh') return { app, error: 'UNSUPPORTED' }
       if (group === null) return { app, error: 'NO_GROUP' }
       if (!group || !Number.isSafeInteger(group.id) || group.id <= 0 || !group.name || !group.platform) return { app, error: 'OFFLINE' }
       let inFlight = keyByGroup.get(group.id)

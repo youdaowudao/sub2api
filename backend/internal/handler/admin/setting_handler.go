@@ -276,6 +276,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AutoConnectCodexGroupID:                                settings.AutoConnectCodexGroupID,
 		AutoConnectClaudeGroupID:                               settings.AutoConnectClaudeGroupID,
 		AutoConnectAntigravityGroupID:                          settings.AutoConnectAntigravityGroupID,
+		AutoConnectDSHGroupID:                                  settings.AutoConnectDSHGroupID,
 		PurchaseSubscriptionEnabled:                            settings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:                                settings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                                   settings.TableDefaultPageSize,

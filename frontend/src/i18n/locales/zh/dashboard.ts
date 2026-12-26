@@ -245,6 +245,7 @@ export default {
     importToCodex: '一键导入 Codex',
     importToClaude: '一键导入 Claude',
     importToImage: '一键导入生图工具',
+    importToDsh: '一键导入 DeepSeek Harness',
     importToAntigravity: '一键导入 Antigravity',
     importImageApp: '生图工具',
     importAssistantHint: '先从群文件下载并打开接入助手，再点此导入{app}。',

@@ -245,6 +245,7 @@ export default {
     importToCodex: 'Import to Codex',
     importToClaude: 'Import to Claude',
     importToImage: 'Import to Image Tool',
+    importToDsh: 'Import to DeepSeek Harness',
     importToAntigravity: 'Import to Antigravity',
     importImageApp: 'Image Tool',
     importAssistantHint: 'Download and open the helper from the group files, then click to import to {app}.',
