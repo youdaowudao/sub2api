@@ -136,9 +136,10 @@ func classifyStreamOutput(data, event string, flags *streamOutputFlags) (string,
 		return "relay_ready", "", "not_empty_or_conflicting"
 	case "response.output_text.delta", "response.output_text.done", "response.refusal.delta", "response.refusal.done":
 		field := "delta"
-		if event == "response.output_text.done" {
+		switch event {
+		case "response.output_text.done":
 			field = "text"
-		} else if event == "response.refusal.done" {
+		case "response.refusal.done":
 			field = "refusal"
 		}
 		value := gjson.Get(data, field)

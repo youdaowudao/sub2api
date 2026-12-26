@@ -256,7 +256,7 @@ func (s *OpenAIGatewayService) newHistoryFailover(ctx context.Context, c *gin.Co
 		return failure
 	}
 	// WS HTTP bridge failures use their own exhaustion frame, without HTTP rules.
-	if !(resp.StatusCode == http.StatusBadRequest && passthrough) {
+	if resp.StatusCode != http.StatusBadRequest || !passthrough {
 		failure.historyRule = matchCompactionHistoryRule(c, event.Platform, resp.StatusCode, payload, originalMessage, redact)
 	}
 	event.SkipMonitoring = failure.historyRule != nil && failure.historyRule.rule != nil && failure.historyRule.rule.SkipMonitoring
