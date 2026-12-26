@@ -595,6 +595,7 @@ export interface SystemSettings {
   auto_connect_codex_group_id?: number;
   auto_connect_claude_group_id?: number;
   auto_connect_antigravity_group_id?: number;
+  auto_connect_dsh_group_id?: number;
   quick_import_gpt_group_ids?: number[];
   quick_import_text_model_id?: string;
   table_default_page_size: number;
@@ -1018,6 +1019,7 @@ export interface UpdateSettingsRequest {
   auto_connect_codex_group_id?: number;
   auto_connect_claude_group_id?: number;
   auto_connect_antigravity_group_id?: number;
+  auto_connect_dsh_group_id?: number;
   quick_import_gpt_group_ids?: number[];
   quick_import_text_model_id?: string;
   table_default_page_size?: number;

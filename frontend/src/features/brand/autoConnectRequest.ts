@@ -35,7 +35,7 @@ export function readRequest(fragment: string, referrer: string): Launch | null {
         typeof req.public !== 'string' || !/^[A-Za-z0-9_-]{87}$/.test(req.public) ||
         encode(decode(req.id)) !== req.id || encode(decode(req.public)) !== req.public || decode(req.public)[0] !== 4 ||
         !Number.isSafeInteger(req.expires) || req.expires <= now || req.expires > now + 31 * 60_000 ||
-        !Array.isArray(req.apps) || !req.apps.length || req.apps.length > 4 ||
+        !Array.isArray(req.apps) || !req.apps.length || req.apps.length > 5 ||
         req.apps.some(app => typeof app !== 'string' || !/^[a-z]{1,32}$/.test(app)) ||
         new Set(req.apps).size !== req.apps.length ||
         ('login_required' in req && req.login_required !== true) ||

@@ -403,6 +403,7 @@ const (
 	SettingKeyAutoConnectCodexGroupID       = "auto_connect_codex_group_id"
 	SettingKeyAutoConnectClaudeGroupID      = "auto_connect_claude_group_id"
 	SettingKeyAutoConnectAntigravityGroupID = "auto_connect_antigravity_group_id"
+	SettingKeyAutoConnectDSHGroupID         = "auto_connect_dsh_group_id"
 
 	// OEM设置
 	SettingKeySiteName                    = "site_name"                     // 网站名称

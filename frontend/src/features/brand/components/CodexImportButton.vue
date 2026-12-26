@@ -34,8 +34,14 @@ const props = withDefaults(defineProps<{ apiKey?: ApiKey; app?: ImportApp; compa
 const emit = defineEmits<{ 'missing-key': [] }>()
 const { t } = useI18n()
 const appStore = useAppStore()
-const appLabel = computed(() => props.app === 'image' ? t('keys.importImageApp') : props.app === 'claude' ? 'Claude' : props.app === 'antigravity' ? 'Antigravity' : 'Codex')
+const appLabel = computed(() => {
+  if (props.app === 'dsh') return 'DSH'
+  if (props.app === 'image') return t('keys.importImageApp')
+  if (props.app === 'claude') return 'Claude'
+  return props.app === 'antigravity' ? 'Antigravity' : 'Codex'
+})
 const buttonLabel = computed(() => {
+  if (props.app === 'dsh') return t('keys.importToDsh')
   if (props.app === 'image') return t('keys.importToImage')
   if (props.app === 'antigravity') return t('keys.importToAntigravity')
   return t(props.app === 'claude' ? 'keys.importToClaude' : 'keys.importToCodex')

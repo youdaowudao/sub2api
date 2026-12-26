@@ -640,6 +640,33 @@ describe('user KeysView column settings', () => {
     expect(columnMenuText).not.toContain('Actions')
   })
 
+  it('imports the selected domestic key as DSH v2 and stops after a category change', async () => {
+    const group = { id: 9, name: 'Domestic', platform: 'openai', status: 'active', display_category: 'domestic' }
+    const key = { ...createApiKey(), key: 'synthetic_domestic_key', group_id: 9, name: 'Domestic', group }
+    listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = await mountView()
+    const button = wrapper.get('[data-app="dsh"]')
+    expect(button.text()).toContain('DSH')
+    expect(wrapper.find('[data-app="codex"]').exists()).toBe(true)
+    const location = { href: '' }
+    vi.stubGlobal('location', location)
+    try {
+      getKeyById.mockResolvedValueOnce(key)
+      await button.trigger('click')
+      await flushPromises()
+      expect(location.href).toBe('usegoodai://import?v=2&app=dsh&key=synthetic_domestic_key&name=Domestic')
+      location.href = ''
+      getKeyById.mockResolvedValueOnce({ ...key, group: { ...group, display_category: 'openai' } })
+      await button.trigger('click')
+      await flushPromises()
+      expect(location.href).toBe('')
+      expect(showError).toHaveBeenCalledWith('keys.importChanged')
+    } finally {
+      vi.unstubAllGlobals()
+      wrapper.unmount()
+    }
+  })
+
   it('keeps quota-exhausted keys available offline and stops if the image mapping changes', async () => {
     const row = { ...createApiKey(), key: 'synthetic_image_key', status: 'quota_exhausted',
       group_id: 4, group: { id: 4, platform: 'openai', status: 'active', name: 'Image' } }

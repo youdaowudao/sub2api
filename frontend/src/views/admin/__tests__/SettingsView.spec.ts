@@ -1158,6 +1158,35 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("only offers enabled, domestic OpenAI-compatible groups for the DSH binding", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, auto_connect_dsh_group_id: 51 });
+    getGroups.mockResolvedValueOnce([
+      { id: 50, name: "Ordinary", platform: "openai", status: "active" },
+      { id: 51, name: "Domestic", platform: "openai", display_category: "domestic", status: "active" },
+      { id: 52, name: "Other protocol", platform: "gemini", display_category: "domestic", status: "active" },
+      { id: 53, name: "Disabled", platform: "openai", display_category: "domestic", status: "inactive" },
+      { id: 54, name: "Provider", platform: "deepseek", display_category: "domestic", status: "active" },
+    ]);
+    const wrapper = mountView();
+    await flushPromises();
+    const target = wrapper.get('[data-testid="auto-connect-dsh-group"]');
+    const ids = target.findAll("option").map(o => o.attributes("value")).filter((v): v is string => !!v && /^\d+$/.test(v));
+    expect(ids).toEqual(["0", "51", "54"]);
+    const picker = wrapper.findAllComponents(SelectStub).find(c => c.element === target.element)!;
+    expect(picker.props("modelValue")).toBe(51);
+    picker.vm.$emit("update:modelValue", 54);
+    updateSettings.mockResolvedValueOnce({ ...baseSettingsResponse, auto_connect_dsh_group_id: 54 });
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("auto_connect_dsh_group_id", 54);
+    expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("auto_connect_codex_group_id");
+    picker.vm.$emit("update:modelValue", 0);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("auto_connect_dsh_group_id", 0);
+    wrapper.unmount();
+  });
+
   it("saves and clears assistant group choices without submitting unrelated groups", async () => {
     getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, auto_connect_claude_group_id: 37 });
     getGroups.mockResolvedValueOnce([

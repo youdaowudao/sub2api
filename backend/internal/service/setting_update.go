@@ -425,6 +425,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyAutoConnectCodexGroupID] = strconv.FormatInt(settings.AutoConnectCodexGroupID, 10)
 	updates[SettingKeyAutoConnectClaudeGroupID] = strconv.FormatInt(settings.AutoConnectClaudeGroupID, 10)
 	updates[SettingKeyAutoConnectAntigravityGroupID] = strconv.FormatInt(settings.AutoConnectAntigravityGroupID, 10)
+	updates[SettingKeyAutoConnectDSHGroupID] = strconv.FormatInt(settings.AutoConnectDSHGroupID, 10)
 	if hours := settings.UserAccountBlockDurationHours; hours != nil {
 		if !ValidUserAccountBlockDuration(*hours) {
 			return nil, ErrUserAccountBlockInvalidDuration

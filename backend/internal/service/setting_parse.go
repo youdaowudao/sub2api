@@ -396,6 +396,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		AutoConnectCodexGroupID:                parseQuickImportGroupID(settings[SettingKeyAutoConnectCodexGroupID]),
 		AutoConnectClaudeGroupID:               parseQuickImportGroupID(settings[SettingKeyAutoConnectClaudeGroupID]),
 		AutoConnectAntigravityGroupID:          parseQuickImportGroupID(settings[SettingKeyAutoConnectAntigravityGroupID]),
+		AutoConnectDSHGroupID:                  parseQuickImportGroupID(settings[SettingKeyAutoConnectDSHGroupID]),
 		PurchaseSubscriptionEnabled:            settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
 		PurchaseSubscriptionURL:                strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
 		CustomMenuItems:                        settings[SettingKeyCustomMenuItems],

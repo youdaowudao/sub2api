@@ -176,6 +176,7 @@ type SystemSettings struct {
 	AutoConnectCodexGroupID       int64
 	AutoConnectClaudeGroupID      int64
 	AutoConnectAntigravityGroupID int64
+	AutoConnectDSHGroupID         int64
 
 	PurchaseSubscriptionEnabled bool
 	PurchaseSubscriptionURL     string

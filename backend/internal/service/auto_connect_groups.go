@@ -7,14 +7,21 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-var autoConnectSettingKeys = []string{
+var assistantGroupKeys = []string{
 	SettingKeyAutoConnectCodexGroupID,
 	SettingKeyAutoConnectClaudeGroupID,
 	SettingKeyAutoConnectAntigravityGroupID,
-	SettingKeyQuickImportImageGroupID,
+	SettingKeyAutoConnectDSHGroupID,
+}
+
+var autoConnectSettingKeys = append([]string{SettingKeyQuickImportImageGroupID}, assistantGroupKeys...)
+
+func supportsDSH(platform, displayCategory string) bool {
+	return displayCategory == "domestic" && domain.UsesOpenAIGateway(platform)
 }
 
 // SelectAutoConnectGroups only sees enabled, bindable groups, in the order
@@ -32,6 +39,9 @@ func (s *SettingService) SelectAutoConnectGroups(ctx context.Context, available 
 		}
 		id, err := strconv.ParseInt(value, 10, 64)
 		if err != nil || id > maxQuickImportGroupID || (id < 0 && (id != -1 || key != SettingKeyQuickImportImageGroupID)) {
+			if key == SettingKeyAutoConnectDSHGroupID {
+				continue // An invalid binding disables only DSH.
+			}
 			return nil, fmt.Errorf("invalid auto-connect group setting %s", key)
 		}
 		ids[key] = id
@@ -46,7 +56,15 @@ func (s *SettingService) SelectAutoConnectGroups(ctx context.Context, available 
 		}
 		return nil
 	}
+	// Only the administrator can bind DSH. Zero means unconfigured.
+	var dsh *Group
+	if id := ids[SettingKeyAutoConnectDSHGroupID]; id > 0 {
+		dsh = choose(id, func(group *Group) bool {
+			return supportsDSH(group.Platform, group.DisplayCategory)
+		})
+	}
 	return map[string]*Group{
+		"dsh": dsh,
 		"codex": choose(ids[SettingKeyAutoConnectCodexGroupID], func(group *Group) bool {
 			return group.Platform == PlatformOpenAI && group.ID != image
 		}),
@@ -63,7 +81,7 @@ func (s *SettingService) SelectAutoConnectGroups(ctx context.Context, available 
 }
 
 type autoConnectGroupReader interface {
-	ListAutoConnectGroupPlatforms(ctx context.Context, ids []int64) (map[int64]string, error)
+	ListAutoConnectGroups(ctx context.Context, ids []int64) (map[int64]GroupOption, error)
 }
 
 func (s *SettingService) validateAutoConnectGroups(ctx context.Context, settings *SystemSettings, omitted OmittedSettingKeys) error {
@@ -81,6 +99,7 @@ func (s *SettingService) validateAutoConnectGroups(ctx context.Context, settings
 		{SettingKeyAutoConnectCodexGroupID, settings.AutoConnectCodexGroupID, PlatformOpenAI},
 		{SettingKeyAutoConnectClaudeGroupID, settings.AutoConnectClaudeGroupID, PlatformAnthropic},
 		{SettingKeyAutoConnectAntigravityGroupID, settings.AutoConnectAntigravityGroupID, PlatformGemini},
+		{SettingKeyAutoConnectDSHGroupID, settings.AutoConnectDSHGroupID, ""},
 	}
 	var ids []int64
 	for _, choice := range choices {
@@ -99,12 +118,20 @@ func (s *SettingService) validateAutoConnectGroups(ctx context.Context, settings
 	if !ok {
 		return errors.New("auto-connect group validation unavailable")
 	}
-	platforms, err := reader.ListAutoConnectGroupPlatforms(ctx, ids)
+	groups, err := reader.ListAutoConnectGroups(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("validate auto-connect groups: %w", err)
 	}
 	for _, choice := range choices {
-		if _, skip := omitted[choice.key]; !skip && choice.id > 0 && platforms[choice.id] != choice.platform {
+		if _, skip := omitted[choice.key]; skip || choice.id == 0 {
+			continue
+		}
+		group := groups[choice.id]
+		matches := group.Platform == choice.platform
+		if choice.key == SettingKeyAutoConnectDSHGroupID {
+			matches = supportsDSH(group.Platform, group.DisplayCategory)
+		}
+		if !matches {
 			return infraerrors.BadRequest("AUTO_CONNECT_GROUP_INVALID", "Choose an enabled auto-connect group for the selected platform")
 		}
 	}
@@ -119,7 +146,7 @@ func cachedSettingOmissions(omitted OmittedSettingKeys) int {
 	if _, skip := omitted[SettingKeyOpenAIResponsesHistoryFailoverEnabled]; skip {
 		count--
 	}
-	for _, key := range autoConnectSettingKeys[:3] {
+	for _, key := range assistantGroupKeys {
 		if _, skip := omitted[key]; skip {
 			count--
 		}

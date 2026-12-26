@@ -9299,7 +9299,7 @@ import CheckinConfigToggle from '@/components/admin/checkin/CheckinConfigToggle.
 import { adminCheckinAPI, type CheckinConfigSnapshot } from '@/api/admin/checkin';
 import type { CaptchaScene, CaptchaScenePolicy } from '@/utils/captchaScenes';
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
-import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
+import { buildAdminGroupSelectOptions, supportsDSH } from '@/utils/groupDisplay'
 import { ref, reactive, computed, onMounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
@@ -10199,6 +10199,7 @@ const form = reactive<SettingsForm>({
   auto_connect_codex_group_id: 0,
   auto_connect_claude_group_id: 0,
   auto_connect_antigravity_group_id: 0,
+  auto_connect_dsh_group_id: 0,
   quick_import_gpt_group_ids: [],
   quick_import_text_model_id: "",
   user_account_block_duration_hours: DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS,
@@ -10892,6 +10893,7 @@ const autoConnectGroupFields = computed(() => [
   { key: "quick_import_image_group_id", label: t("admin.settings.site.quickImportImageGroup"), platform: "image", testId: "quick-import-image-group" },
   { key: "auto_connect_claude_group_id", label: "Claude", platform: "anthropic", testId: "auto-connect-claude-group" },
   { key: "auto_connect_antigravity_group_id", label: "Antigravity", platform: "gemini", testId: "auto-connect-antigravity-group" },
+  { key: "auto_connect_dsh_group_id", label: "DeepSeek Harness (DSH)", platform: "dsh", testId: "auto-connect-dsh-group" },
 ] as const);
 type AutoConnectGroupField = (typeof autoConnectGroupFields.value)[number]["key"];
 const savedAutoConnectGroupIds = reactive<Record<AutoConnectGroupField, number>>({
@@ -10899,6 +10901,7 @@ const savedAutoConnectGroupIds = reactive<Record<AutoConnectGroupField, number>>
   quick_import_image_group_id: 0,
   auto_connect_claude_group_id: 0,
   auto_connect_antigravity_group_id: 0,
+  auto_connect_dsh_group_id: 0,
 });
 
 function setAutoConnectGroup(key: AutoConnectGroupField, value: string | number | boolean | null) {
@@ -10911,6 +10914,7 @@ function settingsGroupLabel(id: number) {
 
 const autoConnectGroupOptions = computed(() => Object.fromEntries(autoConnectGroupFields.value.map(field => {
   const candidates = eligibleGroups.value.filter(group => {
+    if (field.platform === "dsh") return supportsDSH(group);
     if (field.platform === "image") {
       return (group.platform === "openai" || group.platform === "composite") && group.allow_image_generation;
     }
@@ -10919,7 +10923,7 @@ const autoConnectGroupOptions = computed(() => Object.fromEntries(autoConnectGro
   const options = buildAdminGroupSelectOptions(candidates, group => ({ value: group.id, label: group.name, disabled: false }), t);
   const id = form[field.key] ?? 0;
   return [field.key, [
-    { value: 0, label: t("admin.settings.site.quickImportImageGroupUnset") },
+    { value: 0, label: t(field.platform === "dsh" ? "admin.settings.site.autoConnectDshUnset" : "admin.settings.site.quickImportImageGroupUnset") },
     ...(field.platform === "image" ? [{ value: -1, label: t("admin.settings.site.quickImportImageGroupNone") }] : []),
     ...options,
     ...(id > 0 && !candidates.some(group => group.id === id) ? [{

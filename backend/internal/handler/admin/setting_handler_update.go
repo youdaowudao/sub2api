@@ -172,6 +172,7 @@ type UpdateSettingsRequest struct {
 	AutoConnectCodexGroupID       *int64 `json:"auto_connect_codex_group_id"`
 	AutoConnectClaudeGroupID      *int64 `json:"auto_connect_claude_group_id"`
 	AutoConnectAntigravityGroupID *int64 `json:"auto_connect_antigravity_group_id"`
+	AutoConnectDSHGroupID         *int64 `json:"auto_connect_dsh_group_id"`
 
 	PurchaseSubscriptionEnabled *bool                 `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL     *string               `json:"purchase_subscription_url"`
@@ -602,6 +603,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	autoConnectCodexGroupID := setAutoConnectGroup(service.SettingKeyAutoConnectCodexGroupID, req.AutoConnectCodexGroupID, previousSettings.AutoConnectCodexGroupID)
 	autoConnectClaudeGroupID := setAutoConnectGroup(service.SettingKeyAutoConnectClaudeGroupID, req.AutoConnectClaudeGroupID, previousSettings.AutoConnectClaudeGroupID)
 	autoConnectAntigravityGroupID := setAutoConnectGroup(service.SettingKeyAutoConnectAntigravityGroupID, req.AutoConnectAntigravityGroupID, previousSettings.AutoConnectAntigravityGroupID)
+	autoConnectDSHGroupID := setAutoConnectGroup(service.SettingKeyAutoConnectDSHGroupID, req.AutoConnectDSHGroupID, previousSettings.AutoConnectDSHGroupID)
 	previousAuthSourceDefaults, err := h.settingService.GetAuthSourceDefaultSettings(c.Request.Context())
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -1796,6 +1798,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AutoConnectCodexGroupID:                autoConnectCodexGroupID,
 		AutoConnectClaudeGroupID:               autoConnectClaudeGroupID,
 		AutoConnectAntigravityGroupID:          autoConnectAntigravityGroupID,
+		AutoConnectDSHGroupID:                  autoConnectDSHGroupID,
 		PurchaseSubscriptionEnabled:            purchaseEnabled,
 		PurchaseSubscriptionURL:                purchaseURL,
 		TableDefaultPageSize:                   req.TableDefaultPageSize,
@@ -2530,6 +2533,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AutoConnectCodexGroupID:                                updatedSettings.AutoConnectCodexGroupID,
 		AutoConnectClaudeGroupID:                               updatedSettings.AutoConnectClaudeGroupID,
 		AutoConnectAntigravityGroupID:                          updatedSettings.AutoConnectAntigravityGroupID,
+		AutoConnectDSHGroupID:                                  updatedSettings.AutoConnectDSHGroupID,
 		PurchaseSubscriptionEnabled:                            updatedSettings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:                                updatedSettings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                                   updatedSettings.TableDefaultPageSize,

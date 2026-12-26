@@ -369,6 +369,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.AutoConnectAntigravityGroupID != after.AutoConnectAntigravityGroupID {
 		changed = append(changed, service.SettingKeyAutoConnectAntigravityGroupID)
 	}
+	if before.AutoConnectDSHGroupID != after.AutoConnectDSHGroupID {
+		changed = append(changed, service.SettingKeyAutoConnectDSHGroupID)
+	}
 	if !reflect.DeepEqual(before.QuickImportGPTGroupIDs, after.QuickImportGPTGroupIDs) {
 		changed = append(changed, service.SettingKeyQuickImportGPTGroupIDs)
 	}

@@ -946,7 +946,8 @@ export default {
         homeContentIframeWarning:
           '⚠️ iframe 模式提示：部分网站设置了 X-Frame-Options 或 CSP 安全策略，禁止被嵌入到 iframe 中。如果页面显示空白或报错，请确认目标网站允许被嵌入，或考虑使用 HTML 模式自行构建页面内容。',
         autoConnectTitle: '桌面助手一键接入',
-        autoConnectHint: '指定的分组无法使用时，该用途接入失败。未指定时按后台分组排序选择。',
+        autoConnectHint: 'DSH 需指定兼容 OpenAI 的国产分组。其他用途未指定时按后台分组顺序选择。指定的分组不可用时，仅该项接入失败。',
+        autoConnectDshUnset: '未指定分组，跳过 DSH',
         autoConnectGroupOverlap: '专用生图分组不能同时指定给 Codex，请调整后保存。',
         canvasConnectionTitle: '画布',
         canvasImageGroupHint: '画布使用上面设置的生图分组。',
