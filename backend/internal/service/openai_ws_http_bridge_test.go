@@ -2674,11 +2674,24 @@ func TestProxyOpenAIWSHTTPBridgeTurn_InvalidEncryptedLineage(t *testing.T) {
 		}, "bridge-thread-sse")
 		require.NoError(t, err)
 
-		for _, scope := range []string{fmt.Sprintf("acct:31:%d", account.ID), fmt.Sprintf("sess:%d:bridge-thread-sse", account.ID)} {
-			digests := svc.getOpenAIWSStateStore().GetSessionInvalidEncryptedContentDigests(groupID, scope)
-			require.Contains(t, digests, openAIEncryptedContentDigest("enc-bridge-bad"))
-			require.NotContains(t, digests, openAIEncryptedContentDigest("enc-bridge-keep"))
-		}
+		// The named terminal supersedes the generic observation. A session copy
+		// would also make the rejection visible to a different key on this thread.
+		store := svc.getOpenAIWSStateStore()
+		scope := fmt.Sprintf("acct:31:%d", account.ID)
+		digests := store.GetSessionInvalidEncryptedContentDigests(groupID, scope)
+		require.Len(t, digests, 1)
+		require.Contains(t, digests, openAIEncryptedContentDigest("enc-bridge-bad"))
+		require.NotContains(t, digests, openAIEncryptedContentDigest("enc-bridge-keep"))
+		require.Empty(t, store.GetSessionInvalidEncryptedContentDigests(groupID, fmt.Sprintf("sess:%d:bridge-thread-sse", account.ID)))
+		require.Empty(t, store.GetSessionInvalidEncryptedContentDigests(groupID, fmt.Sprintf("acct:32:%d", account.ID)))
+		require.Empty(t, store.GetSessionInvalidEncryptedContentDigests(groupID, fmt.Sprintf("acct:31:%d", account.ID+1)))
+
+		next, stripped := svc.stripSessionInvalidEncryptedContentLogged(payload, digests, "bridge_replay", account.ID, 2)
+		require.Equal(t, 1, stripped)
+		require.Equal(t, int64(2), gjson.GetBytes(next, "input.#").Int())
+		require.False(t, gjson.GetBytes(next, "input.#(id==\"cmp_bridge_bad\")").Exists())
+		require.Equal(t, "enc-bridge-keep", gjson.GetBytes(next, "input.#(id==\"rs_bridge_keep\").encrypted_content").String())
+		require.Equal(t, "hi", gjson.GetBytes(next, "input.#(role==\"user\").content").String())
 	})
 
 	t.Run("sse generic error without response.failed", func(t *testing.T) {

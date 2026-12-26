@@ -75,7 +75,7 @@ func chatContentAudioStatus(raw json.RawMessage) (bool, bool) {
 			}
 		}, "type", "text", "image_url", "file", "input_audio", "prompt_cache_breakpoint")
 		duplicate = duplicate || repeated
-		return !(hasAudio && duplicate)
+		return !hasAudio || !duplicate
 	})
 	return hasAudio, hasAudio && duplicate
 }

@@ -1623,10 +1623,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
 			}
 			terminateOnRelayedError := false
-			if eventType == "response.completed" || eventType == "response.done" {
+			switch eventType {
+			case "response.completed", "response.done":
 				invalidEncryptedTracker.clearPending()
-			}
-			if eventType == "error" {
+			case "error":
 				s.handleOpenAIWSErrorEventTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(upstreamMessage)
 				statusCode := openAIWSRejectedFieldRetryHTTPStatus(upstreamMessage)
@@ -1731,7 +1731,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				if fallbackReason == openAIWSIngressStagePreviousResponseNotFound {
 					terminateOnRelayedError = true
 				}
-			} else if eventType == "response.failed" {
+			case "response.failed":
 				// A budget miss clears only this turn's pending lineage. Still relay
 				// the original failure and process its usage and account status.
 				if err := invalidEncryptedTracker.recordFailed(ctx, upstreamMessage); err != nil && !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {

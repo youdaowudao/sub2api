@@ -1434,7 +1434,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 			statusCode := openAIStreamFailureStatus(upstreamMessage, errMessage)
 			shouldFailover := openAIStreamFailedEventShouldFailover(upstreamMessage, errMessage)
-			if eventType == "error" {
+			switch eventType {
+			case "error":
 				errCodeRaw, errTypeRaw, _ := parseOpenAIWSErrorEventFields(upstreamMessage)
 				shouldFailover = openAIStreamErrorEventShouldFailover(upstreamMessage, errMessage)
 				if account.Platform == PlatformGrok {
@@ -1445,7 +1446,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 						stopForMemory(err)
 					}
 				}
-			} else if eventType == "response.failed" {
+			case "response.failed":
 				if err := invalidEncryptedTracker.recordFailed(ctx, upstreamMessage); err != nil {
 					stopForMemory(err)
 				}
