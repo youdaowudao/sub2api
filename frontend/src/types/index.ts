@@ -85,6 +85,8 @@ export interface User {
   oidc_bound?: boolean
   wechat_bound?: boolean
   role: 'admin' | 'user' // User role for authorization
+  enterprise_id?: number
+  enterprise_role?: 'owner' | 'admin' | 'member'
   balance: number // User balance for API usage
   frozen_balance?: number // Balance currently held by async batch jobs
   concurrency: number // Allowed concurrent requests
@@ -134,6 +136,7 @@ export interface ActionCaptchaRequestProof extends Partial<TencentCaptchaRequest
 }
 
 export interface RegisterRequest {
+  enterprise_invitation?: string
   email: string
   password: string
   verify_code?: string

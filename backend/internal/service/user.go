@@ -8,6 +8,8 @@ import (
 
 type User struct {
 	ID             int64
+	EnterpriseID   int64
+	EnterpriseRole string
 	Email          string
 	Username       string
 	Notes          string

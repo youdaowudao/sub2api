@@ -145,7 +145,7 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 		return err
 	}
 
-	created, err := txClient.User.Create().
+	builder := txClient.User.Create().
 		SetEmail(userIn.Email).
 		SetUsername(userIn.Username).
 		SetNotes(userIn.Notes).
@@ -158,8 +158,11 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 		SetNillableLastLoginAt(userIn.LastLoginAt).
 		SetNillableLastActiveAt(userIn.LastActiveAt).
 		SetRpmLimit(userIn.RPMLimit).
-		SetRestrictPublicGroups(userIn.RestrictPublicGroups).
-		Save(txCtx)
+		SetRestrictPublicGroups(userIn.RestrictPublicGroups)
+	if userIn.EnterpriseID > 0 {
+		builder.SetEnterpriseID(userIn.EnterpriseID).SetEnterpriseRole(userIn.EnterpriseRole)
+	}
+	created, err := builder.Save(txCtx)
 	if err != nil {
 		return translatePersistenceError(err, nil, service.ErrEmailExists)
 	}

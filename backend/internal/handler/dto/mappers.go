@@ -18,6 +18,8 @@ func UserFromServiceShallow(u *service.User) *User {
 		Email:                      u.Email,
 		Username:                   u.Username,
 		Role:                       u.Role,
+		EnterpriseID:               u.EnterpriseID,
+		EnterpriseRole:             u.EnterpriseRole,
 		Balance:                    u.Balance,
 		FrozenBalance:              u.FrozenBalance,
 		Concurrency:                u.Concurrency,

@@ -225,6 +225,12 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Auto Connect', titleKey: 'dashboard.autoConnect.title' }
   },
   {
+    path: '/enterprise',
+    name: 'Enterprise',
+    component: () => import('@/features/enterprise/EnterpriseView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Enterprise', titleKey: 'enterprise.enterprise' }
+  },
+  {
     path: '/keys',
     name: 'Keys',
     component: () => import('@/views/user/KeysView.vue'),
@@ -1010,6 +1016,15 @@ router.beforeEach(async (to, _from, next) => {
   }
 
   // Check admin requirement
+  const companyRole = authStore.user?.enterprise_role
+  if (to.path === '/enterprise' && companyRole !== 'owner' && companyRole !== 'admin') {
+    next('/profile')
+    return
+  }
+  if (companyRole === 'member' && ['/purchase', '/orders', '/affiliate', '/redeem'].includes(to.path)) {
+    next('/dashboard')
+    return
+  }
   if (requiresAdmin && !authStore.isAdmin) {
     // User is authenticated but not admin, redirect to user dashboard
     next('/dashboard')

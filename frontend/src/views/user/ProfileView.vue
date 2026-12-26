@@ -9,21 +9,23 @@
           <template #balance-actions>
             <button v-if="checkin.enabled" type="button" class="btn btn-sec btn-sm bal-ci" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="checkinDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="activateCheckin"><Icon :name="checkin.details?.status === 'done' ? 'check' : 'calendar'" size="sm" />{{ checkin.details?.status === 'done' ? t('profile.redesign.todaySigned') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</button>
           </template>
+          <AccountDetails v-if="user?.enterprise_id" class="mb-4" />
           <div class="tabs" role="tablist">
-            <button v-for="tab in tabList" :key="tab" type="button" role="tab" :class="{ on: activeTab === tab }" :aria-selected="activeTab === tab" @click="selectTab(tab)">{{ t('profile.redesign.'+tab) }}<span v-if="tab === 'recharge' && rechargeCount !== null" class="cnt">{{ rechargeCount }}</span></button>
+            <button v-for="tab in tabList" :key="tab" type="button" role="tab" :class="{ on: activeTab === tab }" :aria-selected="activeTab === tab" @click="selectTab(tab)">{{ tab === 'enterprise' ? t('enterprise.account') : t('profile.redesign.'+tab) }}<span v-if="tab === 'recharge' && rechargeCount !== null" class="cnt">{{ rechargeCount }}</span></button>
           </div>
           <div v-if="!activeTab" class="flex justify-center py-12"><LoadingSpinner /></div>
-          <div v-show="activeTab === 'checkin'" class="ci-pane">
+          <div v-if="!employee" v-show="activeTab === 'checkin'" class="ci-pane">
             <UserDashboardCheckin ref="checkinCard" class="ci-card" :checkin="checkin" />
             <ProfileCheckinRecords :checkin="checkin" :visible="activeTab === 'checkin'" />
           </div>
-          <ProfileRechargeRecords v-show="activeTab === 'recharge'" @count="rechargeCount = $event" />
+          <ProfileRechargeRecords v-if="!employee" v-show="activeTab === 'recharge'" @count="rechargeCount = $event" />
           <section v-show="activeTab === 'security'" class="card profile-security">
             <ProfilePasswordForm embedded />
             <ProfileTotpCard />
             <ProfilePasskeyCard :enabled="passkeyEnabled" />
           </section>
-          <ProfileBalanceNotifyCard v-if="user && balanceLowNotifyEnabled" v-show="activeTab === 'notify'" :enabled="user.balance_notify_enabled ?? false" :threshold="user.balance_notify_threshold" :extra-emails="user.balance_notify_extra_emails ?? []" :system-default-threshold="systemDefaultThreshold" :user-email="user.email" />
+          <OpenEnterprise v-if="activeTab === 'enterprise' && !user?.enterprise_id" />
+          <ProfileBalanceNotifyCard v-if="!employee && user && balanceLowNotifyEnabled" v-show="activeTab === 'notify'" :enabled="user.balance_notify_enabled ?? false" :threshold="user.balance_notify_threshold" :extra-emails="user.balance_notify_extra_emails ?? []" :system-default-threshold="systemDefaultThreshold" :user-email="user.email" />
         </ProfileInfoCard>
       </div>
     </div>
@@ -42,6 +44,8 @@ import { useRoute, useRouter } from 'vue-router'
 import '@/styles/user-redesign.css'
 import ProfileRechargeRecords from '@/components/user/profile/ProfileRechargeRecords.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import OpenEnterprise from '@/features/enterprise/OpenEnterprise.vue'
+import AccountDetails from '@/features/enterprise/AccountDetails.vue'
 import { profileTabs, initialProfileTab, validProfileTab, type ProfileTab } from '@/utils/profileTabs'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ProfileBalanceNotifyCard from '@/components/user/profile/ProfileBalanceNotifyCard.vue'
@@ -68,14 +72,6 @@ async function activateCheckin() {
   if (['available', 'bind_email'].includes(checkin.details?.status || '')) checkinCard.value?.fromHeader()
 }
 const rechargeCount = ref<number | null>(null)
-const tabList = computed(() => profileTabs.filter(tab => tab !== 'notify' || balanceLowNotifyEnabled.value))
-async function selectTab(tab: ProfileTab) {
-  activeTab.value = tab
-  if (route.query.tab !== tab) await router.replace({ query: { ...route.query, tab } })
-}
-watch(() => route.query.tab, value => {
-  if (validProfileTab(value, balanceLowNotifyEnabled.value)) activeTab.value = value
-})
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const user = computed(() => authStore.user)
@@ -92,9 +88,26 @@ const oidcOAuthEnabled = ref(false)
 const oidcOAuthProviderName = ref('OIDC')
 const passkeyEnabled = ref(false)
 
-const statusReady = computed(() => !checkin.loading && (checkin.state !== null || checkin.loadError))
+const employee = computed(() => user.value?.enterprise_role === 'member')
+const tabList = computed(() => profileTabs.filter(tab => {
+  if (tab === 'enterprise') return !user.value?.enterprise_id
+  if (employee.value) return tab === 'account' || tab === 'security'
+  return tab !== 'notify' || balanceLowNotifyEnabled.value
+}))
+async function selectTab(tab: ProfileTab) {
+  activeTab.value = tab
+  if (route.query.tab !== tab) await router.replace({ query: { ...route.query, tab } })
+}
+watch([() => route.query.tab, tabList], ([value, tabs]) => {
+  if (validProfileTab(value, balanceLowNotifyEnabled.value) && tabs.includes(value)) activeTab.value = value
+  else if (employee.value || (activeTab.value && !tabs.includes(activeTab.value))) activeTab.value = 'account'
+})
+const statusReady = computed(() => employee.value || !checkin.loading && (checkin.state !== null || checkin.loadError))
 watch([settingsReady, statusReady], ([settings, status]) => {
-  if (settings && status && !activeTab.value) activeTab.value = initialProfileTab(route.query.tab, balanceLowNotifyEnabled.value, checkin.state?.enabled)
+  if (settings && status && !activeTab.value) {
+    const initial = initialProfileTab(route.query.tab, balanceLowNotifyEnabled.value, checkin.state?.enabled)
+    activeTab.value = tabList.value.includes(initial) ? initial : 'account'
+  }
 }, { immediate: true })
 let pendingEmailRefresh = false
 watch(() => isEmailBound(user.value), (bound, previous) => {
@@ -105,7 +118,7 @@ watch([() => checkin.loading, () => checkin.state], refreshAfterBinding)
 function refreshAfterBinding() {
   if (!pendingEmailRefresh || checkin.loading || !statusReady.value) return
   pendingEmailRefresh = false
-  if (checkin.details?.status === 'bind_email') void checkin.load()
+  if (!employee.value && checkin.details?.status === 'bind_email') void checkin.load()
 }
 
 onMounted(async () => {

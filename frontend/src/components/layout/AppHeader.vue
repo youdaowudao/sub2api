@@ -68,7 +68,7 @@
 
         <!-- Balance Display -->
         <div
-          v-if="user"
+          v-if="user && user.enterprise_role !== 'member'"
           data-tour="header-balance"
           class="group relative hidden items-center gap-2 rounded-xl bg-primary-50 px-3 py-1.5 dark:bg-primary-900/20 sm:flex"
         >
@@ -136,7 +136,7 @@
                 {{ displayName }}
               </div>
               <div class="text-xs text-gray-500 dark:text-dark-400">
-                {{ t('admin.users.roles.' + user.role) }}
+                {{ t(user.enterprise_id ? 'enterprise.business' : 'enterprise.personal') }}
               </div>
             </div>
             <Icon name="chevronDown" size="sm" class="hidden text-gray-400 lg:block" />
@@ -150,11 +150,12 @@
                 <div class="text-sm font-medium text-gray-900 dark:text-white">
                   {{ displayName }}
                 </div>
-                <div class="text-xs text-gray-500 dark:text-dark-400">{{ user.email }}</div>
+                <div class="break-all text-xs text-gray-500 dark:text-dark-400">{{ user.email }}</div>
+                <div class="mt-1 text-xs text-primary-600 dark:text-primary-400">{{ t(user.enterprise_id ? 'enterprise.business' : 'enterprise.personal') }}</div>
               </div>
 
               <!-- Balance (mobile only) -->
-              <div data-tour="header-balance-mobile" class="border-b border-gray-100 px-4 py-2 dark:border-dark-700 sm:hidden">
+              <div v-if="user.enterprise_role !== 'member'" data-tour="header-balance-mobile" class="border-b border-gray-100 px-4 py-2 dark:border-dark-700 sm:hidden">
                 <div class="text-xs text-gray-500 dark:text-dark-400">
                   {{ t('common.balance') }}
                 </div>

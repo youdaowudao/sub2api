@@ -447,6 +447,12 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user.value))
   }
 
+  function applyEnterpriseIdentity(id: number, identity: Pick<User, 'enterprise_id' | 'enterprise_role'>) {
+    if (user.value?.id !== id) return
+    user.value = { ...user.value, ...identity }
+    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user.value))
+  }
+
   async function refreshUser(guardProfile = false): Promise<User> {
     if (!token.value) {
       throw new Error('Not authenticated')
@@ -545,6 +551,7 @@ export const useAuthStore = defineStore('auth', () => {
     checkAuth,
     refreshUser,
     applyBalance,
+    applyEnterpriseIdentity,
     setPendingAuthSession,
     clearPendingAuthSession
   }

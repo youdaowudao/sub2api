@@ -3,10 +3,10 @@
     <div class="space-y-6">
       <!-- Title -->
       <div class="text-center">
-        <h2 class="text-2xl font-bold text-gray-900 dark:text-white">
-          {{ t('auth.createAccount') }}
+        <h2 class="break-all text-2xl font-bold text-gray-900 dark:text-white">
+          {{ inviteName ? t('enterprise.join', { company: inviteName }) : t('auth.createAccount') }}
         </h2>
-        <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
+        <p v-if="!enterpriseCode" class="mt-2 text-sm text-gray-500 dark:text-dark-400">
           {{ t('auth.signUpToStart', { siteName }) }}
         </p>
         <QqGroupInline />
@@ -28,6 +28,10 @@
       </div>
 
       <!-- Registration Form -->
+      <div v-else-if="enterpriseCode !== null && !inviteName" class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800/50 dark:bg-amber-900/20 dark:text-amber-300" role="status">
+        {{ inviteError || t('enterprise.load') }}
+        <button v-if="inviteError && retryInvite" type="button" class="btn btn-secondary mt-3" @click="checkInvitation">{{ t('enterprise.retry') }}</button>
+      </div>
       <form v-else @submit.prevent="handleRegister" class="space-y-5">
         <!-- Email Input -->
         <div>
@@ -168,7 +172,7 @@
         </div>
 
         <!-- Affiliate Invitation Code Input (Optional) -->
-        <div v-else-if="affiliateEnabled" data-testid="affiliate-invitation-field">
+        <div v-else-if="affiliateEnabled && !enterpriseCode" data-testid="affiliate-invitation-field">
           <label for="affiliate_code" class="input-label">
             {{ t('auth.invitationCodeLabel') }}
             <span class="ml-1 text-xs font-normal text-gray-400 dark:text-dark-500">({{ t('common.optional') }})</span>
@@ -189,7 +193,7 @@
         </div>
 
         <!-- Promo Code Input (Optional) -->
-        <div v-if="promoCodeEnabled">
+        <div v-if="promoCodeEnabled && !enterpriseCode">
           <label for="promo_code" class="input-label">
             {{ t('auth.promoCodeLabel') }}
             <span class="ml-1 text-xs font-normal text-gray-400 dark:text-dark-500">({{ t('common.optional') }})</span>
@@ -312,7 +316,7 @@
 
       </form>
 
-      <div v-if="showOAuthLogin" class="space-y-3 pt-1">
+      <div v-if="showOAuthLogin && !enterpriseCode" class="space-y-3 pt-1">
         <div class="flex items-center gap-3">
           <div class="h-px flex-1 bg-gray-200 dark:bg-dark-700"></div>
           <span class="text-xs text-gray-500 dark:text-dark-400">
@@ -376,6 +380,7 @@
 import { autoConnectPath } from '@/features/brand/autoConnectRequest'
 import { captchaConfiguredFlags, captchaSceneFlags } from '@/utils/captchaScenes'
 import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
+import { enterprise } from '@/features/enterprise/api'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
@@ -418,6 +423,30 @@ const LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
 
 const router = useRouter()
 const route = useRoute()
+const enterpriseCode = computed(() => new URLSearchParams((route.hash || '').slice(1)).get('enterprise'))
+const inviteName = ref('')
+const inviteError = ref('')
+const retryInvite = ref(false)
+async function checkInvitation() {
+  const code = enterpriseCode.value
+  inviteName.value = ''
+  inviteError.value = ''
+  retryInvite.value = false
+  if (code === null) return
+  if (!code) {
+    inviteError.value = t('enterprise.invalidLink')
+    return
+  }
+  try {
+    const data = await enterprise.check(code)
+    if (code === enterpriseCode.value) inviteName.value = data.name
+  } catch (error) {
+    if (code !== enterpriseCode.value) return
+    retryInvite.value = extractApiErrorCode(error) !== 'ENTERPRISE_INVITATION_INVALID'
+    inviteError.value = t(retryInvite.value ? 'enterprise.failed' : 'enterprise.invalidLink')
+  }
+}
+watch(enterpriseCode, checkInvitation, { immediate: true })
 const helperReturn = computed(() => route.query.redirect === autoConnectPath ? autoConnectPath : undefined)
 const authStore = useAuthStore()
 const appStore = useAppStore()
@@ -538,7 +567,7 @@ const validationToastMessage = computed(() =>
   errors.confirmPassword ||
   (invitationValidation.invalid ? invitationValidation.message : '') ||
   errors.invitation_code ||
-  (promoValidation.invalid ? promoValidation.message : '') ||
+  (!enterpriseCode.value && promoValidation.invalid ? promoValidation.message : '') ||
   errors.turnstile ||
   ''
 )
@@ -567,6 +596,7 @@ watch(validationToastMessage, (value, previousValue) => {
 })
 
 function syncAffiliateReferralCode(): string {
+  if (enterpriseCode.value) return ''
   const code = resolveAffiliateReferralCode(route.query.aff, route.query.aff_code)
   if (code) {
     formData.aff_code = code
@@ -613,7 +643,7 @@ onMounted(async () => {
     applyLoginAgreementSettings(settings)
 
     // Read promo code from URL parameter only if promo code is enabled
-    if (promoCodeEnabled.value) {
+    if (promoCodeEnabled.value && !enterpriseCode.value) {
       const promoParam = route.query.promo as string
       if (promoParam) {
         formData.promo_code = promoParam
@@ -929,6 +959,7 @@ function validateEmail(email: string): boolean {
 }
 
 function buildEmailSuffixNotAllowedMessage(): string {
+  if (enterpriseCode.value) return t('enterprise.domain')
   const normalizedWhitelist = normalizeRegistrationEmailSuffixWhitelist(
     registrationEmailSuffixWhitelist.value
   )
@@ -1016,6 +1047,7 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleRegister(): Promise<void> {
+  if (enterpriseCode.value !== null && !inviteName.value) return
   // Clear previous error
   errorMessage.value = ''
 
@@ -1025,7 +1057,7 @@ async function handleRegister(): Promise<void> {
   }
 
   // Check promo code validation status
-  if (formData.promo_code.trim()) {
+  if (!enterpriseCode.value && formData.promo_code.trim()) {
     // If promo code is being validated, wait
     if (promoValidating.value) {
       errorMessage.value = t('auth.promoCodeValidating')
@@ -1069,7 +1101,7 @@ async function handleRegister(): Promise<void> {
   isLoading.value = true
 
   try {
-    const affCode = formData.aff_code.trim() || loadAffiliateReferralCode()
+    const affCode = enterpriseCode.value ? '' : formData.aff_code.trim() || loadAffiliateReferralCode()
     if (affCode) {
       formData.aff_code = affCode
     }
@@ -1081,6 +1113,8 @@ async function handleRegister(): Promise<void> {
         'register_data',
         JSON.stringify({
           pending_redirect: helperReturn.value,
+          enterprise_name: inviteName.value || undefined,
+          enterprise_invitation: enterpriseCode.value || undefined,
           email: formData.email,
           password: formData.password,
           ...(registrationVerificationMode.value ? { registration_verification_mode: registrationVerificationMode.value } : {}),
@@ -1089,7 +1123,7 @@ async function handleRegister(): Promise<void> {
             turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
           tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
           tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined,
-          promo_code: formData.promo_code || undefined,
+          promo_code: enterpriseCode.value ? undefined : formData.promo_code || undefined,
           invitation_code: formData.invitation_code || undefined,
           ...(affCode ? { aff_code: affCode } : {})
         })
@@ -1104,11 +1138,12 @@ async function handleRegister(): Promise<void> {
     await authStore.register({
       email: formData.email,
       password: formData.password,
+      enterprise_invitation: enterpriseCode.value || undefined,
       turnstile_token:
         turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
       tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
       tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined,
-      promo_code: formData.promo_code || undefined,
+      promo_code: enterpriseCode.value ? undefined : formData.promo_code || undefined,
       invitation_code: formData.invitation_code || undefined,
       ...(affCode ? { aff_code: affCode } : {})
     })
@@ -1141,6 +1176,13 @@ async function handleRegister(): Promise<void> {
 }
 
 function buildRegistrationErrorMessage(error: unknown, fallback: string): string {
+  if (enterpriseCode.value) {
+    const reason = extractApiErrorCode(error)
+    if (reason === 'ENTERPRISE_INVITATION_INVALID') return t('enterprise.invalidLink')
+    if (reason === 'EMAIL_EXISTS') return t('enterprise.tryOther')
+    if (reason === 'EMAIL_SUFFIX_NOT_ALLOWED' || reason === 'EMAIL_DOMAIN_REGISTRATION_LIMIT') return t('enterprise.domain')
+    if (reason === 'ENTERPRISE_CAPACITY') return t('enterprise.capacity')
+  }
   if (isRegistrationIPBlocked(error)) return t('auth.errors.REGISTRATION_IP_BLOCKED')
   const riskError = registrationVerificationError(error)
   if (riskError) return t('auth.errors.' + riskError)

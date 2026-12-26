@@ -3,8 +3,8 @@
     <div class="space-y-6">
       <!-- Title -->
       <div class="text-center">
-        <h2 class="text-2xl font-bold text-gray-900 dark:text-white">
-          {{ t('auth.verifyYourEmail') }}
+        <h2 class="break-all text-2xl font-bold text-gray-900 dark:text-white">
+          {{ enterpriseName ? t('enterprise.join', { company: enterpriseName }) : t('auth.verifyYourEmail') }}
         </h2>
         <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
           {{ t('auth.sendCodeDesc') }}
@@ -190,6 +190,7 @@ import { autoConnectPath } from '@/features/brand/autoConnectRequest'
 import { captchaConfiguredFlags, captchaSceneFlags } from '@/utils/captchaScenes'
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { invitationPath } from '@/features/enterprise/api'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import Icon from '@/components/icons/Icon.vue'
@@ -259,6 +260,8 @@ const initialTurnstileToken = ref<string>('')
 const initialTencentCaptchaRandstr = ref<string>('')
 const promoCode = ref<string>('')
 const invitationCode = ref<string>('')
+const enterpriseCode = ref('')
+const enterpriseName = ref('')
 const affCode = ref<string>('')
 const pendingAuthToken = ref<string>('')
 const pendingAuthTokenField = ref<PendingAuthTokenField>('pending_auth_token')
@@ -374,14 +377,16 @@ onMounted(async () => {
       initialTurnstileToken.value =
         registerData.tencent_captcha_ticket || registerData.turnstile_token || ''
       initialTencentCaptchaRandstr.value = registerData.tencent_captcha_randstr || ''
-      promoCode.value = registerData.promo_code || ''
+      enterpriseCode.value = registerData.enterprise_invitation || ''
+      enterpriseName.value = registerData.enterprise_name || ''
+      promoCode.value = enterpriseCode.value ? '' : registerData.promo_code || ''
       invitationCode.value = registerData.invitation_code || ''
-      affCode.value = registerData.aff_code || loadAffiliateReferralCode()
-      pendingAuthToken.value = registerData.pending_auth_token || activePendingSession?.token || ''
+      affCode.value = enterpriseCode.value ? '' : registerData.aff_code || loadAffiliateReferralCode()
+      pendingAuthToken.value = enterpriseCode.value ? '' : registerData.pending_auth_token || activePendingSession?.token || ''
       pendingAuthTokenField.value = registerData.pending_auth_token_field || activePendingSession?.token_field || 'pending_auth_token'
-      pendingProvider.value = registerData.pending_provider || activePendingSession?.provider || ''
-      pendingRedirect.value = registerData.pending_redirect || activePendingSession?.redirect || ''
-      pendingAdoptionDecision.value = registerData.pending_adoption_decision
+      pendingProvider.value = enterpriseCode.value ? '' : registerData.pending_provider || activePendingSession?.provider || ''
+      pendingRedirect.value = enterpriseCode.value ? '' : registerData.pending_redirect || activePendingSession?.redirect || ''
+      pendingAdoptionDecision.value = !enterpriseCode.value && registerData.pending_adoption_decision
         ? {
             adoptDisplayName: registerData.pending_adoption_decision.adopt_display_name === true,
             adoptAvatar: registerData.pending_adoption_decision.adopt_avatar === true
@@ -527,7 +532,7 @@ async function acquireCreateAccountActionProof(): Promise<boolean> {
 }
 
 function isPendingOAuthFlow(): boolean {
-  return Boolean(pendingProvider.value.trim())
+  return !enterpriseCode.value && Boolean(pendingProvider.value.trim())
 }
 
 // 域名限量注册开启时交由后端按额度判定；pending OAuth / 换绑流程沿用后端策略，前端不预检。
@@ -782,6 +787,7 @@ async function handleVerify(): Promise<void> {
             : undefined,
         tencent_captcha_ticket: createAccountCaptchaFlags.value.tencent ? createAccountTurnstileToken.value || undefined : undefined,
         tencent_captcha_randstr: createAccountCaptchaFlags.value.tencent ? createAccountTencentCaptchaRandstr.value || undefined : undefined,
+        enterprise_invitation: enterpriseCode.value || undefined,
         promo_code: promoCode.value || undefined,
         invitation_code: invitationCode.value || undefined,
         ...(affCode.value ? { aff_code: affCode.value } : {})
@@ -828,10 +834,15 @@ function handleBack(): void {
   sessionStorage.removeItem('register_data')
 
   // Go back to registration
+  if (enterpriseCode.value) {
+    router.push(invitationPath(enterpriseCode.value))
+    return
+  }
   router.push(pendingRedirect.value === autoConnectPath ? { path: '/register', query: { redirect: autoConnectPath } } : '/register')
 }
 
 function buildEmailSuffixNotAllowedMessage(): string {
+  if (enterpriseCode.value) return t('enterprise.domain')
   const normalizedWhitelist = normalizeRegistrationEmailSuffixWhitelist(
     registrationEmailSuffixWhitelist.value
   )
@@ -848,6 +859,13 @@ function buildEmailSuffixNotAllowedMessage(): string {
 }
 
 function buildRegistrationErrorMessage(error: unknown, fallback: string): string {
+  if (enterpriseCode.value) {
+    const reason = extractApiErrorCode(error)
+    if (reason === 'ENTERPRISE_INVITATION_INVALID') return t('enterprise.invalidLink')
+    if (reason === 'EMAIL_EXISTS') return t('enterprise.tryOther')
+    if (reason === 'EMAIL_SUFFIX_NOT_ALLOWED' || reason === 'EMAIL_DOMAIN_REGISTRATION_LIMIT') return t('enterprise.domain')
+    if (reason === 'ENTERPRISE_CAPACITY') return t('enterprise.capacity')
+  }
   if (isRegistrationIPBlocked(error)) return t('auth.errors.REGISTRATION_IP_BLOCKED')
   const riskError = registrationVerificationError(error)
   if (riskError) return t('auth.errors.' + riskError)

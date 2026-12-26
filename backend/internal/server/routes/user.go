@@ -24,6 +24,7 @@ func RegisterUserRoutes(
 	authenticated.Use(panelRateLimiter.Global())
 	// 用户管理面变更类操作入审计（含 TOTP 启用/禁用、step-up 验证、密码修改等安全事件）
 	authenticated.Use(gin.HandlerFunc(auditLog))
+	registerEnterpriseRoutes(authenticated, h.User)
 	{
 		// 用户接口
 		user := authenticated.Group("/user")
@@ -46,9 +47,9 @@ func RegisterUserRoutes(
 			}
 			user.PUT("/password", h.User.ChangePassword)
 			user.PUT("", h.User.UpdateProfile)
-			user.GET("/aff", h.User.GetAffiliate)
-			user.GET("/aff/rate", h.User.GetAffiliateRebateRate)
-			user.POST("/aff/transfer", h.User.TransferAffiliateQuota)
+			user.GET("/aff", personalFeatures, h.User.GetAffiliate)
+			user.GET("/aff/rate", personalFeatures, h.User.GetAffiliateRebateRate)
+			user.POST("/aff/transfer", personalFeatures, h.User.TransferAffiliateQuota)
 			user.POST("/account-bindings/email/send-code", h.User.SendEmailBindingCode)
 			user.POST("/account-bindings/email", h.User.BindEmailIdentity)
 			user.DELETE("/account-bindings/:provider", h.User.UnbindIdentity)
@@ -137,7 +138,7 @@ func RegisterUserRoutes(
 		}
 
 		// 卡密兑换
-		redeem := authenticated.Group("/redeem")
+		redeem := authenticated.Group("/redeem", personalFeatures)
 		{
 			redeem.POST("", h.Redeem.Redeem)
 			redeem.GET("/history", h.Redeem.GetHistory)
@@ -175,7 +176,7 @@ func RegisterUserRoutes(
 }
 
 func registerCheckinUserRoutes(user *gin.RouterGroup, h *handler.CheckinHandler) {
-	checkin := user.Group("/checkin")
+	checkin := user.Group("/checkin", personalFeatures)
 	checkin.GET("", h.GetState)
 	checkin.GET("/records", h.ListMonth)
 	checkin.POST("", h.Submit)

@@ -467,6 +467,53 @@ func (_u *UserUpdate) AddRpmLimit(v int) *UserUpdate {
 	return _u
 }
 
+// SetEnterpriseID sets the "enterprise_id" field.
+func (_u *UserUpdate) SetEnterpriseID(v int64) *UserUpdate {
+	_u.mutation.ResetEnterpriseID()
+	_u.mutation.SetEnterpriseID(v)
+	return _u
+}
+
+// SetNillableEnterpriseID sets the "enterprise_id" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableEnterpriseID(v *int64) *UserUpdate {
+	if v != nil {
+		_u.SetEnterpriseID(*v)
+	}
+	return _u
+}
+
+// AddEnterpriseID adds value to the "enterprise_id" field.
+func (_u *UserUpdate) AddEnterpriseID(v int64) *UserUpdate {
+	_u.mutation.AddEnterpriseID(v)
+	return _u
+}
+
+// ClearEnterpriseID clears the value of the "enterprise_id" field.
+func (_u *UserUpdate) ClearEnterpriseID() *UserUpdate {
+	_u.mutation.ClearEnterpriseID()
+	return _u
+}
+
+// SetEnterpriseRole sets the "enterprise_role" field.
+func (_u *UserUpdate) SetEnterpriseRole(v string) *UserUpdate {
+	_u.mutation.SetEnterpriseRole(v)
+	return _u
+}
+
+// SetNillableEnterpriseRole sets the "enterprise_role" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableEnterpriseRole(v *string) *UserUpdate {
+	if v != nil {
+		_u.SetEnterpriseRole(*v)
+	}
+	return _u
+}
+
+// ClearEnterpriseRole clears the value of the "enterprise_role" field.
+func (_u *UserUpdate) ClearEnterpriseRole() *UserUpdate {
+	_u.mutation.ClearEnterpriseRole()
+	return _u
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by IDs.
 func (_u *UserUpdate) AddAPIKeyIDs(ids ...int64) *UserUpdate {
 	_u.mutation.AddAPIKeyIDs(ids...)
@@ -1142,6 +1189,21 @@ func (_u *UserUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedRpmLimit(); ok {
 		_spec.AddField(user.FieldRpmLimit, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.EnterpriseID(); ok {
+		_spec.SetField(user.FieldEnterpriseID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedEnterpriseID(); ok {
+		_spec.AddField(user.FieldEnterpriseID, field.TypeInt64, value)
+	}
+	if _u.mutation.EnterpriseIDCleared() {
+		_spec.ClearField(user.FieldEnterpriseID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.EnterpriseRole(); ok {
+		_spec.SetField(user.FieldEnterpriseRole, field.TypeString, value)
+	}
+	if _u.mutation.EnterpriseRoleCleared() {
+		_spec.ClearField(user.FieldEnterpriseRole, field.TypeString)
 	}
 	if _u.mutation.APIKeysCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -2187,6 +2249,53 @@ func (_u *UserUpdateOne) AddRpmLimit(v int) *UserUpdateOne {
 	return _u
 }
 
+// SetEnterpriseID sets the "enterprise_id" field.
+func (_u *UserUpdateOne) SetEnterpriseID(v int64) *UserUpdateOne {
+	_u.mutation.ResetEnterpriseID()
+	_u.mutation.SetEnterpriseID(v)
+	return _u
+}
+
+// SetNillableEnterpriseID sets the "enterprise_id" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableEnterpriseID(v *int64) *UserUpdateOne {
+	if v != nil {
+		_u.SetEnterpriseID(*v)
+	}
+	return _u
+}
+
+// AddEnterpriseID adds value to the "enterprise_id" field.
+func (_u *UserUpdateOne) AddEnterpriseID(v int64) *UserUpdateOne {
+	_u.mutation.AddEnterpriseID(v)
+	return _u
+}
+
+// ClearEnterpriseID clears the value of the "enterprise_id" field.
+func (_u *UserUpdateOne) ClearEnterpriseID() *UserUpdateOne {
+	_u.mutation.ClearEnterpriseID()
+	return _u
+}
+
+// SetEnterpriseRole sets the "enterprise_role" field.
+func (_u *UserUpdateOne) SetEnterpriseRole(v string) *UserUpdateOne {
+	_u.mutation.SetEnterpriseRole(v)
+	return _u
+}
+
+// SetNillableEnterpriseRole sets the "enterprise_role" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableEnterpriseRole(v *string) *UserUpdateOne {
+	if v != nil {
+		_u.SetEnterpriseRole(*v)
+	}
+	return _u
+}
+
+// ClearEnterpriseRole clears the value of the "enterprise_role" field.
+func (_u *UserUpdateOne) ClearEnterpriseRole() *UserUpdateOne {
+	_u.mutation.ClearEnterpriseRole()
+	return _u
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by IDs.
 func (_u *UserUpdateOne) AddAPIKeyIDs(ids ...int64) *UserUpdateOne {
 	_u.mutation.AddAPIKeyIDs(ids...)
@@ -2892,6 +3001,21 @@ func (_u *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) {
 	}
 	if value, ok := _u.mutation.AddedRpmLimit(); ok {
 		_spec.AddField(user.FieldRpmLimit, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.EnterpriseID(); ok {
+		_spec.SetField(user.FieldEnterpriseID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedEnterpriseID(); ok {
+		_spec.AddField(user.FieldEnterpriseID, field.TypeInt64, value)
+	}
+	if _u.mutation.EnterpriseIDCleared() {
+		_spec.ClearField(user.FieldEnterpriseID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.EnterpriseRole(); ok {
+		_spec.SetField(user.FieldEnterpriseRole, field.TypeString, value)
+	}
+	if _u.mutation.EnterpriseRoleCleared() {
+		_spec.ClearField(user.FieldEnterpriseRole, field.TypeString)
 	}
 	if _u.mutation.APIKeysCleared() {
 		edge := &sqlgraph.EdgeSpec{

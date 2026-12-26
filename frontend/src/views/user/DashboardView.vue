@@ -10,7 +10,8 @@
     </template>
     <div class="redesign">
       <div class="page">
-        <div v-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
+        <AccountDetails v-if="user?.enterprise_role === 'member'" class="w-full max-w-4xl" />
+        <div v-else-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
         <template v-else-if="stats">
           <UserDashboardQuickStart :account-id="user?.id" :stats-account-id="statsAccountId" :account-created-at="user?.created_at" :total-api-keys="stats.total_api_keys || 0" :total-requests="stats.total_requests || 0" :balance="user?.balance || 0" />
           <DashboardOverview :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" />
@@ -41,6 +42,7 @@
 <script setup lang="ts">
 import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'; import { useAuthStore } from '@/stores/auth'; import { usageAPI, type UserDashboardStats as UserStatsType } from '@/api/usage'
 import { useI18n } from 'vue-i18n'
+import AccountDetails from '@/features/enterprise/AccountDetails.vue'
 import { useDashboardCheckin } from '@/composables/useDashboardCheckin'
 import UserDashboardCheckin from '@/components/user/dashboard/UserDashboardCheckin.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'; import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
@@ -149,7 +151,7 @@ const applyDateRange = () => {
 const loadPlatformQuotas = async () => { try { const data = await getMyPlatformQuotas(); platformQuotas.value = data.platform_quotas ?? [] } catch (error) { console.warn('Failed to load platform quotas:', error); platformQuotas.value = [] } }
 const refreshAll = () => { loadStats(); loadRangeData(); loadPlatformQuotas() }
 
-onMounted(() => { refreshAll() })
+onMounted(() => { if (user.value?.enterprise_role !== 'member') refreshAll() })
 onUnmounted(() => { ++chartsSeq; ++recentSeq })
 </script>
 

@@ -97,8 +97,10 @@ func jwtAuth(
 		}
 
 		c.Set(string(ContextKeyUser), AuthSubject{
-			UserID:      user.ID,
-			Concurrency: user.Concurrency,
+			UserID:         user.ID,
+			Concurrency:    user.Concurrency,
+			EnterpriseID:   user.EnterpriseID,
+			EnterpriseRole: user.EnterpriseRole,
 		})
 		c.Set(string(ContextKeyUserRole), user.Role)
 		// Only the dedicated catalog needs these preloaded visibility fields.

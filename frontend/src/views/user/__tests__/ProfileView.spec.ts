@@ -51,7 +51,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
 function checkinDetail(status: CheckinDetails['status']): CheckinDetails {
   return {enabled:true,status,today:'2026-11-28',seconds_until_reset:3600,registered_month:'2026-11',needs_captcha:false,needs_email:false,today_amount:status==='done'?.2:null,stats:{total_days:0,total_amount:0,streak:0},month:'2026-11',month_amount:0,records:[]}
 }
-const shellStubs = { AppLayout:{template:'<div><slot name="header-actions"/><slot/></div>'},ProfileInfoCard:{template:'<div><slot/><slot name="balance-actions"/></div>'},ProfilePasswordForm:true,ProfileTotpCard:true,ProfilePasskeyCard:true,ProfileBalanceNotifyCard:true,UserDashboardCheckin:true,Icon:true }
+const shellStubs = { AccountDetails:true, AppLayout:{template:'<div><slot name="header-actions"/><slot/></div>'},ProfileInfoCard:{template:'<div><slot/><slot name="balance-actions"/></div>'},ProfilePasswordForm:true,ProfileTotpCard:true,ProfilePasskeyCard:true,ProfileBalanceNotifyCard:true,UserDashboardCheckin:true,Icon:true }
 
 enableAutoUnmount(afterEach)
 
@@ -91,6 +91,29 @@ describe('ProfileView', () => {
       oidc_oauth_enabled: true,
       oidc_oauth_provider_name: 'OIDC'
     })
+  })
+
+  it('selects the account tab when a converted owner reloads the old opening URL', async () => {
+    reactiveAuth.user = { ...reactiveAuth.user, enterprise_id: 1, enterprise_role: 'owner' }
+    route.query = { tab: 'enterprise' }
+    const wrapper = mount(ProfileView, { global: { stubs: shellStubs } })
+    await flushPromises()
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
+    expect(wrapper.text()).not.toContain('enterprise.account')
+  })
+
+  it('redirects the employee from old tabs without fetching check-in or recharge data', async () => {
+    reactiveAuth.user = { ...reactiveAuth.user, enterprise_id: 2, enterprise_role: 'member' }
+    route.query = { tab: 'recharge' }
+    const wrapper = mount(ProfileView, { global: { stubs: shellStubs } })
+    await flushPromises()
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
+    expect(wrapper.text()).not.toContain('profile.redesign.recharge')
+    expect(getCheckin).not.toHaveBeenCalled()
+    expect(getHistory).not.toHaveBeenCalled()
+    route.query = { tab: 'checkin' }
+    await flushPromises()
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
   })
 
   it('renders the simplified single-column profile shell without separate stat cards', async () => {

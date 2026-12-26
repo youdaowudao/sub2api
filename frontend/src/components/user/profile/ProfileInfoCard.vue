@@ -1,20 +1,20 @@
 <template>
-  <section data-testid="profile-overview-hero" class="card idc">
+  <section data-testid="profile-overview-hero" class="card idc" :style="user?.enterprise_role === 'member' ? { gridTemplateColumns: 'minmax(0,1fr)' } : undefined">
     <div class="id-l">
       <button :title="t('profile.redesign.changeAvatar')" type="button" class="av-lg av-btn" @click="avatarOpen = true"><img :src="avatarUrl" :alt="displayName" /></button>
       <div class="min-w-0">
-        <div class="id-name"><h2>{{ displayName }}</h2><span class="chip" :class="{ 'role-admin': user?.role === 'admin' }">{{ user?.role === 'admin' ? t('profile.administrator') : t('profile.user') }}</span><span class="chip" :class="user?.status === 'active' ? 'chip-ok' : 'chip-bad text-red-600'">{{ user?.status === 'active' ? t('common.active') : t('common.disabled') }}</span></div>
+        <div class="id-name"><h2>{{ displayName }}</h2><span class="chip">{{ t(user?.enterprise_id ? 'enterprise.business' : 'enterprise.personal') }}</span><span v-if="user?.role === 'admin'" class="chip" :class="{ 'role-admin': user?.role === 'admin' }">{{ user?.role === 'admin' ? t('profile.administrator') : t('profile.user') }}</span><span class="chip" :class="user?.status === 'active' ? 'chip-ok' : 'chip-bad text-red-600'">{{ user?.status === 'active' ? t('common.active') : t('common.disabled') }}</span></div>
         <div class="id-mail">{{ primaryEmailDisplay }}</div>
         <div v-if="sourceHints.length" class="id-hints"><span v-for="hint in sourceHints" :key="hint.key" class="chip"><Icon name="link" size="xs" />{{ hint.text }}</span></div>
       </div>
     </div>
-    <div class="bal" data-testid="profile-overview-metric-balance">
+    <div v-if="user?.enterprise_role !== 'member'" class="bal" data-testid="profile-overview-metric-balance">
       <div class="bal-l"><span class="bal-ic"><Icon name="creditCard" size="sm" /></span>{{ t('profile.accountBalance') }}</div>
       <div class="bal-amt big num"><small>¥</small>{{ formatBalance(user?.balance || 0) }}</div>
       <div class="hero-acts"><router-link v-if="canRecharge" class="btn btn-primary btn-sm" to="/purchase">{{ t('dashboard.quickStart.step2') }}</router-link><slot name="balance-actions" /></div>
     </div>
     <div class="id-facts">
-      <div class="fact" data-testid="profile-overview-metric-concurrency"><span>{{ t('profile.concurrencyLimit') }}</span><b>{{ user?.concurrency || 0 }}</b></div>
+      <div v-if="!user?.enterprise_id" class="fact" data-testid="profile-overview-metric-concurrency"><span>{{ t('profile.concurrencyLimit') }}</span><b>{{ user?.concurrency || 0 }}</b></div>
       <div class="fact" data-testid="profile-overview-metric-member-since"><span>{{ t('profile.memberSince') }}</span><b class="num">{{ memberSinceLabel }}<small v-if="memberDays !== null">{{ t('profile.redesign.joinedDays', { days: memberDays }) }}</small></b></div>
       <div v-if="contactInfo" class="fact"><span>{{ t('common.contactSupport') }}</span><b>{{ contactInfo }}<button class="copy" type="button" @click="copyToClipboard(contactInfo)">{{ t('common.copy') }}</button></b></div>
     </div>

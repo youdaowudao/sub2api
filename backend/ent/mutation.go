@@ -49624,6 +49624,9 @@ type UserMutation struct {
 	addtotal_recharged            *float64
 	rpm_limit                     *int
 	addrpm_limit                  *int
+	enterprise_id                 *int64
+	addenterprise_id              *int64
+	enterprise_role               *string
 	clearedFields                 map[string]struct{}
 	api_keys                      map[int64]struct{}
 	removedapi_keys               map[int64]struct{}
@@ -50922,6 +50925,125 @@ func (m *UserMutation) ResetRpmLimit() {
 	m.addrpm_limit = nil
 }
 
+// SetEnterpriseID sets the "enterprise_id" field.
+func (m *UserMutation) SetEnterpriseID(i int64) {
+	m.enterprise_id = &i
+	m.addenterprise_id = nil
+}
+
+// EnterpriseID returns the value of the "enterprise_id" field in the mutation.
+func (m *UserMutation) EnterpriseID() (r int64, exists bool) {
+	v := m.enterprise_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEnterpriseID returns the old "enterprise_id" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldEnterpriseID(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEnterpriseID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEnterpriseID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEnterpriseID: %w", err)
+	}
+	return oldValue.EnterpriseID, nil
+}
+
+// AddEnterpriseID adds i to the "enterprise_id" field.
+func (m *UserMutation) AddEnterpriseID(i int64) {
+	if m.addenterprise_id != nil {
+		*m.addenterprise_id += i
+	} else {
+		m.addenterprise_id = &i
+	}
+}
+
+// AddedEnterpriseID returns the value that was added to the "enterprise_id" field in this mutation.
+func (m *UserMutation) AddedEnterpriseID() (r int64, exists bool) {
+	v := m.addenterprise_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearEnterpriseID clears the value of the "enterprise_id" field.
+func (m *UserMutation) ClearEnterpriseID() {
+	m.enterprise_id = nil
+	m.addenterprise_id = nil
+	m.clearedFields[user.FieldEnterpriseID] = struct{}{}
+}
+
+// EnterpriseIDCleared returns if the "enterprise_id" field was cleared in this mutation.
+func (m *UserMutation) EnterpriseIDCleared() bool {
+	_, ok := m.clearedFields[user.FieldEnterpriseID]
+	return ok
+}
+
+// ResetEnterpriseID resets all changes to the "enterprise_id" field.
+func (m *UserMutation) ResetEnterpriseID() {
+	m.enterprise_id = nil
+	m.addenterprise_id = nil
+	delete(m.clearedFields, user.FieldEnterpriseID)
+}
+
+// SetEnterpriseRole sets the "enterprise_role" field.
+func (m *UserMutation) SetEnterpriseRole(s string) {
+	m.enterprise_role = &s
+}
+
+// EnterpriseRole returns the value of the "enterprise_role" field in the mutation.
+func (m *UserMutation) EnterpriseRole() (r string, exists bool) {
+	v := m.enterprise_role
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEnterpriseRole returns the old "enterprise_role" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldEnterpriseRole(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEnterpriseRole is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEnterpriseRole requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEnterpriseRole: %w", err)
+	}
+	return oldValue.EnterpriseRole, nil
+}
+
+// ClearEnterpriseRole clears the value of the "enterprise_role" field.
+func (m *UserMutation) ClearEnterpriseRole() {
+	m.enterprise_role = nil
+	m.clearedFields[user.FieldEnterpriseRole] = struct{}{}
+}
+
+// EnterpriseRoleCleared returns if the "enterprise_role" field was cleared in this mutation.
+func (m *UserMutation) EnterpriseRoleCleared() bool {
+	_, ok := m.clearedFields[user.FieldEnterpriseRole]
+	return ok
+}
+
+// ResetEnterpriseRole resets all changes to the "enterprise_role" field.
+func (m *UserMutation) ResetEnterpriseRole() {
+	m.enterprise_role = nil
+	delete(m.clearedFields, user.FieldEnterpriseRole)
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by ids.
 func (m *UserMutation) AddAPIKeyIDs(ids ...int64) {
 	if m.api_keys == nil {
@@ -51658,7 +51780,7 @@ func (m *UserMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserMutation) Fields() []string {
-	fields := make([]string, 0, 26)
+	fields := make([]string, 0, 28)
 	if m.created_at != nil {
 		fields = append(fields, user.FieldCreatedAt)
 	}
@@ -51737,6 +51859,12 @@ func (m *UserMutation) Fields() []string {
 	if m.rpm_limit != nil {
 		fields = append(fields, user.FieldRpmLimit)
 	}
+	if m.enterprise_id != nil {
+		fields = append(fields, user.FieldEnterpriseID)
+	}
+	if m.enterprise_role != nil {
+		fields = append(fields, user.FieldEnterpriseRole)
+	}
 	return fields
 }
 
@@ -51797,6 +51925,10 @@ func (m *UserMutation) Field(name string) (ent.Value, bool) {
 		return m.TotalRecharged()
 	case user.FieldRpmLimit:
 		return m.RpmLimit()
+	case user.FieldEnterpriseID:
+		return m.EnterpriseID()
+	case user.FieldEnterpriseRole:
+		return m.EnterpriseRole()
 	}
 	return nil, false
 }
@@ -51858,6 +51990,10 @@ func (m *UserMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldTotalRecharged(ctx)
 	case user.FieldRpmLimit:
 		return m.OldRpmLimit(ctx)
+	case user.FieldEnterpriseID:
+		return m.OldEnterpriseID(ctx)
+	case user.FieldEnterpriseRole:
+		return m.OldEnterpriseRole(ctx)
 	}
 	return nil, fmt.Errorf("unknown User field %s", name)
 }
@@ -52049,6 +52185,20 @@ func (m *UserMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetRpmLimit(v)
 		return nil
+	case user.FieldEnterpriseID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEnterpriseID(v)
+		return nil
+	case user.FieldEnterpriseRole:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEnterpriseRole(v)
+		return nil
 	}
 	return fmt.Errorf("unknown User field %s", name)
 }
@@ -52078,6 +52228,9 @@ func (m *UserMutation) AddedFields() []string {
 	if m.addrpm_limit != nil {
 		fields = append(fields, user.FieldRpmLimit)
 	}
+	if m.addenterprise_id != nil {
+		fields = append(fields, user.FieldEnterpriseID)
+	}
 	return fields
 }
 
@@ -52100,6 +52253,8 @@ func (m *UserMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedTotalRecharged()
 	case user.FieldRpmLimit:
 		return m.AddedRpmLimit()
+	case user.FieldEnterpriseID:
+		return m.AddedEnterpriseID()
 	}
 	return nil, false
 }
@@ -52158,6 +52313,13 @@ func (m *UserMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddRpmLimit(v)
 		return nil
+	case user.FieldEnterpriseID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddEnterpriseID(v)
+		return nil
 	}
 	return fmt.Errorf("unknown User numeric field %s", name)
 }
@@ -52183,6 +52345,12 @@ func (m *UserMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(user.FieldBalanceNotifyThreshold) {
 		fields = append(fields, user.FieldBalanceNotifyThreshold)
+	}
+	if m.FieldCleared(user.FieldEnterpriseID) {
+		fields = append(fields, user.FieldEnterpriseID)
+	}
+	if m.FieldCleared(user.FieldEnterpriseRole) {
+		fields = append(fields, user.FieldEnterpriseRole)
 	}
 	return fields
 }
@@ -52215,6 +52383,12 @@ func (m *UserMutation) ClearField(name string) error {
 		return nil
 	case user.FieldBalanceNotifyThreshold:
 		m.ClearBalanceNotifyThreshold()
+		return nil
+	case user.FieldEnterpriseID:
+		m.ClearEnterpriseID()
+		return nil
+	case user.FieldEnterpriseRole:
+		m.ClearEnterpriseRole()
 		return nil
 	}
 	return fmt.Errorf("unknown User nullable field %s", name)
@@ -52301,6 +52475,12 @@ func (m *UserMutation) ResetField(name string) error {
 		return nil
 	case user.FieldRpmLimit:
 		m.ResetRpmLimit()
+		return nil
+	case user.FieldEnterpriseID:
+		m.ResetEnterpriseID()
+		return nil
+	case user.FieldEnterpriseRole:
+		m.ResetEnterpriseRole()
 		return nil
 	}
 	return fmt.Errorf("unknown User field %s", name)

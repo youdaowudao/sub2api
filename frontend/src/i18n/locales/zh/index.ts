@@ -9,8 +9,10 @@ import admin from './admin'
 import checkin from './checkin'
 import misc from './misc'
 import videoSpecs from './videoSpecs'
+import enterprise from './enterprise'
 
 export default {
+  enterprise,
   videoSpecs,
   adminAccessKeys,
   mcp,

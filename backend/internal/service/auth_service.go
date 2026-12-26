@@ -179,8 +179,12 @@ func (s *AuthService) Register(ctx context.Context, email, password string) (str
 
 // RegisterWithVerification 用户注册（支持邮件验证、优惠码、邀请码和邀请返利码），返回token和用户。
 func (s *AuthService) RegisterWithVerification(ctx context.Context, email, password, verifyCode, promoCode, invitationCode, affiliateCode string, captcha ...OAuthRegistrationCaptcha) (string, *User, error) {
+	return s.RegisterEmail(ctx, email, password, verifyCode, promoCode, invitationCode, affiliateCode, "", oauthCaptchaInput(captcha))
+}
+
+func (s *AuthService) RegisterEmail(ctx context.Context, email, password, verifyCode, promoCode, invitationCode, affiliateCode, enterpriseCode string, input OAuthRegistrationCaptcha) (string, *User, error) {
 	// 检查是否开放注册（默认关闭：settingService 未配置时不允许注册）
-	input := oauthCaptchaInput(captcha)
+
 	policy, err := s.registrationPolicyForAttempt(ctx, input, "", false)
 	if err != nil {
 		return "", nil, err
@@ -214,6 +218,13 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		invitationRedeemCode = redeemCode
 	}
 
+	var enterpriseID int64
+	if enterpriseCode != "" {
+		enterpriseID, _, err = s.CheckEnterpriseInvitation(ctx, enterpriseCode)
+		if err != nil {
+			return "", nil, err
+		}
+	}
 	attempt, err := s.prepareRegistration(ctx, policy, network, email, verifyCode, input, registrationOrdinary)
 	if err != nil {
 		return "", nil, err
@@ -239,7 +250,14 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 	}
 
 	grantPlan := s.resolveSignupGrantPlan(ctx, "email")
-	forkSignupNote := s.applyForkEmailSignupFilter(ctx, email, &grantPlan)
+	var forkSignupNote string
+	if enterpriseID == 0 {
+		forkSignupNote = s.applyForkEmailSignupFilter(ctx, email, &grantPlan)
+	} else {
+		// Preserve the platform limits and account defaults, but skip personal gifts.
+		grantPlan.Balance = 0
+		grantPlan.Subscriptions = nil
+	}
 
 	// 新用户默认 RPM（0 = 不限制）。注册时写入，后续作为用户级兜底。
 	var defaultRPMLimit int
@@ -259,7 +277,11 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		Status:       StatusActive,
 	}
 
-	if err := s.createUserAndClaimInvitation(attempt.creationContext(ctx), user, invitationRedeemCode); err != nil {
+	if enterpriseID > 0 {
+		user.EnterpriseID = enterpriseID
+		user.EnterpriseRole = EnterpriseMember
+	}
+	if err := s.createUserAndClaimInvitation(attempt.creationContext(ctx), user, invitationRedeemCode, enterpriseCode); err != nil {
 		if errors.Is(err, ErrRegistrationVerificationRequired) || errors.Is(err, ErrRegistrationVerificationUnavailable) {
 			return "", nil, s.registrationCreationError(attempt, err)
 		}
@@ -269,6 +291,8 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 			return "", nil, ErrEmailExists
 		case errors.Is(err, ErrEmailDomainRegistrationLimit):
 			return "", nil, ErrEmailDomainRegistrationLimit
+		case errors.Is(err, ErrEnterpriseInvitation), errors.Is(err, ErrEnterpriseCapacity):
+			return "", nil, err
 		case errors.Is(err, ErrInvitationCodeInvalid):
 			return "", nil, ErrInvitationCodeInvalid
 		default:
@@ -280,7 +304,7 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 	s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
 	// snapshot user × platform quota（fail-open）
 	_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
-	if s.affiliateService != nil {
+	if enterpriseID == 0 && s.affiliateService != nil {
 		if _, err := s.affiliateService.EnsureUserAffiliate(ctx, user.ID); err != nil {
 			logger.LegacyPrintf("service.auth", "[Auth] Failed to initialize affiliate profile for user %d: %v", user.ID, err)
 		}
@@ -295,7 +319,7 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 	// 邀请码占用已由 createUserAndClaimInvitation 在“用户创建 + 邀请码占用”的
 	// 同一个数据库事务内原子完成（一次性约束，见函数注释），此处不再单独标记。
 	// 应用优惠码（如果提供且功能已启用）
-	if promoCode != "" && s.promoService != nil && s.settingService != nil && s.settingService.IsPromoCodeEnabled(ctx) {
+	if enterpriseID == 0 && promoCode != "" && s.promoService != nil && s.settingService != nil && s.settingService.IsPromoCodeEnabled(ctx) {
 		if err := s.promoService.ApplyPromoCode(ctx, user.ID, promoCode); err != nil {
 			// 优惠码应用失败不影响注册，只记录日志
 			logger.LegacyPrintf("service.auth", "[Auth] Failed to apply promo code for user %d: %v", user.ID, err)
@@ -1399,10 +1423,28 @@ func (s *AuthService) createUserWithRegistrationEmailGuard(ctx context.Context, 
 //
 // 无邀请码时保持原单次创建路径（不开事务）；entClient 缺失的异常配置下退化为顺序执行，
 // 并发正确性仍由 Use 的条件更新兜底（可能产生孤儿用户，但不会放行第二个注册）。
-func (s *AuthService) createUserAndClaimInvitation(ctx context.Context, user *User, invitation *RedeemCode) error {
+func (s *AuthService) createUserAndClaimInvitation(ctx context.Context, user *User, invitation *RedeemCode, enterpriseCode string) error {
+	var enterprise EnterpriseRepository
+	if enterpriseCode != "" {
+		var ok bool
+		enterprise, ok = s.userRepo.(EnterpriseRepository)
+		if !ok || s.entClient == nil || user.EnterpriseID == 0 {
+			return ErrServiceUnavailable
+		}
+	}
 	commitUser := func(execCtx context.Context) error {
+		if enterprise != nil {
+			if err := enterprise.LockEnterprise(execCtx, user.EnterpriseID); err != nil {
+				return err
+			}
+		}
 		if err := s.createUserWithRegistrationEmailGuard(execCtx, user); err != nil {
 			return err
+		}
+		if enterprise != nil {
+			if err := enterprise.ClaimEnterpriseInvitation(execCtx, user.EnterpriseID, enterpriseCode, user.ID); err != nil {
+				return err
+			}
 		}
 		if invitation == nil {
 			return nil
@@ -1420,7 +1462,7 @@ func (s *AuthService) createUserAndClaimInvitation(ctx context.Context, user *Us
 		return nil
 	}
 
-	if invitation == nil {
+	if invitation == nil && enterprise == nil {
 		return commitUser(ctx)
 	}
 	if s.entClient == nil {

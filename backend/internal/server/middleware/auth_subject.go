@@ -5,8 +5,10 @@ import "github.com/gin-gonic/gin"
 // AuthSubject is the minimal authenticated identity stored in gin context.
 // Decision: {UserID int64, Concurrency int}
 type AuthSubject struct {
-	UserID      int64
-	Concurrency int
+	UserID         int64
+	Concurrency    int
+	EnterpriseID   int64
+	EnterpriseRole string
 }
 
 func GetAuthSubjectFromContext(c *gin.Context) (AuthSubject, bool) {

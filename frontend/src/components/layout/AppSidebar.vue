@@ -751,8 +751,10 @@ function channelNavItems(): NavItem[] {
 // 条目顺序：首页 → 密钥 → 用量 → 可用渠道 → 渠道状态 → 订阅/支付 → 兑换/资料。
 // 可用渠道紧挨渠道状态之上，让用户"先看自己能用什么、再看对应状态"。
 function buildSelfNavItems(): NavItem[] {
-  return [
+  const items: NavItem[] = [
     { path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
+    ...(authStore.user?.enterprise_role === 'owner' || authStore.user?.enterprise_role === 'admin'
+      ? [{ path: '/enterprise', label: t('enterprise.enterprise'), icon: UsersIcon }] : []),
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
     { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/my-videos', label: t('nav.myVideos'), icon: OrderListIcon },
@@ -773,6 +775,7 @@ function buildSelfNavItems(): NavItem[] {
     })),
     ...pluginEntries.forMount('user').map((entry): NavItem => ({ path: pluginEntryPath(entry), label: entry.label, icon: PluginIcon })),
   ]
+  return items.filter(item => authStore.user?.enterprise_role !== 'member' || !['/purchase', '/orders', '/affiliate', '/redeem'].includes(item.path))
 }
 
 // finalizeNav 合并三重过滤：featureFlag 过滤 + simple 模式过滤。

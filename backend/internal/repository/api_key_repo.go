@@ -981,6 +981,12 @@ func userEntityToService(u *dbent.User) *service.User {
 	if u.BalanceNotifyExtraEmails != "" && u.BalanceNotifyExtraEmails != "[]" {
 		out.BalanceNotifyExtraEmails = service.ParseNotifyEmails(u.BalanceNotifyExtraEmails)
 	}
+	if u.EnterpriseID != nil {
+		out.EnterpriseID = *u.EnterpriseID
+	}
+	if u.EnterpriseRole != nil {
+		out.EnterpriseRole = *u.EnterpriseRole
+	}
 	return out
 }
 

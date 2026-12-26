@@ -48,6 +48,7 @@ func NewAuthHandler(cfg *config.Config, authService *service.AuthService, userSe
 
 // RegisterRequest represents the registration request payload
 type RegisterRequest struct {
+	EnterpriseInvitation  string `json:"enterprise_invitation"`
 	Email                 string `json:"email" binding:"required,email"`
 	Password              string `json:"password" binding:"required,min=6"`
 	VerifyCode            string `json:"verify_code"`
@@ -194,7 +195,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	_, user, err := h.authService.RegisterWithVerification(
+	_, user, err := h.authService.RegisterEmail(
 		h.registrationContext(c),
 		req.Email,
 		req.Password,
@@ -202,6 +203,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		req.PromoCode,
 		req.InvitationCode,
 		req.AffCode,
+		req.EnterpriseInvitation,
 		service.OAuthRegistrationCaptcha{Proof: proof, RemoteIP: ip.GetClientIP(c)},
 	)
 	if err != nil {

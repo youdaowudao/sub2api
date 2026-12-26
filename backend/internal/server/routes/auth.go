@@ -28,6 +28,9 @@ func RegisterAuthRoutes(
 	// 公开接口
 	auth := v1.Group("/auth")
 	auth.Use(servermiddleware.BackendModeAuthGuard(settingService))
+	// Public invitation preflight has no side effects. Keep the code in
+	// the request body and outside the general request audit.
+	auth.POST("/enterprise/invitation", panelRateLimiter.PublicIP(), h.Auth.CheckEnterpriseInvitation)
 	// 认证事件（登录/注册/2FA/token 刷新失败）入审计
 	auth.Use(gin.HandlerFunc(auditLog))
 	{
