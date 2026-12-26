@@ -8,11 +8,12 @@ type NavigationGuard = (
 
 const routerHarness = vi.hoisted(() => ({
   guard: null as NavigationGuard | null,
-  routes: [] as Array<{ path: string; meta?: Record<string, unknown> }>,
+  routes: [] as Array<{ path: string; name?: string; meta?: Record<string, unknown> }>,
 }))
 
 const authStore = vi.hoisted(() => ({
   checkAuth: vi.fn(),
+  user: { enterprise_role: '' },
   isAuthenticated: true,
   isAdmin: false,
   isSimpleMode: false,
@@ -93,7 +94,7 @@ function runGuard(meta: Record<string, unknown>, path: string) {
     {
       path,
       fullPath: path,
-      name: 'FeatureRoute',
+      name: routerHarness.routes.find(route => route.path === path.replace(/\/$/, '').toLowerCase())?.name ?? 'FeatureRoute',
       params: {},
       meta: { requiresAuth: true, ...meta },
     },
@@ -109,12 +110,27 @@ describe('feature route guard', () => {
   })
 
   beforeEach(() => {
+    authStore.user.enterprise_role = ''
     authStore.isAuthenticated = true
     authStore.isAdmin = false
     authStore.isSimpleMode = false
     appStore.publicSettingsLoaded = false
     appStore.cachedPublicSettings = null
     appStore.fetchPublicSettings.mockReset()
+  })
+
+  it.each([
+    ['member', '/enterprise/', '/profile'],
+    ['', '/Enterprise', '/profile'],
+    ['member', '/purchase/', '/dashboard'],
+    ['member', '/orders/', '/dashboard'],
+    ['member', '/affiliate/', '/dashboard'],
+    ['member', '/redeem/', '/dashboard'],
+  ])('redirects %s from %s by matched route', async (role, path, redirect) => {
+    authStore.user.enterprise_role = role
+    const { navigation, next } = runGuard({}, path)
+    await navigation
+    expect(next).toHaveBeenCalledWith(redirect)
   })
 
   it('waits for the first public-settings request before deciding payment access', async () => {

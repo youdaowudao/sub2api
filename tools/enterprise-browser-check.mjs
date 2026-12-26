@@ -77,6 +77,16 @@ async function run({ scenario, evaluate, screenshot, results, click }) {
         assert.ok(measurements.text.includes(rows[3].email))
         assert.ok(!measurements.text.includes('旧公司名'))
       }
+      if (id === 'opening-mobile') {
+        assert.ok(await evaluate(`(() => {
+          const selected = document.querySelector('[role=tab][aria-selected=true]')
+          const bounds = selected.getBoundingClientRect()
+          const bar = selected.parentElement.getBoundingClientRect()
+          return selected.textContent.includes('企业账号') && bounds.left >= bar.left - 1 && bounds.right <= bar.right + 1
+        })()`), 'Active tab outside visible bounds')
+      }
+      if (id === 'usage-mobile') assert.equal(await evaluate("document.querySelectorAll('th')[3].textContent"), '用量')
+      if (id === 'administrator') assert.equal(await evaluate("!!document.querySelector('[data-tour=header-balance]')"), false)
       const image = await screenshot(id)
       results.push({ id, status: 'passed', measurements, screenshot: image })
     }, viewport)

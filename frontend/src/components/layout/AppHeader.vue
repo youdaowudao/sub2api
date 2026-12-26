@@ -68,7 +68,7 @@
 
         <!-- Balance Display -->
         <div
-          v-if="user && user.enterprise_role !== 'member'"
+          v-if="showBalance"
           data-tour="header-balance"
           class="group relative hidden items-center gap-2 rounded-xl bg-primary-50 px-3 py-1.5 dark:bg-primary-900/20 sm:flex"
         >
@@ -155,7 +155,7 @@
               </div>
 
               <!-- Balance (mobile only) -->
-              <div v-if="user.enterprise_role !== 'member'" data-tour="header-balance-mobile" class="border-b border-gray-100 px-4 py-2 dark:border-dark-700 sm:hidden">
+              <div v-if="showBalance" data-tour="header-balance-mobile" class="border-b border-gray-100 px-4 py-2 dark:border-dark-700 sm:hidden">
                 <div class="text-xs text-gray-500 dark:text-dark-400">
                   {{ t('common.balance') }}
                 </div>
@@ -308,6 +308,8 @@ const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
 
 const user = computed(() => authStore.user)
+const showBalance = computed(() => !!user.value && user.value.enterprise_role !== 'member'
+  && !(route.name === 'Enterprise' && user.value.enterprise_role === 'admin'))
 const canvasItems = computed(() => (appStore.cachedPublicSettings?.custom_menu_items ?? [])
   .filter((item) => canvasMenuMode(item, BUILTIN_QUICK_START_MENU_ID) === 'canvas'))
 const hasCanvas = computed(() => authStore.isAuthenticated && canvasItems.value.length > 0)

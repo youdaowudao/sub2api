@@ -34,6 +34,8 @@
 }
 .dark .ent-row { border-color: rgb(51 65 85); }
 button.ent-row:hover .ent-link { text-decoration: underline; }
+.ent-usage-row { display: grid; grid-template-columns: 1fr auto 1fr; }
+.ent-usage-row .ent-link { text-align: right; }
 .ent-link { color: rgb(var(--p600)); font-size: .875rem; font-weight: 500; }
 .dark .ent-link { color: rgb(var(--p400)); }
 .ent-sub, .ent-empty { color: rgb(100 116 139); font-size: .875rem; line-height: 1.6; }

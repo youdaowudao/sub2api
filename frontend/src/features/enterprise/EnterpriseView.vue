@@ -96,7 +96,7 @@ async function saveName() {
       <!-- 公司停用、本人受限和登录验证待补设的提示位 -->
       <div role="status" class="empty:hidden" data-enterprise-notices></div>
       <div class="enterprise-nav">
-        <UTabs :items="tabs" :model-value="active" :ui="{ list: 'overflow-x-auto whitespace-nowrap', trigger: 'shrink-0' }" @update:model-value="select" />
+        <UTabs :items="tabs" :model-value="active" :ui="{ list: 'overflow-x-auto whitespace-nowrap scrollbar-hide', trigger: 'shrink-0' }" @update:model-value="select" />
       </div>
       <MembersPanel v-if="active === 'members'" :key="auth.user?.id" @company="company = $event" />
       <PreviewPanels v-else-if="active === 'finance' || active === 'usage'" :section="active" :period="period" />
@@ -144,7 +144,7 @@ async function saveName() {
             </select>
           </div>
           <div class="ent-sub">{{ t('enterprise.usagePending') }}</div>
-          <button v-for="role in roles" :key="role" class="ent-row" @click="select('usage',role)">
+          <button v-for="role in roles" :key="role" class="ent-row ent-usage-row" @click="select('usage',role)">
             <span>{{ t('enterprise.' + role) }}</span>
             <span>—</span>
             <span class="ent-link">{{ t('enterprise.details') }} →</span>
@@ -154,7 +154,7 @@ async function saveName() {
       <template v-else>
         <section class="ent-card space-y-5">
           <div class="ent-heading">
-            <h3>{{ t('enterprise.company') }}</h3>
+            <h3>{{ t('enterprise.companyDetails') }}</h3>
             <UButton v-if="info.self.role === 'owner'" color="neutral" variant="outline" :label="t('enterprise.nameChange')" @click="name = info.name; issue = ''; rename = true" />
           </div>
           <div class="ent-row"><span>{{ t('enterprise.company') }}</span><b class="[overflow-wrap:anywhere]">{{ info.name }}</b></div>

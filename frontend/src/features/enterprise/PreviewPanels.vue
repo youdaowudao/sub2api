@@ -14,7 +14,7 @@ const finance = [
   { title: 'invoice', fields: ['source', 'title', 'tax', 'fee', 'review', 'invoiceHistory'] },
   { title: 'transfer', fields: ['payment', 'credit', 'reference'] },
 ]
-const usageColumns = ['time', 'person', 'model', 'usage', 'cost']
+const usageColumns = ['time', 'person', 'model', 'usageAmount', 'cost']
 const role = computed(() => ['owner', 'admin', 'member'].find(key => key === route.query.role))
 </script>
 

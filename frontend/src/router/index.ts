@@ -1017,11 +1017,11 @@ router.beforeEach(async (to, _from, next) => {
 
   // Check admin requirement
   const companyRole = authStore.user?.enterprise_role
-  if (to.path === '/enterprise' && companyRole !== 'owner' && companyRole !== 'admin') {
+  if (to.name === 'Enterprise' && companyRole !== 'owner' && companyRole !== 'admin') {
     next('/profile')
     return
   }
-  if (companyRole === 'member' && ['/purchase', '/orders', '/affiliate', '/redeem'].includes(to.path)) {
+  if (companyRole === 'member' && ['PurchaseSubscription', 'OrderList', 'Affiliate', 'Redeem'].includes(String(to.name))) {
     next('/dashboard')
     return
   }

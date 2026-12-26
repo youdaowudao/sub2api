@@ -16,7 +16,7 @@ const { oldUrl, oldDraft, replay } = vi.hoisted(() => {
   return { oldUrl, oldDraft, replay: vi.fn() }
 })
 
-const auth = reactive({ isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 7, role: 'user', name: 'Fixture' } })
+const auth = reactive({ isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 7, role: 'user', name: 'Fixture', enterprise_role: '' } })
 const app = reactive({ contactInfo: '', docUrl: '', cachedPublicSettings: { custom_menu_items: [] as { id: string; label: string; url: string; visibility: string }[] } })
 vi.mock('@/stores', () => ({ useAppStore: () => app, useAuthStore: () => auth, useOnboardingStore: () => ({ replay }) }))
 vi.mock('@/stores/adminSettings', () => ({ useAdminSettingsStore: () => ({ customMenuItems: [] }) }))
@@ -27,6 +27,7 @@ vi.mock('vue-i18n', async importOriginal => ({ ...await importOriginal<typeof im
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   auth.user.role = 'user'
+  auth.user.enterprise_role = ''
   auth.isAdmin = false
   auth.isSimpleMode = false
   app.cachedPublicSettings.custom_menu_items = []
@@ -38,15 +39,33 @@ afterAll(() => {
   else localStorage.setItem('s2o:configuration-preview:v1', oldDraft)
 })
 
-async function mountHeader() {
-  const router = createRouter({ history: createMemoryHistory(), routes: ['/keys', '/profile', '/login'].map(path => ({
-    path, component: { template: '<div />' },
+async function mountHeader(path = '/keys') {
+  const router = createRouter({ history: createMemoryHistory(), routes: ['/keys', '/profile', '/login', '/enterprise'].map(path => ({
+    path, name: path === '/enterprise' ? 'Enterprise' : undefined, component: { template: '<div />' },
   })) })
-  await router.push('/keys')
+  await router.push(path)
   return mount(AppHeader, { global: { plugins: [router], mocks: { $t: (key: string) => key }, stubs: {
     Icon: true, LocaleSwitcher: true, AnnouncementBell: true, SubscriptionProgressMini: true,
   } } })
 }
+
+describe('Header balance for enterprise accounts', () => {
+  it.each([
+    { role: 'owner', path: '/enterprise', visible: true },
+    { role: 'admin', path: '/enterprise', visible: false },
+    { role: 'admin', path: '/enterprise/?tab=members', visible: false },
+    { role: 'admin', path: '/Enterprise', visible: false },
+    { role: 'admin', path: '/profile', visible: true },
+    { role: 'member', path: '/profile', visible: false },
+    { role: '', path: '/profile', visible: true },
+  ])('shows the personal balance for $role on $path: $visible', async ({ role, path, visible }) => {
+    auth.user.enterprise_role = role
+    const wrapper = await mountHeader(path)
+    expect(wrapper.find('[data-tour="header-balance"]').exists()).toBe(visible)
+    await wrapper.get('[data-tour="header-user-menu"]').trigger('click')
+    expect(wrapper.find('[data-tour="header-balance-mobile"]').exists()).toBe(visible)
+  })
+})
 
 describe('Header canvas and administrator guide', () => {
   it.each([

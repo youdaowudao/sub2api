@@ -10,7 +10,7 @@
             <button v-if="checkin.enabled" type="button" class="btn btn-sec btn-sm bal-ci" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="checkinDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="activateCheckin"><Icon :name="checkin.details?.status === 'done' ? 'check' : 'calendar'" size="sm" />{{ checkin.details?.status === 'done' ? t('profile.redesign.todaySigned') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</button>
           </template>
           <AccountDetails v-if="user?.enterprise_id" />
-          <div class="tabs" role="tablist">
+          <div ref="tabBar" class="tabs" role="tablist">
             <button v-for="tab in tabList" :key="tab" type="button" role="tab" :class="{ on: activeTab === tab }" :aria-selected="activeTab === tab" @click="selectTab(tab)">{{ tab === 'enterprise' ? t('enterprise.account') : t('profile.redesign.'+tab) }}<span v-if="tab === 'recharge' && rechargeCount !== null" class="cnt">{{ rechargeCount }}</span></button>
           </div>
           <div v-if="!activeTab" class="flex justify-center py-12"><LoadingSpinner /></div>
@@ -61,6 +61,11 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const activeTab = ref<ProfileTab | null>(null)
+const tabBar = ref<HTMLElement>()
+watch(activeTab, () => {
+  const selected = tabBar.value?.querySelector<HTMLElement>('[aria-selected="true"]')
+  selected?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+}, { flush: 'post' })
 const settingsReady = ref(false)
 const checkin = reactive(useDashboardCheckin())
 const checkinCard = ref<InstanceType<typeof UserDashboardCheckin> | null>(null)
