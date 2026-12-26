@@ -705,6 +705,7 @@ const (
 	SettingKeyGeminiImageResponseReadMaxMiB         = "gemini_image_response_read_max_mib"
 	SettingKeyOpenAINativeTPMStreamRecoveryEnabled  = "openai_native_tpm_stream_recovery_enabled"
 	SettingKeyOpenAIResponsesHistoryFailoverEnabled = "openai_responses_history_failover_enabled"
+	SettingKeyOpenAIStreamDiagnosticsUntil          = "openai_stream_diagnostics_until"
 	OpenAITTFTModeSemantic                          = "semantic"
 	OpenAITTFTModeVisible                           = "visible"
 	// SettingKeyEnableFingerprintUnification 是否统一 OAuth 账号的 X-Stainless-* 指纹头（默认 true）

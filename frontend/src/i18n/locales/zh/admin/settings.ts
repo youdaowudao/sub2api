@@ -104,12 +104,23 @@ export default {
         general: '通用设置',
         agreement: '登录条款',
         features: '功能开关',
+        diagnostics: '日志与诊断',
         security: '安全与认证',
         users: '用户默认值',
         gateway: '网关服务',
         email: '邮件设置',
         backup: '数据备份',
         payment: '支付设置',
+      },
+      diagnostics: {
+        title: '临时排查',
+        label: '记录流式回答失败原因',
+        hint: '开启并保存后，主站会连续记录 7 天，可随时提前关闭。仅当 OpenAI 流式回答被判定已输出后又失败，才在原有运维错误详情中补充消息类型和写入状态。新增记录不含对话内容。',
+        until: '将在 {time} 自动关闭（本地时间）',
+        monitoringOff: '运维监控已关闭，当前无法记录诊断结果。',
+        unsupported: '当前主站版本暂不支持此开关。',
+        pending: '保存后生效',
+        unconfirmed: '未能确认诊断开关的保存结果，请刷新页面核对。',
       },
       features: {
         cacheHitRate: {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -317,6 +318,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		GeminiImageResponseReadMaxMiB:                          settings.GeminiImageResponseReadMaxMiB,
 		OpenAINativeTPMStreamRecoveryEnabled:                   settings.OpenAINativeTPMStreamRecoveryEnabled,
 		OpenAIResponsesHistoryFailoverEnabled:                  settings.OpenAIResponsesHistoryFailoverEnabled,
+		OpenAIStreamDiagnosticsUntil:                           settings.OpenAIStreamDiagnosticsUntil,
+		OpenAIStreamDiagnosticsServerTime:                      time.Now().UnixMilli(),
 		EnableFingerprintUnification:                           settings.EnableFingerprintUnification,
 		EnableMetadataPassthrough:                              settings.EnableMetadataPassthrough,
 		EnableCCHSigning:                                       settings.EnableCCHSigning,

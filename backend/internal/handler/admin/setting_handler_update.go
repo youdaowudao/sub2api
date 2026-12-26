@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -261,6 +262,7 @@ type UpdateSettingsRequest struct {
 	GeminiImageResponseReadMaxMiB          *int    `json:"gemini_image_response_read_max_mib"`
 	OpenAINativeTPMStreamRecoveryEnabled   *bool   `json:"openai_native_tpm_stream_recovery_enabled"`
 	OpenAIResponsesHistoryFailoverEnabled  *bool   `json:"openai_responses_history_failover_enabled"`
+	OpenAIStreamDiagnosticsEnabled         *bool   `json:"openai_stream_diagnostics_enabled"`
 	EnableFingerprintUnification           *bool   `json:"enable_fingerprint_unification"`
 	EnableMetadataPassthrough              *bool   `json:"enable_metadata_passthrough"`
 	EnableCCHSigning                       *bool   `json:"enable_cch_signing"`
@@ -2307,6 +2309,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		},
 		ForceEmailOnThirdPartySignup: boolValueOrDefault(req.ForceEmailOnThirdPartySignup, previousAuthSourceDefaults.ForceEmailOnThirdPartySignup),
 	}
+	settings.OpenAIStreamDiagnosticsUntil = previousSettings.OpenAIStreamDiagnosticsUntil
+	if req.OpenAIStreamDiagnosticsEnabled != nil {
+		settings.SetOpenAIStreamDiagnostics(*req.OpenAIStreamDiagnosticsEnabled)
+	}
 	if err := h.settingService.UpdateSettingsWithAuthSourceDefaultsOmitting(c.Request.Context(), settings, authSourceDefaults, omitted, previousSettings); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -2569,6 +2575,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		GeminiImageResponseReadMaxMiB:                          updatedSettings.GeminiImageResponseReadMaxMiB,
 		OpenAINativeTPMStreamRecoveryEnabled:                   updatedSettings.OpenAINativeTPMStreamRecoveryEnabled,
 		OpenAIResponsesHistoryFailoverEnabled:                  updatedSettings.OpenAIResponsesHistoryFailoverEnabled,
+		OpenAIStreamDiagnosticsUntil:                           updatedSettings.OpenAIStreamDiagnosticsUntil,
+		OpenAIStreamDiagnosticsServerTime:                      time.Now().UnixMilli(),
 		OpenAIWSNewAccountDefaultMode:                          updatedSettings.OpenAIWSNewAccountDefaultMode,
 		EnableMetadataPassthrough:                              updatedSettings.EnableMetadataPassthrough,
 		EnableCCHSigning:                                       updatedSettings.EnableCCHSigning,

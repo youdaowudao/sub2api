@@ -495,6 +495,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.GeminiImageResponseReadMaxMiB != after.GeminiImageResponseReadMaxMiB {
 		changed = append(changed, service.SettingKeyGeminiImageResponseReadMaxMiB)
 	}
+	if before.OpenAIStreamDiagnosticsUntil != after.OpenAIStreamDiagnosticsUntil {
+		changed = append(changed, service.SettingKeyOpenAIStreamDiagnosticsUntil)
+	}
 	if before.OpenAIResponsesHistoryFailoverEnabled != after.OpenAIResponsesHistoryFailoverEnabled {
 		changed = append(changed, service.SettingKeyOpenAIResponsesHistoryFailoverEnabled)
 	}

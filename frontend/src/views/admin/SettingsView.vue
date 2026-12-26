@@ -8195,6 +8195,42 @@
 
         </div><!-- /Tab: Features -->
 
+        <div v-show="activeTab === 'diagnostics'" class="card">
+          <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+            <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+              {{ t("admin.settings.diagnostics.title") }}
+            </h2>
+          </div>
+          <div class="flex items-start justify-between gap-5 px-6 py-5">
+            <div>
+              <label for="stream-diagnostics" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                {{ t("admin.settings.diagnostics.label") }}
+              </label>
+              <p class="mt-1 max-w-2xl text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.diagnostics.hint") }}
+              </p>
+              <p v-if="diagnosticsUntil === null" class="mt-2 text-sm text-amber-600 dark:text-amber-400">
+                {{ t("admin.settings.diagnostics.unsupported") }}
+              </p>
+              <p v-else-if="!form.ops_monitoring_enabled" class="mt-2 text-sm text-amber-600 dark:text-amber-400">
+                {{ t("admin.settings.diagnostics.monitoringOff") }}
+              </p>
+              <p v-if="diagnosticsChanged" role="status" class="mt-2 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.diagnostics.pending") }}
+              </p>
+              <p v-else-if="diagnosticsUntil" role="status" class="mt-2 text-sm font-medium text-primary-700 dark:text-primary-300">
+                {{ t("admin.settings.diagnostics.until", { time: new Date(diagnosticsUntil).toLocaleString(locale) }) }}
+              </p>
+            </div>
+            <Toggle
+              id="stream-diagnostics"
+              v-model="diagnosticsEnabled"
+              :disabled="diagnosticsUntil === null || loading || loadFailed || saving || (!form.ops_monitoring_enabled && !diagnosticsUntil)"
+              data-testid="stream-diagnostics-toggle"
+            />
+          </div>
+        </div>
+
         <!-- Tab: Email -->
         <!-- Tab: Payment -->
         <div v-show="activeTab === 'payment'" class="space-y-6">
@@ -9300,7 +9336,7 @@ import { adminCheckinAPI, type CheckinConfigSnapshot } from '@/api/admin/checkin
 import type { CaptchaScene, CaptchaScenePolicy } from '@/utils/captchaScenes';
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
 import { buildAdminGroupSelectOptions, supportsDSH } from '@/utils/groupDisplay'
-import { ref, reactive, computed, onMounted, watch } from "vue";
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
 import { adminAPI } from "@/api";
@@ -9439,6 +9475,7 @@ type SettingsTab =
   | "general"
   | "agreement"
   | "features"
+  | "diagnostics"
   | "security"
   | "users"
   | "gateway"
@@ -9451,6 +9488,7 @@ const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
   { key: "agreement" as SettingsTab, icon: "document" as const },
   { key: "features" as SettingsTab, icon: "bolt" as const },
+  { key: "diagnostics" as SettingsTab, icon: "search" as const },
   { key: "security" as SettingsTab, icon: "shield" as const },
   { key: "users" as SettingsTab, icon: "user" as const },
   { key: "gateway" as SettingsTab, icon: "server" as const },
@@ -9518,6 +9556,34 @@ const nativeTPMRecoverySupported = ref(false);
 const nativeTPMRecoverySaveUnconfirmed = ref(false);
 const historyFailoverSupported = ref(false);
 const historyFailoverSaveUnconfirmed = ref(false);
+
+const diagnosticsUntil = ref<number | null>(null);
+const diagnosticsEnabled = ref(false);
+const diagnosticsChanged = computed(() =>
+  diagnosticsUntil.value !== null && diagnosticsEnabled.value !== (diagnosticsUntil.value > 0)
+);
+let diagnosticsTimer: ReturnType<typeof setTimeout> | undefined;
+onUnmounted(() => clearTimeout(diagnosticsTimer));
+
+function syncStreamDiagnostics(settings: SystemSettings) {
+  clearTimeout(diagnosticsTimer);
+  const until = settings.openai_stream_diagnostics_until;
+  const now = settings.openai_stream_diagnostics_server_time;
+  if (typeof until !== "number" || typeof now !== "number") {
+    diagnosticsUntil.value = null;
+    diagnosticsEnabled.value = false;
+    return;
+  }
+  // The server enforces expiry. This timer only updates an open settings page.
+  diagnosticsEnabled.value = until > now;
+  diagnosticsUntil.value = diagnosticsEnabled.value ? until : 0;
+  if (diagnosticsEnabled.value) {
+    diagnosticsTimer = setTimeout(() => {
+      diagnosticsUntil.value = 0;
+      diagnosticsEnabled.value = false;
+    }, until - now);
+  }
+}
 const testingSmtp = ref(false);
 const sendingTestEmail = ref(false);
 const smtpPasswordManuallyEdited = ref(false);
@@ -11562,6 +11628,7 @@ async function loadSettings() {
   loadFailed.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
+    syncStreamDiagnostics(settings);
     wsIngressConfig.value = settings.ws_ingress_config ?? null;
     requestBodyFixes.value = settings.request_body_fixes ?? null;
     upstreamFailureRules.value = settings.upstream_failure_rules;
@@ -11596,7 +11663,8 @@ async function loadSettings() {
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
     for (const [key, value] of Object.entries(settings)) {
       if (key === "ws_ingress_config" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||
-          key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled") continue;
+          key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled" ||
+          key === "openai_stream_diagnostics_until" || key === "openai_stream_diagnostics_server_time") continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
@@ -12238,6 +12306,9 @@ async function saveSettings() {
       ...(nativeTPMRecoverySupported.value
         ? { openai_native_tpm_stream_recovery_enabled: form.openai_native_tpm_stream_recovery_enabled }
         : {}),
+      ...(diagnosticsChanged.value
+        ? { openai_stream_diagnostics_enabled: diagnosticsEnabled.value }
+        : {}),
       ...(historyFailoverSupported.value
         ? { openai_responses_history_failover_enabled: form.openai_responses_history_failover_enabled }
         : {}),
@@ -12438,6 +12509,9 @@ async function saveSettings() {
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
+    syncStreamDiagnostics(updated);
+    const diagnosticsUnconfirmed = payload.openai_stream_diagnostics_enabled !== undefined &&
+      (diagnosticsUntil.value === null || diagnosticsEnabled.value !== payload.openai_stream_diagnostics_enabled);
     const savedHistoryFailover = updated.openai_responses_history_failover_enabled;
     historyFailoverSaveUnconfirmed.value =
       historyFailoverSupported.value && savedHistoryFailover !== payload.openai_responses_history_failover_enabled;
@@ -12469,7 +12543,8 @@ async function saveSettings() {
 
     for (const [key, value] of Object.entries(updated)) {
       if (key === "ws_ingress_config" || key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||
-          key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled") continue;
+          key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled" ||
+          key === "openai_stream_diagnostics_until" || key === "openai_stream_diagnostics_server_time") continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
@@ -12554,7 +12629,9 @@ async function saveSettings() {
     // Refresh cached settings so sidebar/header update immediately
     await appStore.fetchPublicSettings(true);
     await adminSettingsStore.fetch(true);
-    if (historyFailoverSaveUnconfirmed.value) {
+    if (diagnosticsUnconfirmed) {
+      appStore.showError(t("admin.settings.diagnostics.unconfirmed"));
+    } else if (historyFailoverSaveUnconfirmed.value) {
       appStore.showError(t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnconfirmed"));
     } else if (wsOk) {
       appStore.showSuccess(t("admin.settings.settingsSaved"));

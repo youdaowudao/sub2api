@@ -104,12 +104,23 @@ export default {
         general: 'General',
         agreement: 'Agreement',
         features: 'Feature Switches',
+        diagnostics: 'Logs and diagnostics',
         security: 'Security',
         users: 'Users',
         gateway: 'Gateway',
         email: 'Email',
         backup: 'Backup',
         payment: 'Payment',
+      },
+      diagnostics: {
+        title: 'Temporary diagnostics',
+        label: 'Record why streaming responses failed',
+        hint: 'Save to enable for 7 days. You can turn this off early. When an OpenAI stream fails after the gateway detects output, the existing operations error details include event types and write status. The extra fields exclude conversation content.',
+        until: 'Turns off automatically at {time} (local time)',
+        monitoringOff: 'Operations monitoring is off. Diagnostics are currently paused.',
+        unsupported: 'This server version does not support this setting.',
+        pending: 'Changes take effect when saved.',
+        unconfirmed: 'Could not confirm the diagnostics setting. Refresh to check its status.',
       },
       features: {
         cacheHitRate: {

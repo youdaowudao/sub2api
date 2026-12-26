@@ -2483,6 +2483,98 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("keeps stream diagnostics in System Settings and only sends explicit changes", async () => {
+    const now = 1_800_000_000_000;
+    const week = 168 * 3600 * 1000;
+    let until = 0;
+    const response = () => ({
+      ...baseSettingsResponse,
+      ops_monitoring_enabled: true,
+      openai_stream_diagnostics_until: until,
+      openai_stream_diagnostics_server_time: now,
+    });
+    getSettings.mockImplementation(async () => response());
+    updateSettings.mockImplementation(async payload => {
+      if (payload.openai_stream_diagnostics_enabled !== undefined) {
+        until = payload.openai_stream_diagnostics_enabled ? now + week : 0;
+      }
+      return response();
+    });
+    const wrapper = mountView();
+    try {
+      await flushPromises();
+      const tabs = wrapper.findAll('[role="tab"]').map(tab => tab.attributes("id"));
+      expect(tabs[tabs.indexOf("settings-tab-features") + 1]).toBe("settings-tab-diagnostics");
+      await wrapper.get("#settings-tab-diagnostics").trigger("click");
+      const toggle = wrapper.get<HTMLInputElement>('[data-testid="stream-diagnostics-toggle"]');
+      expect(toggle.element.checked).toBe(false);
+      expect(toggle.element.disabled).toBe(false);
+      for (const next of [true, false]) {
+        await toggle.setValue(next);
+        await wrapper.get("form").trigger("submit.prevent");
+        await flushPromises();
+        const payload = updateSettings.mock.lastCall?.[0];
+        expect(payload.openai_stream_diagnostics_enabled).toBe(next);
+        expect(payload).not.toHaveProperty("openai_stream_diagnostics_until");
+        expect(payload).not.toHaveProperty("openai_stream_diagnostics_server_time");
+        expect(toggle.element.checked).toBe(next);
+        expect(wrapper.text().includes("admin.settings.diagnostics.until")).toBe(next);
+        await wrapper.get("#settings-tab-general").trigger("click");
+        await wrapper.get("form").trigger("submit.prevent");
+        await flushPromises();
+        expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("openai_stream_diagnostics_enabled");
+        await wrapper.get("#settings-tab-diagnostics").trigger("click");
+      }
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("blocks unsupported diagnostics and lets an admin stop an existing window when monitoring is off", async () => {
+    for (const [until, disabled] of [[undefined, true], [0, true], [6000, false]] as const) {
+      getSettings.mockResolvedValue({
+        ...baseSettingsResponse,
+        ops_monitoring_enabled: false,
+        openai_stream_diagnostics_until: until,
+        openai_stream_diagnostics_server_time: 1000,
+      });
+      const wrapper = mountView();
+      try {
+        await flushPromises();
+        await wrapper.get("#settings-tab-diagnostics").trigger("click");
+        const toggle = wrapper.get<HTMLInputElement>('[data-testid="stream-diagnostics-toggle"]');
+        expect(toggle.element.disabled).toBe(disabled);
+        expect(toggle.element.checked).toBe(Boolean(until));
+      } finally {
+        wrapper.unmount();
+      }
+    }
+  });
+
+  it("reflects server expiry without sending a settings request", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      openai_stream_diagnostics_until: 1235000,
+      openai_stream_diagnostics_server_time: 1234000,
+    });
+    const wrapper = mountView();
+    try {
+      await flushPromises();
+      await wrapper.get("#settings-tab-diagnostics").trigger("click");
+      const toggle = wrapper.get<HTMLInputElement>('[data-testid="stream-diagnostics-toggle"]');
+      expect(toggle.element.checked).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(toggle.element.checked).toBe(false);
+      expect(wrapper.text()).not.toContain("admin.settings.diagnostics.until");
+      expect(getSettings).toHaveBeenCalledTimes(1);
+      expect(updateSettings).not.toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("saves and reloads the encrypted history switch independently of TPM recovery", async () => {
     let enabled = false;
     getSettings.mockImplementation(async () => ({

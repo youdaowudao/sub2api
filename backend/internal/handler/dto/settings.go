@@ -226,6 +226,8 @@ type SystemSettings struct {
 	GeminiImageResponseReadMaxMiB          int    `json:"gemini_image_response_read_max_mib"`
 	OpenAINativeTPMStreamRecoveryEnabled   bool   `json:"openai_native_tpm_stream_recovery_enabled"`
 	OpenAIResponsesHistoryFailoverEnabled  bool   `json:"openai_responses_history_failover_enabled"`
+	OpenAIStreamDiagnosticsUntil           int64  `json:"openai_stream_diagnostics_until"`
+	OpenAIStreamDiagnosticsServerTime      int64  `json:"openai_stream_diagnostics_server_time"`
 	EnableFingerprintUnification           bool   `json:"enable_fingerprint_unification"`
 	EnableMetadataPassthrough              bool   `json:"enable_metadata_passthrough"`
 	EnableCCHSigning                       bool   `json:"enable_cch_signing"`
