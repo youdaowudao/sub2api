@@ -2023,7 +2023,7 @@ const handleToggleStatus = async (user: AdminUser, ban = false) => {
       siteBanTarget.value = user
       return
     }
-    appStore.showError(error.message || t('admin.users.failedToToggle'))
+    appStore.showError(error.response?.data?.detail || t('admin.users.failedToToggle'))
     console.error('Error toggling user status:', error)
   }
 }

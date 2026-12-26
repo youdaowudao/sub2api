@@ -29,7 +29,11 @@ function eventStream(...events: Record<string, unknown>[]) {
   })
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  // The previous Select can still be leaving its teleported dropdown.
+  document.body.innerHTML = ''
+})
 
 describe('OpenAIAccountWSProbe', () => {
   it('sends one manual request for the saved account and accepts a completion without model text', async () => {
