@@ -240,6 +240,30 @@ func TestInvalidEncryptedTurnUsesWSBudgetAndKeepsOnlyNamedDigest(t *testing.T) {
 	require.Equal(t, map[string]struct{}{openAIEncryptedContentDigest(strings.Repeat("a", 8192)): {}}, svc.invalidEncryptedContentDigestsForAccount(9, "review", 21, 501))
 	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "review", 21, 502))
 
+	// A failed terminal inspection must discard this turn's generic guess
+	// without affecting the precise digest from the previous turn.
+	failed := openAIWSInvalidEncryptedTurnTracker{svc: svc, groupID: 9, sessionHash: "review", apiKeyID: 21, accountID: 503, payload: payload}
+	require.NoError(t, failed.record(ctx, "invalid_encrypted_content"))
+	require.NotEmpty(t, failed.pendingUntargeted)
+	// Pin the handler fixture's rejection to decoding response.error.message.
+	// The initial read credit remains live here, so give the turn 24 KiB free.
+	snapshot := budget.Snapshot()
+	require.True(t, budget.SetLimits(snapshot.Limit, snapshot.WSLimit, before+(24<<10), snapshot.UserWSLimit))
+	message := strings.Repeat(`\u0061`, 1024)
+	err = failed.recordFailed(ctx, []byte(`{"response":{"error":{"code":"rate_limit_exceeded","message":"`+message+`"}}}`))
+	require.ErrorIs(t, err, httputil.ErrRequestBodyMemoryBudget)
+	var rejection *httputil.BodyMemoryBudgetRejection
+	require.ErrorAs(t, err, &rejection)
+	require.True(t, rejection.ConnectionExceeded)
+	require.Equal(t, int64(24<<10), rejection.ConnectionLimit-rejection.ConnectionUsed)
+	require.Equal(t, int64(4*(len(message)+2)+8192), rejection.Requested)
+	require.Equal(t, snapshot.WSDenied+1, budget.Snapshot().WSDenied)
+	failed.flush()
+	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "review", 21, 503))
+	require.Contains(t, svc.invalidEncryptedContentDigestsForAccount(9, "other", 21, 501), openAIEncryptedContentDigest(strings.Repeat("a", 8192)))
+	require.Equal(t, before, budget.Snapshot().WSUsed)
+	require.True(t, budget.SetLimit(64<<20))
+
 	// The next turn fails while decoding an escaped field. It must not
 	// publish partial digests or fall back to a stale generic observation.
 	next := openAIWSInvalidEncryptedTurnTracker{svc: svc, groupID: 9, sessionHash: "review", apiKeyID: 21, accountID: 502, payload: payload}

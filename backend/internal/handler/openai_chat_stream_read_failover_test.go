@@ -4,6 +4,7 @@ package handler
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -96,6 +98,54 @@ func TestChatHeartbeatResetThenMappedModelRejection(t *testing.T) {
 	message := requireSingleChatErrorFrame(t, rec.Body.String(), "invalid_request_error")
 	require.Contains(t, message, "gpt-6.1-sol")
 	requireChatLocalOpsRows(t, http.StatusBadRequest, message, accounts[1].ID, accounts[0].ID, false)
+}
+
+func TestChatHeartbeatResetThenRawToolRejection(t *testing.T) {
+	for _, tc := range []struct {
+		model string
+		want  string
+	}{
+		{"gpt-6.3-astra", "requires Responses for tool calls;"},
+		{"gpt-6-sol", "requires Responses for tool calls with reasoning;"},
+	} {
+		for _, skip := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/skip=%t", tc.model, skip), func(t *testing.T) {
+				setupOpsErrorLogTestQueue(t, 4)
+				accounts := preContentAccounts(2)
+				accounts[0].Extra = map[string]any{"openai_responses_supported": true}
+				accounts[1].Extra = map[string]any{"openai_responses_supported": false}
+				accounts[1].Credentials["model_mapping"] = map[string]any{"gpt-5.4": tc.model}
+				rule := &model.ErrorPassthroughRule{
+					ID: 1, Name: "stream reset", Enabled: true, MatchMode: model.MatchModeAny,
+					ErrorCodes: []int{http.StatusBadGateway}, Platforms: []string{service.PlatformOpenAI},
+					PassthroughCode: true, PassthroughBody: true, SkipMonitoring: skip,
+				}
+				rec, upstream := serveMessagesScenario(t, preContentFailoverScenario{
+					path:     "/v1/chat/completions",
+					accounts: accounts,
+					ops:      service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil),
+					passthrough: service.NewErrorPassthroughService(&errorPassthroughRepoStub{
+						rules: []*model.ErrorPassthroughRule{rule},
+					}, nil),
+					requestBody: `{"model":"gpt-5.4","stream":true,"reasoning_effort":"medium","tools":[{"type":"function","function":{"name":"ping","parameters":{"type":"object","properties":{}}}}],"messages":[{"role":"user","content":"` +
+						strings.Repeat("a", 70*1024) + `"}]}`,
+					respond: func(call int) (*http.Response, error) {
+						if call > 1 {
+							return preContentSSEResponse(io.NopCloser(strings.NewReader(preContentHandlerSuccess))), nil
+						}
+						return chatStreamReadReset(preContentHandlerCreated, 2300*time.Millisecond), nil
+					},
+				})
+
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Equal(t, 1, upstream.calls())
+				require.Equal(t, accounts[0].ID, upstream.hits[0])
+				message := requireSingleChatErrorFrame(t, rec.Body.String(), "invalid_request_error")
+				require.Contains(t, message, tc.want)
+				requireChatLocalOpsRows(t, http.StatusBadRequest, message, accounts[1].ID, accounts[0].ID, skip)
+			})
+		}
+	}
 }
 
 func TestOpenAIChatStreamReadErrorBeforeOutputSwitchesAccount(t *testing.T) {

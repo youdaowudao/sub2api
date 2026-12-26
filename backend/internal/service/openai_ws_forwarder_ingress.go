@@ -1732,7 +1732,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					terminateOnRelayedError = true
 				}
 			} else if eventType == "response.failed" {
-				if err := invalidEncryptedTracker.recordFailed(ctx, upstreamMessage); err != nil {
+				// A budget miss clears only this turn's pending lineage. Still relay
+				// the original failure and process its usage and account status.
+				if err := invalidEncryptedTracker.recordFailed(ctx, upstreamMessage); err != nil && !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
 					return nil, err
 				}
 			}
