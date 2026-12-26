@@ -27,6 +27,7 @@ const tabs = computed(() => sections.map(value => ({ value, label: t('enterprise
 const active = computed(() => sections.find(x => x === route.query.tab) || 'overview')
 const period = computed(() => ['today', 'week', 'month'].find(x => x === route.query.period) || 'week')
 const info = ref<Summary>()
+const company = ref('')
 const failed = ref(false)
 const rename = ref(false)
 const name = ref('')
@@ -41,32 +42,41 @@ function select(value: string | number, role?: string) {
 async function load() {
   const current = ++generation
   failed.value = false
-  info.value = undefined
   try {
     const result = await enterprise.summary()
-    if (current === generation) info.value = result
+    if (current === generation) {
+      info.value = result
+      company.value = result.name
+    }
   } catch {
     if (current === generation) failed.value = true
   }
 }
-watch([active, () => auth.user?.id, () => auth.user?.enterprise_role], () => {
-  if (!manager.value) {
-    generation++
-    info.value = undefined
-    void router.replace('/dashboard')
-    return
-  }
-  if (active.value === 'overview' || active.value === 'settings') void load()
+watch([() => auth.user?.id, () => auth.user?.enterprise_id, () => auth.user?.enterprise_role], () => {
+  generation++
+  company.value = ''
+  info.value = undefined
+  rename.value = false
+  if (!manager.value) void router.replace('/dashboard')
+}, { immediate: true })
+watch([active, () => auth.user?.id, () => auth.user?.enterprise_id, () => auth.user?.enterprise_role], () => {
+  if (manager.value && (active.value === 'overview' || active.value === 'settings')) void load()
   else generation++
 }, { immediate: true })
 
 async function saveName() {
-  if (busy.value || !name.value.trim() || !info.value) return
+  const submitted = name.value.trim()
+  if (busy.value || !submitted || !info.value) return
+  const account = auth.user?.id
   busy.value = true
   issue.value = ''
   try {
-    await enterprise.rename(name.value.trim())
-    if (info.value) info.value.name = name.value.trim()
+    await enterprise.rename(submitted)
+    if (account !== auth.user?.id) return
+    generation++
+    failed.value = false
+    company.value = submitted
+    if (info.value) info.value.name = company.value
     rename.value = false
   } catch (error) {
     issue.value = errorText(error, t('enterprise.failedSave'))
@@ -79,14 +89,16 @@ async function saveName() {
 <template>
   <AppLayout>
     <div v-if="manager" class="enterprise-page">
-      <div v-if="info" class="flex min-w-0 flex-wrap items-center gap-3">
-        <h2 class="break-all">{{ info.name }}</h2>
-        <UBadge class="shrink-0" :label="t('enterprise.' + info.self.role)" />
+      <div class="flex min-w-0 flex-wrap items-center gap-3">
+        <h2 class="[overflow-wrap:anywhere]">{{ company || t('enterprise.enterprise') }}</h2>
+        <UBadge class="shrink-0" :label="t('enterprise.' + auth.user?.enterprise_role)" />
       </div>
+      <!-- 公司停用、本人受限和登录验证待补设的提示位 -->
+      <div role="status" class="empty:hidden" data-enterprise-notices></div>
       <div class="enterprise-nav">
         <UTabs :items="tabs" :model-value="active" :ui="{ list: 'overflow-x-auto whitespace-nowrap', trigger: 'shrink-0' }" @update:model-value="select" />
       </div>
-      <MembersPanel v-if="active === 'members'" />
+      <MembersPanel v-if="active === 'members'" :key="auth.user?.id" @company="company = $event" />
       <PreviewPanels v-else-if="active === 'finance' || active === 'usage'" :section="active" :period="period" />
       <div v-else-if="failed" class="ent-card ent-empty" role="alert">
         {{ t('enterprise.failed') }} <UButton :label="t('enterprise.retry')" @click="load" />
@@ -102,13 +114,13 @@ async function saveName() {
             <div class="ent-sub">{{ t('enterprise.balance') }}</div>
             <div class="ent-amount"><small>¥</small>{{ info.balance == null ? '—' : formatBalance(info.balance) }}</div>
             <div class="ent-sub">{{ t('enterprise.frozen') }} <b>{{ info.frozen == null ? '—' : '¥' + formatBalance(info.frozen) }}</b></div>
-            <div class="ent-sub mt-3">{{ t('enterprise.pendingAmounts') }}</div>
+            <div class="ent-sub mt-3 mb-4">{{ t('enterprise.pendingAmounts') }}</div>
             <div class="ent-split">
               <div>{{ t('enterprise.allocated') }}<strong>—</strong></div>
               <div>{{ t('enterprise.unallocated') }}<strong>—</strong></div>
             </div>
           </section>
-          <section class="ent-card space-y-5">
+          <section class="ent-card">
             <div class="ent-heading">
               <h3>{{ t('enterprise.concurrency') }}</h3>
               <router-link to="/enterprise?tab=members" class="ent-link">{{ t('enterprise.members') }} →</router-link>
@@ -145,7 +157,9 @@ async function saveName() {
             <h3>{{ t('enterprise.company') }}</h3>
             <UButton v-if="info.self.role === 'owner'" color="neutral" variant="outline" :label="t('enterprise.nameChange')" @click="name = info.name; issue = ''; rename = true" />
           </div>
-          <h2 class="break-all">{{ info.name }}</h2>
+          <div class="ent-row"><span>{{ t('enterprise.company') }}</span><b class="[overflow-wrap:anywhere]">{{ info.name }}</b></div>
+          <!-- 公司停用和总账户本人受限的提示位 -->
+          <div role="status" class="empty:hidden" data-enterprise-notices></div>
           <div class="ent-row"><span>{{ t('enterprise.owner') }}</span><b class="break-all">{{ info.owner_email }}</b></div>
           <div class="ent-row"><span>{{ t('enterprise.created') }}</span><b>{{ formatDateTimeToMinute(info.created_at) }}</b></div>
         </section>
@@ -167,7 +181,7 @@ async function saveName() {
         <BaseDialog :show="rename" :title="t('enterprise.nameChange')" @close="rename = false">
           <form class="space-y-4" @submit.prevent="saveName">
             <UFormField :label="t('enterprise.company')" :error="issue" required>
-              <UInput v-model="name" class="w-full" required />
+              <UInput v-model="name" class="w-full" required :disabled="busy" />
             </UFormField>
             <div class="flex justify-end gap-2">
               <UButton color="neutral" :label="t('enterprise.cancel')" @click="rename = false" />

@@ -123,6 +123,7 @@ func TestEnterpriseEnrollmentAndPermissions(t *testing.T) {
 	members, err := repo.EnterpriseMembers(ctx, owner, service.EnterprisePage{Page: 1, Size: 20})
 	require.NoError(t, err)
 	require.Equal(t, int64(2), members.Total)
+	require.Equal(t, "Renamed", members.Name)
 	require.Equal(t, 450, members.Remaining)
 	require.ErrorIs(t, users.SaveEnterpriseMember(ctx, other, member.UserID, service.EnterpriseSettings{}), service.ErrEnterpriseForbidden)
 	require.ErrorIs(t, users.SaveEnterpriseMember(ctx, owner, member.UserID, service.EnterpriseSettings{Concurrency: 501}), service.ErrEnterpriseCapacity)

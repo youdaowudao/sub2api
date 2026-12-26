@@ -19,6 +19,7 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const app = useAppStore()
 const route = useRoute()
+const emit = defineEmits<{ company: [name: string] }>()
 const owner = computed(() => auth.user?.enterprise_role === 'owner')
 const filters = reactive({ email: '', role: '', status: '', group_id: 0 })
 const paging = reactive({ page: 1, page_size: 20 })
@@ -46,7 +47,10 @@ async function load() {
   failed.value = false
   try {
     const result = await enterprise.members({ ...filters, ...paging })
-    if (current === generation) rows.value = result
+    if (current === generation) {
+      rows.value = result
+      emit('company', result.name)
+    }
   } catch {
     if (current === generation) failed.value = true
   } finally {
@@ -174,16 +178,16 @@ watch(() => auth.user?.id, () => {
         <span v-if="row.role !== 'owner' && !row.concurrency" class="ent-sub">{{ t('enterprise.default') }}</span>
         <span v-else-if="row.role === 'owner' && row.effective === 0" class="ent-sub">{{ t('enterprise.allUsed') }}</span>
       </template>
-      <template #cell-groups="{ row }"><div class="whitespace-normal break-all md:max-w-44">{{ groupSummary(row) }}</div></template>
+      <template #cell-groups="{ row }"><div class="whitespace-normal [overflow-wrap:anywhere] md:max-w-44">{{ groupSummary(row) }}</div></template>
       <template #cell-actions="{ row }">
         <div v-if="editable(row)" class="flex flex-wrap gap-1">
           <UButton variant="soft" size="sm" :label="t('enterprise.configure')" @click="edit = row; loadGroups()" />
           <UButton v-if="owner" variant="ghost" size="sm" color="neutral" :label="t(row.role === 'member' ? 'enterprise.appoint' : 'enterprise.remove')" @click="change = row" />
         </div>
-        <span v-else>—</span>
+        <span v-else class="ent-no-actions hidden md:inline">—</span>
       </template>
     </DataTable>
-    <Pagination v-if="rows?.total && !failed" :total="rows.total" :page="paging.page" :page-size="paging.page_size" :persist-page-size="false" @update:page="paging.page = $event; load()" @update:page-size="paging.page_size = $event; filter()" />
+    <Pagination class="ent-pagination" v-if="rows?.total && !failed" :total="rows.total" :page="paging.page" :page-size="paging.page_size" :persist-page-size="false" @update:page="paging.page = $event; load()" @update:page-size="paging.page_size = $event; filter()" />
   </section>
   <MemberSettings v-if="edit && rows" :member="edit" :groups="groups" :remaining="rows.remaining" :member-default="rows.member_default" @close="edit = undefined" @saved="saved" />
   <ConfirmDialog :show="!!change" :title="t(change?.role === 'admin' ? 'enterprise.remove' : 'enterprise.appoint')" :message="(change?.email || '') + ' · ' + t(change?.role === 'admin' ? 'enterprise.removeHint' : 'enterprise.appointHint')" @cancel="change = undefined" @confirm="changeRole" />

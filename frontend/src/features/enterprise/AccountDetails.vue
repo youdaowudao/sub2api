@@ -33,10 +33,12 @@ watch([() => auth.user?.id, () => auth.user?.enterprise_id, () => auth.user?.ent
   <section class="enterprise-account rounded-2xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800/50">
     <div v-if="info" class="space-y-4">
       <div class="flex flex-wrap items-center gap-3">
-        <h2 class="break-all text-lg font-semibold text-gray-900 dark:text-white">{{ info.name }}</h2>
+        <h2 class="[overflow-wrap:anywhere] text-lg font-semibold text-gray-900 dark:text-white">{{ info.name }}</h2>
         <UBadge :label="t('enterprise.' + info.self.role)" />
         <UButton v-if="info.self.role !== 'member'" class="ml-auto" to="/enterprise" :label="t('enterprise.manage')" />
       </div>
+      <!-- 公司停用、本人受限和登录验证待补设的提示位 -->
+      <div role="status" class="empty:hidden" data-enterprise-notices></div>
       <template v-if="info.self.role === 'member'">
         <h3 class="font-semibold">{{ t('enterprise.quota') }}</h3>
         <div class="grid grid-cols-2 gap-4 text-sm sm:grid-cols-3">

@@ -78,8 +78,8 @@ async function submit() {
         <UFormField :label="t('enterprise.password')" :error="issue" required>
           <UInput v-model="password" type="password" required class="w-full" autocomplete="current-password" />
         </UFormField>
-        <router-link v-if="!bound" to="/profile?tab=account" class="text-sm text-primary-600 dark:text-primary-400">{{ t('enterprise.bind') }}</router-link>
-        <router-link v-else-if="reset" to="/forgot-password" class="text-sm text-primary-600 dark:text-primary-400">
+        <router-link v-if="!bound" to="/profile?tab=account" class="block text-sm text-primary-600 dark:text-primary-400">{{ t('enterprise.bind') }}</router-link>
+        <router-link v-else-if="reset" to="/forgot-password" class="block text-sm text-primary-600 dark:text-primary-400">
           {{ t('enterprise.recover') }}
         </router-link>
         <div class="flex justify-end gap-2">

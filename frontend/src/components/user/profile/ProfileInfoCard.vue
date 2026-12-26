@@ -13,7 +13,7 @@
       <div class="bal-amt big num"><small>¥</small>{{ formatBalance(user?.balance || 0) }}</div>
       <div class="hero-acts"><router-link v-if="canRecharge" class="btn btn-primary btn-sm" to="/purchase">{{ t('dashboard.quickStart.step2') }}</router-link><slot name="balance-actions" /></div>
     </div>
-    <div class="id-facts">
+    <div class="id-facts" :class="{ 'enterprise-facts': user?.enterprise_id }">
       <div v-if="!user?.enterprise_id" class="fact" data-testid="profile-overview-metric-concurrency"><span>{{ t('profile.concurrencyLimit') }}</span><b>{{ user?.concurrency || 0 }}</b></div>
       <div class="fact" data-testid="profile-overview-metric-member-since"><span>{{ t('profile.memberSince') }}</span><b class="num">{{ memberSinceLabel }}<small v-if="memberDays !== null">{{ t('profile.redesign.joinedDays', { days: memberDays }) }}</small></b></div>
       <div v-if="contactInfo" class="fact"><span>{{ t('common.contactSupport') }}</span><b>{{ contactInfo }}<button class="copy" type="button" @click="copyToClipboard(contactInfo)">{{ t('common.copy') }}</button></b></div>

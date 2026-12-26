@@ -9,7 +9,7 @@
           <template #balance-actions>
             <button v-if="checkin.enabled" type="button" class="btn btn-sec btn-sm bal-ci" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="checkinDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="activateCheckin"><Icon :name="checkin.details?.status === 'done' ? 'check' : 'calendar'" size="sm" />{{ checkin.details?.status === 'done' ? t('profile.redesign.todaySigned') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</button>
           </template>
-          <AccountDetails v-if="user?.enterprise_id" class="mb-4" />
+          <AccountDetails v-if="user?.enterprise_id" />
           <div class="tabs" role="tablist">
             <button v-for="tab in tabList" :key="tab" type="button" role="tab" :class="{ on: activeTab === tab }" :aria-selected="activeTab === tab" @click="selectTab(tab)">{{ tab === 'enterprise' ? t('enterprise.account') : t('profile.redesign.'+tab) }}<span v-if="tab === 'recharge' && rechargeCount !== null" class="cnt">{{ rechargeCount }}</span></button>
           </div>

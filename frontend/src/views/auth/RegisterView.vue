@@ -3,7 +3,7 @@
     <div class="space-y-6">
       <!-- Title -->
       <div class="text-center">
-        <h2 class="break-all text-2xl font-bold text-gray-900 dark:text-white">
+        <h2 class="[overflow-wrap:anywhere] text-2xl font-bold text-gray-900 dark:text-white">
           {{ inviteName ? t('enterprise.join', { company: inviteName }) : t('auth.createAccount') }}
         </h2>
         <p v-if="!enterpriseCode" class="mt-2 text-sm text-gray-500 dark:text-dark-400">
@@ -28,8 +28,8 @@
       </div>
 
       <!-- Registration Form -->
-      <div v-else-if="enterpriseCode !== null && !inviteName" class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800/50 dark:bg-amber-900/20 dark:text-amber-300" role="status">
-        {{ inviteError || t('enterprise.load') }}
+      <div v-else-if="enterpriseCode !== null && !inviteName" class="rounded-xl border p-4 text-sm" :class="inviteError ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/50 dark:bg-amber-900/20 dark:text-amber-300' : 'border-gray-200 text-gray-600 dark:border-dark-700 dark:text-dark-300'" role="status">
+        <p>{{ inviteError || t('enterprise.load') }}</p>
         <button v-if="inviteError && retryInvite" type="button" class="btn btn-secondary mt-3" @click="checkInvitation">{{ t('enterprise.retry') }}</button>
       </div>
       <form v-else @submit.prevent="handleRegister" class="space-y-5">

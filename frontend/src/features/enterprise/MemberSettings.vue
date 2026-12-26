@@ -79,7 +79,7 @@ async function save() {
         <legend class="font-medium">{{ t('enterprise.groups') }}</legend>
         <label class="flex items-center gap-2"><input v-model="follow" type="checkbox" :disabled="!groups" @change="toggleFollow" />{{ t('enterprise.defaultGroups') }}</label>
         <div v-if="!follow" class="max-h-48 space-y-2 overflow-auto rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
-          <label v-for="group in groups" :key="group.id" class="flex gap-2">
+          <label v-for="group in groups" :key="group.id" class="flex items-center gap-2 [overflow-wrap:anywhere]">
             <input v-model="selected" type="checkbox" :value="group.id" />{{ group.name }}
           </label>
           <p v-if="!groups" class="ent-sub">{{ t('enterprise.load') }}</p>
@@ -89,8 +89,8 @@ async function save() {
       <p class="ent-sub">{{ t('enterprise.allocationNote') }}</p>
       <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-dark-400">
         <span>{{ t('enterprise.manageOther') }}</span>
-        <button type="button" disabled>{{ t(member.status === 'active' ? 'enterprise.suspend' : 'enterprise.resume') }}</button>
-        <button type="button" disabled>{{ t('enterprise.leave') }}</button>
+        <UButton size="xs" color="neutral" variant="outline" disabled :label="t(member.status === 'active' ? 'enterprise.suspend' : 'enterprise.resume')" />
+        <UButton size="xs" color="neutral" variant="outline" disabled :label="t('enterprise.leave')" />
         <span>{{ t('enterprise.pending') }}</span>
       </div>
       <div v-if="issue" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ issue }}</div>

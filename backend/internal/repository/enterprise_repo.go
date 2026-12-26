@@ -22,7 +22,7 @@ func (r *userRepository) enterpriseRow(ctx context.Context, query string, args .
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return nil, err
@@ -182,7 +182,7 @@ func (r *userRepository) EnterpriseMembers(ctx context.Context, actor service.En
  AND ($4='' OR u.enterprise_role=$4) AND ($5='' OR u.status=$5)
  AND ($6::bigint=0 OR m.group_ids IS NULL OR $6=ANY(m.group_ids))
  )
- SELECT jsonb_build_object('member_default',member_concurrency,'remaining',remaining,
+ SELECT jsonb_build_object('name',name,'member_default',member_concurrency,'remaining',remaining,
  'total',(SELECT count(*) FROM filtered),
  'items',COALESCE((SELECT jsonb_agg(person ORDER BY id) FROM (SELECT * FROM filtered ORDER BY id LIMIT $7 OFFSET $8) p),'[]'::jsonb))
  FROM company`
@@ -241,7 +241,7 @@ func (r *userRepository) EnterpriseGroups(ctx context.Context, actor service.Ent
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var facts []enterpriseGroupFact
 	for rows.Next() {
 		var fact enterpriseGroupFact

@@ -35,6 +35,7 @@ export interface Group {
   platform: string
 }
 export interface Members {
+  name: string
   items: Member[]
   member_default: number
   remaining: number

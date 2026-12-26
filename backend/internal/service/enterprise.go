@@ -71,6 +71,7 @@ type EnterprisePage struct {
 }
 
 type EnterpriseMembers struct {
+	Name          string             `json:"name"`
 	Items         []EnterprisePerson `json:"items"`
 	Total         int64              `json:"total"`
 	MemberDefault int                `json:"member_default"`

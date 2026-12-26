@@ -34,7 +34,8 @@ vi.mock('vue-i18n', async (importOriginal) => {
         if (key === 'profile.concurrencyLimit') return 'Concurrency Limit'
         if (key === 'profile.memberSince') return 'Member Since'
         if (key === 'profile.administrator') return 'Administrator'
-        if (key === 'profile.user') return 'User'
+        if (key === 'enterprise.personal') return 'Personal User'
+        if (key === 'enterprise.business') return 'Enterprise User'
         if (key === 'profile.authBindings.providers.email') return 'Email'
         if (key === 'profile.authBindings.providers.linuxdo') return 'LinuxDo'
         if (key === 'profile.authBindings.providers.dingtalk') return 'DingTalk'
@@ -110,9 +111,21 @@ describe('ProfileInfoCard', () => {
 
     expect(wrapper.text()).toContain('alice@example.com')
     expect(wrapper.text()).toContain('alice')
-    expect(wrapper.text()).toContain('User')
+    expect(wrapper.text()).toContain('Personal User')
+    expect(wrapper.text()).not.toContain('Enterprise User')
     expect(wrapper.get('[data-testid="profile-basics-panel"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="profile-auth-bindings-panel"]').exists()).toBe(true)
+  })
+
+  it('shows the enterprise identity and hides employee balance and recharge controls', () => {
+    const wrapper = mount(ProfileInfoCard, {
+      props: { user: createUser({ enterprise_id: 12, enterprise_role: 'member' }) },
+      global: { stubs: { Icon: true } }
+    })
+    expect(wrapper.text()).toContain('Enterprise User')
+    expect(wrapper.text()).not.toContain('Personal User')
+    expect(wrapper.find('[data-testid="profile-overview-metric-balance"]').exists()).toBe(false)
+    expect(wrapper.find('a[href="/purchase"]').exists()).toBe(false)
   })
 
   it('renders third-party source hints from profile sources', () => {

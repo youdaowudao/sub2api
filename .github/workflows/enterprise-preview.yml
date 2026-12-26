@@ -63,3 +63,15 @@ jobs:
             backend/enterprise-preview
             backend/enterprise-preview.sha256
           retention-days: 2
+      - name: Inspect enterprise pages in Chrome
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          node tools/enterprise-browser-check.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: enterprise-browser-${{ github.sha }}
+          path: .local/enterprise-browser/artifacts/
+          retention-days: 2
+          if-no-files-found: error

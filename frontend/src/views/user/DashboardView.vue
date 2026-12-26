@@ -10,7 +10,7 @@
     </template>
     <div class="redesign">
       <div class="page">
-        <AccountDetails v-if="user?.enterprise_role === 'member'" class="w-full max-w-4xl" />
+        <AccountDetails v-if="user?.enterprise_role === 'member'" class="mx-auto w-full max-w-4xl" />
         <div v-else-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
         <template v-else-if="stats">
           <UserDashboardQuickStart :account-id="user?.id" :stats-account-id="statsAccountId" :account-created-at="user?.created_at" :total-api-keys="stats.total_api_keys || 0" :total-requests="stats.total_requests || 0" :balance="user?.balance || 0" />

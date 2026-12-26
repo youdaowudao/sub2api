@@ -3,7 +3,7 @@
     <div class="space-y-6">
       <!-- Title -->
       <div class="text-center">
-        <h2 class="break-all text-2xl font-bold text-gray-900 dark:text-white">
+        <h2 class="[overflow-wrap:anywhere] text-2xl font-bold text-gray-900 dark:text-white">
           {{ enterpriseName ? t('enterprise.join', { company: enterpriseName }) : t('auth.verifyYourEmail') }}
         </h2>
         <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
