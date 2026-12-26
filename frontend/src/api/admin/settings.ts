@@ -728,6 +728,7 @@ export interface SystemSettings {
   openai_ws_new_account_default_mode: string;
   gemini_image_response_read_max_mib: number;
   openai_native_tpm_stream_recovery_enabled: boolean;
+  openai_responses_history_failover_enabled: boolean;
   enable_fingerprint_unification: boolean;
   enable_metadata_passthrough: boolean;
   enable_cch_signing: boolean;
@@ -1126,6 +1127,7 @@ export interface UpdateSettingsRequest {
   openai_ws_new_account_default_mode?: string;
   gemini_image_response_read_max_mib?: number;
   openai_native_tpm_stream_recovery_enabled?: boolean;
+  openai_responses_history_failover_enabled?: boolean;
   enable_fingerprint_unification?: boolean;
   enable_metadata_passthrough?: boolean;
   enable_cch_signing?: boolean;

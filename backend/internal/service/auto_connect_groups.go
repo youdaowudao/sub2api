@@ -115,6 +115,10 @@ func (s *SettingService) validateAutoConnectGroups(ctx context.Context, settings
 // does not affect any of the in-process caches refreshed by an admin save.
 func cachedSettingOmissions(omitted OmittedSettingKeys) int {
 	count := len(omitted)
+	// Only the committed value and the runtime batch publish this switch.
+	if _, skip := omitted[SettingKeyOpenAIResponsesHistoryFailoverEnabled]; skip {
+		count--
+	}
 	for _, key := range autoConnectSettingKeys[:3] {
 		if _, skip := omitted[key]; skip {
 			count--

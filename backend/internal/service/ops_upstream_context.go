@@ -336,7 +336,7 @@ func markOpsStreamError(c *gin.Context, streamErr OpsStreamError) {
 	streamErr.Code = strings.TrimSpace(streamErr.Code)
 	streamErr.Message = strings.TrimSpace(streamErr.Message)
 	if !streamErr.RequestScoped {
-		streamErr.SkipMonitoring = currentOpsFailureSkipMonitoring(c)
+		streamErr.SkipMonitoring = CurrentOpsFailureSkipMonitoring(c)
 	}
 	snapshotOpsStreamErrorContext(c, &streamErr)
 	if c.Request != nil {
@@ -414,7 +414,9 @@ func snapshotOpsStreamErrorContext(c *gin.Context, streamErr *OpsStreamError) {
 	}
 }
 
-func currentOpsFailureSkipMonitoring(c *gin.Context) bool {
+// CurrentOpsFailureSkipMonitoring checks the final rule and the events for
+// failures that can be selected by the normal upstream error path.
+func CurrentOpsFailureSkipMonitoring(c *gin.Context) bool {
 	if c == nil {
 		return false
 	}
@@ -427,6 +429,12 @@ func currentOpsFailureSkipMonitoring(c *gin.Context) bool {
 		if events, ok := value.([]*OpsUpstreamErrorEvent); ok {
 			for i := len(events) - 1; i >= 0; i-- {
 				if events[i] != nil {
+					// A history rule sets OpsSkipPassthroughKey when selected.
+					// Its event flag only applies to recovered attempts. The
+					// replacement account may fail without appending an event.
+					if events[i].Reason == string(OpenAIResponsesHistoryFailoverReason) {
+						continue
+					}
 					return events[i].SkipMonitoring
 				}
 			}
@@ -553,9 +561,9 @@ const (
 	opsProxyNameUnnamed = "proxy"
 )
 
-func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
+func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent, ruleBody ...[]byte) *OpsUpstreamErrorEvent {
 	if c == nil {
-		return
+		return nil
 	}
 	if ev.AtUnixMs <= 0 {
 		ev.AtUnixMs = time.Now().UnixMilli()
@@ -600,7 +608,8 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	existing = append(existing, &evCopy)
 	c.Set(OpsUpstreamErrorsKey, existing)
 
-	checkSkipMonitoringForUpstreamEvent(c, &evCopy)
+	checkSkipMonitoringForUpstreamEvent(c, &evCopy, ruleBody...)
+	return &evCopy
 }
 
 // opsUpstreamProxyAttribution derives both attribution fields from one
@@ -692,7 +701,7 @@ func normalizeOpsUpstreamProxyAttribution(ev *OpsUpstreamErrorEvent) {
 // skip_monitoring passthrough rule. The final failure decides whether the
 // request error is hidden; an intermediate recovered attempt cannot suppress a
 // later client-visible failure.
-func checkSkipMonitoringForUpstreamEvent(c *gin.Context, ev *OpsUpstreamErrorEvent) {
+func checkSkipMonitoringForUpstreamEvent(c *gin.Context, ev *OpsUpstreamErrorEvent, ruleBody ...[]byte) {
 	// Empty-success is a gateway-classified failure with a real upstream 200.
 	// Its dedicated error/SLA path does not apply upstream HTTP error rules.
 	// In particular, don't trigger a cold rule-cache refresh for this event.
@@ -713,7 +722,11 @@ func checkSkipMonitoringForUpstreamEvent(c *gin.Context, ev *OpsUpstreamErrorEve
 		body = ev.Message
 	}
 
-	rule := svc.MatchRule(ev.Platform, ev.UpstreamStatusCode, []byte(body))
+	matchBody := []byte(body)
+	if len(ruleBody) != 0 {
+		matchBody = ruleBody[0]
+	}
+	rule := svc.MatchRule(ev.Platform, ev.UpstreamStatusCode, matchBody)
 	if rule != nil && rule.SkipMonitoring {
 		ev.SkipMonitoring = true
 	}

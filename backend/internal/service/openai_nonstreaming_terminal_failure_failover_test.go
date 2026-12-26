@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -73,7 +74,7 @@ func TestNonStreamingSSEToJSON_CapacityFailedEventFailsOver(t *testing.T) {
 	body := sseTerminalBody("response.failed",
 		`{"type":"response.failed","error":{"message":"Selected model is at capacity. Please try a different model.","type":"invalid_request_error"}}`)
 
-	result, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c, newNonStreamingFailoverAccount(), body, "model", "model")
+	result, err := svc.handleSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c, newNonStreamingFailoverAccount(), body, "model", "model")
 
 	require.Nil(t, result)
 	var failoverErr *UpstreamFailoverError
@@ -98,7 +99,7 @@ func TestNonStreamingSSEToJSON_UnclassifiedFailedEventFailsOver(t *testing.T) {
 	// 前提：流式分类器对同一帧的裁决就是「换号」。翻转不是新政策，是补齐。
 	require.True(t, openAIStreamFailedEventShouldFailover(payload, "upstream rejected request"))
 
-	result, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c, newNonStreamingFailoverAccount(), body, "model", "model")
+	result, err := svc.handleSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c, newNonStreamingFailoverAccount(), body, "model", "model")
 
 	require.Nil(t, result)
 	var failoverErr *UpstreamFailoverError
@@ -179,12 +180,12 @@ func TestNonStreamingSSEToJSON_NonRetryableFailedEventWritesDeterministicClientE
 					var err error
 					if mode == "managed" {
 						var res *openaiNonStreamingResult
-						res, err = svc.handleSSEToJSON(newNonStreamingSSEResponse(), c,
+						res, err = svc.handleSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c,
 							newNonStreamingFailoverAccount(), body, "model", "model")
 						require.Nil(t, res)
 					} else {
 						var res *openaiNonStreamingResultPassthrough
-						res, err = svc.handlePassthroughSSEToJSON(newNonStreamingSSEResponse(), c,
+						res, err = svc.handlePassthroughSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c,
 							newNonStreamingFailoverAccount(), body, "model", "model")
 						require.Nil(t, res)
 					}
@@ -231,7 +232,7 @@ func TestNonStreamingSSEToJSON_DeterministicClientErrorSanitizesNonScalarAndHost
 	}
 	data := `{"type":"error","error":{"type":"invalid_request_error","code":{"leak":"obj"},"param":["arr"],"message":"bad request at secret-relay.internal with sk-secret-value-12345"}}`
 
-	res, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c, account, sseTerminalBody("error", data), "model", "model")
+	res, err := svc.handleSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c, account, sseTerminalBody("error", data), "model", "model")
 	require.Nil(t, res)
 	require.Error(t, err)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
@@ -259,7 +260,7 @@ func TestNonStreamingSSEToJSON_DeterministicClientErrorRedactsAgentIdentitySecre
 	}
 	data := `{"type":"error","error":{"type":"invalid_request_error","code":"invalid_prompt","message":"bad request for task-secret-id-888 AgentAssertion eyJhbGciOiJFUzI1NiJ9.SECRET.SIG"}}`
 
-	res, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c, account, sseTerminalBody("error", data), "model", "model")
+	res, err := svc.handleSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c, account, sseTerminalBody("error", data), "model", "model")
 	require.Nil(t, res)
 	require.Error(t, err)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
@@ -280,7 +281,7 @@ func TestNonStreamingSSEToJSON_DeterministicClientErrorAfterCompactKeepaliveComm
 	svc := newNonStreamingFailoverService()
 	data := `{"type":"error","error":{"type":"invalid_request_error","code":"invalid_prompt","message":"Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'."}}`
 
-	res, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c, newNonStreamingFailoverAccount(), sseTerminalBody("error", data), "model", "model")
+	res, err := svc.handleSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c, newNonStreamingFailoverAccount(), sseTerminalBody("error", data), "model", "model")
 	require.Nil(t, res)
 	require.Error(t, err)
 	require.True(t, IsOpsRequestScopedError(c))
@@ -308,7 +309,7 @@ func TestNonStreamingSSEToJSON_BareErrorEventUsesConservativeClassifier(t *testi
 		require.True(t, openAIStreamFailedEventShouldFailover([]byte(data), "upstream rejected request"))
 		require.False(t, openAIStreamErrorEventShouldFailover([]byte(data), "upstream rejected request"))
 
-		result, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c,
+		result, err := svc.handleSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c,
 			newNonStreamingFailoverAccount(), sseTerminalBody("error", data), "model", "model")
 
 		require.Nil(t, result)
@@ -323,7 +324,7 @@ func TestNonStreamingSSEToJSON_BareErrorEventUsesConservativeClassifier(t *testi
 		svc := newNonStreamingFailoverService()
 		data := `{"type":"error","error":{"message":"Temporary upstream failure, please retry"}}`
 
-		result, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c,
+		result, err := svc.handleSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c,
 			newNonStreamingFailoverAccount(), sseTerminalBody("error", data), "model", "model")
 
 		require.Nil(t, result)
@@ -340,7 +341,7 @@ func TestNonStreamingPassthroughSSEToJSON_CapacityFailedEventFailsOver(t *testin
 	body := sseTerminalBody("response.failed",
 		`{"type":"response.failed","error":{"message":"Selected model is at capacity. Please try a different model.","type":"invalid_request_error"}}`)
 
-	result, err := svc.handlePassthroughSSEToJSON(newNonStreamingSSEResponse(), c, newNonStreamingFailoverAccount(), body, "model", "model")
+	result, err := svc.handlePassthroughSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c, newNonStreamingFailoverAccount(), body, "model", "model")
 
 	require.Nil(t, result)
 	var failoverErr *UpstreamFailoverError
@@ -367,7 +368,7 @@ func TestNonStreamingSSEToJSON_MatchesStreamingClassifierVerdict(t *testing.T) {
 
 			c, _ := newNonStreamingFailoverContext(t)
 			svc := newNonStreamingFailoverService()
-			_, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c,
+			_, err := svc.handleSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c,
 				newNonStreamingFailoverAccount(), sseTerminalBody("response.failed", data), "model", "model")
 
 			var failoverErr *UpstreamFailoverError
@@ -386,7 +387,7 @@ func TestNonStreamingSSEToJSON_CommittedResponseKeepsProtocolError(t *testing.T)
 	body := sseTerminalBody("response.failed",
 		`{"type":"response.failed","error":{"message":"Selected model is at capacity. Please try a different model.","type":"invalid_request_error"}}`)
 
-	result, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c, newNonStreamingFailoverAccount(), body, "model", "model")
+	result, err := svc.handleSSEToJSON(context.Background(), newNonStreamingSSEResponse(), c, newNonStreamingFailoverAccount(), body, "model", "model")
 
 	require.Nil(t, result)
 	require.Error(t, err)
@@ -400,9 +401,9 @@ func TestNonStreamingTerminalFailureFailover_NilAccountProposesNothing(t *testin
 	svc := newNonStreamingFailoverService()
 	payload := []byte(`{"type":"response.failed","error":{"message":"Selected model is at capacity. Please try a different model."}}`)
 
-	require.Nil(t, svc.nonStreamingTerminalFailureFailover(
+	require.Nil(t, svc.nonStreamingTerminalFailureFailover(context.Background(),
 		c, newNonStreamingSSEResponse(), nil, false, "response.failed", payload,
-		"Selected model is at capacity. Please try a different model."))
+		"Selected model is at capacity. Please try a different model.", nil))
 }
 
 func TestOpenAICompatNonStreaming_DeterministicClientFailedResponseReturns400(t *testing.T) {

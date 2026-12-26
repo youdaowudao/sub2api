@@ -48,11 +48,11 @@ func TestOpenAICapacityShedModelRule_StreamReaders(t *testing.T) {
 			return err
 		}},
 		{"buffered", func(s *OpenAIGatewayService, c *gin.Context, r *http.Response, a *Account, body []byte) error {
-			_, err := s.handleSSEToJSON(r, c, a, body, "alias", "gpt-6.1-sol")
+			_, err := s.handleSSEToJSON(context.Background(), r, c, a, body, "alias", "gpt-6.1-sol")
 			return err
 		}},
 		{"buffered_passthrough", func(s *OpenAIGatewayService, c *gin.Context, r *http.Response, a *Account, body []byte) error {
-			_, err := s.handlePassthroughSSEToJSON(r, c, a, body, "alias", "gpt-6.1-sol")
+			_, err := s.handlePassthroughSSEToJSON(context.Background(), r, c, a, body, "alias", "gpt-6.1-sol")
 			return err
 		}},
 	}

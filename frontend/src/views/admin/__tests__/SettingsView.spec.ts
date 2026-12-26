@@ -495,6 +495,7 @@ const baseSettingsResponse = {
   openai_ttft_mode: "semantic",
   openai_ws_new_account_default_mode: "off",
   openai_native_tpm_stream_recovery_enabled: true,
+  openai_responses_history_failover_enabled: false,
   enable_fingerprint_unification: true,
   enable_metadata_passthrough: false,
   enable_cch_signing: false,
@@ -2400,6 +2401,83 @@ describe("admin SettingsView payment visible method controls", () => {
       await flushPromises();
       expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("gemini_image_response_read_max_mib", value);
     }
+    wrapper.unmount();
+  });
+
+  it("saves and reloads the encrypted history switch independently of TPM recovery", async () => {
+    let enabled = false;
+    getSettings.mockImplementation(async () => ({
+      ...baseSettingsResponse,
+      openai_responses_history_failover_enabled: enabled,
+    }));
+    updateSettings.mockImplementation(async (payload) => {
+      enabled = payload.openai_responses_history_failover_enabled;
+      return { ...baseSettingsResponse, ...payload };
+    });
+    const selector = '[data-testid="openai-responses-history-failover-toggle"]';
+    for (const next of [true, false]) {
+      const wrapper = mountView();
+      await flushPromises();
+      await openGatewayTab(wrapper);
+      const toggle = wrapper.get<HTMLInputElement>(selector);
+      expect(toggle.element.checked).toBe(!next);
+      expect(toggle.attributes("disabled")).toBeUndefined();
+      await toggle.setValue(next);
+      await wrapper.find("form").trigger("submit.prevent");
+      await flushPromises();
+      expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+        openai_responses_history_failover_enabled: next,
+        openai_native_tpm_stream_recovery_enabled: true,
+      }));
+      expect(toggle.element.checked).toBe(next);
+      wrapper.unmount();
+    }
+    const reloaded = mountView();
+    await flushPromises();
+    await openGatewayTab(reloaded);
+    expect(reloaded.get<HTMLInputElement>(selector).element.checked).toBe(false);
+    reloaded.unmount();
+  });
+
+  it("omits the history switch for older servers", async () => {
+    const { openai_responses_history_failover_enabled: _missing, ...legacy } = baseSettingsResponse;
+    getSettings.mockResolvedValueOnce(legacy);
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    expect(wrapper.get('[data-testid="openai-responses-history-failover-toggle"]').attributes("disabled")).toBeDefined();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("openai_responses_history_failover_enabled");
+    wrapper.unmount();
+  });
+
+  it("shows the actual history switch value when the server contradicts the save", async () => {
+    updateSettings.mockResolvedValueOnce({ ...baseSettingsResponse });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="openai-responses-history-failover-toggle"]');
+    await toggle.setValue(true);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(toggle.element.checked).toBe(false);
+    expect(wrapper.text()).toContain("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnconfirmed");
+    expect(showSuccess).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("marks the history switch as unconfirmed when saving fails", async () => {
+    updateSettings.mockRejectedValueOnce(new Error("save failed"));
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    await wrapper.get<HTMLInputElement>('[data-testid="openai-responses-history-failover-toggle"]').setValue(true);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(wrapper.text()).toContain("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnconfirmed");
+    expect(showError).toHaveBeenCalled();
+    expect(showSuccess).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 

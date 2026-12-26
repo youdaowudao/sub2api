@@ -1993,7 +1993,7 @@ func (s *OpenAIGatewayService) extractOpenAIVideoTurnResponseJSON(
 				return nil, failedUsage, hasFailedUsage, observedTier, openaivideo.NewModerationError(http.StatusBadRequest, "Request blocked by content policy")
 			}
 			msg := extractOpenAISSEErrorMessage(terminalPayload)
-			if failoverErr := s.nonStreamingTerminalFailureFailover(c, resp, account, false, terminalType, terminalPayload, msg, mappedModel); failoverErr != nil {
+			if failoverErr := s.nonStreamingTerminalFailureFailover(context.Background(), c, resp, account, false, terminalType, terminalPayload, msg, nil, mappedModel); failoverErr != nil {
 				return nil, failedUsage, hasFailedUsage, observedTier, openaivideo.NewPostUploadStatusError(failoverErr.StatusCode)
 			}
 			if account != nil && account.Type == AccountTypeAPIKey && isOpenAIStreamDeterministicClientError(terminalPayload, msg) {

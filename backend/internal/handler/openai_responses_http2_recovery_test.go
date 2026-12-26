@@ -138,6 +138,10 @@ func (r *nativeHTTP2SelectionRepo) ListSchedulableByGroupIDAndPlatform(ctx conte
 }
 
 func newNativeHTTP2RecoveryHandler(t *testing.T, repo service.AccountRepository, upstream service.HTTPUpstream, maxSwitches int, rule *model.ErrorPassthroughRule) (*OpenAIGatewayHandler, *compatStreamUsageBillingRepo, *openAIWSUsageHandlerUsageLogRepoStub) {
+	return newResponsesRecoveryHandler(t, repo, upstream, maxSwitches, rule, nil)
+}
+
+func newResponsesRecoveryHandler(t *testing.T, repo service.AccountRepository, upstream service.HTTPUpstream, maxSwitches int, rule *model.ErrorPassthroughRule, concurrency *service.ConcurrencyService) (*OpenAIGatewayHandler, *compatStreamUsageBillingRepo, *openAIWSUsageHandlerUsageLogRepoStub) {
 	t.Helper()
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	cfg.Default.RateMultiplier = 1
@@ -147,7 +151,7 @@ func newNativeHTTP2RecoveryHandler(t *testing.T, repo service.AccountRepository,
 	billingCache := service.NewBillingCacheService(&preOutputRecoveryBillingCache{newHandlerInflightCache(100)}, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billingCache.Stop)
 	gateway := service.NewOpenAIGatewayService(
-		repo, usageRepo, billingRepo, nil, nil, nil, nil, cfg, nil, nil,
+		repo, usageRepo, billingRepo, nil, nil, nil, nil, cfg, nil, concurrency,
 		service.NewBillingService(cfg, nil), nil, billingCache, upstream,
 		&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil,
 	)
@@ -155,7 +159,10 @@ func newNativeHTTP2RecoveryHandler(t *testing.T, repo service.AccountRepository,
 	if rule != nil {
 		rules = service.NewErrorPassthroughService(&errorPassthroughRepoStub{rules: []*model.ErrorPassthroughRule{rule}}, nil)
 	}
-	return NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billingCache,
+	if concurrency == nil {
+		concurrency = service.NewConcurrencyService(nil)
+	}
+	return NewOpenAIGatewayHandler(gateway, concurrency, billingCache,
 		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, rules, nil, nil, cfg), billingRepo, usageRepo
 }
 

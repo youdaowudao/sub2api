@@ -1809,24 +1809,7 @@ func applyOpsStreamErrorSnapshot(entry *service.OpsInsertErrorLogInput, streamEr
 }
 
 func shouldSkipFinalOpsFailure(c *gin.Context) bool {
-	if c == nil {
-		return false
-	}
-	if v, ok := c.Get(service.OpsSkipPassthroughKey); ok {
-		if skip, _ := v.(bool); skip {
-			return true
-		}
-	}
-	if v, ok := c.Get(service.OpsUpstreamErrorsKey); ok {
-		if events, ok := v.([]*service.OpsUpstreamErrorEvent); ok {
-			for i := len(events) - 1; i >= 0; i-- {
-				if events[i] != nil {
-					return events[i].SkipMonitoring
-				}
-			}
-		}
-	}
-	return false
+	return service.CurrentOpsFailureSkipMonitoring(c)
 }
 
 // isCountTokensRequest checks if the request is a count_tokens request

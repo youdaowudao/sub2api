@@ -37,6 +37,35 @@ func TestOpenAIResponsesQueueHeartbeatBeforeOutputFailover(t *testing.T) {
 	testOpenAIResponsesPreOutputFailover(t, false, true)
 }
 
+func TestOpenAIResponsesHistoryFailoverDefault(t *testing.T) {
+	const frame = `data: {"type":"response.failed","response":{"error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"cannot verify history"}}}` + "\n\n"
+	for _, passthrough := range []bool{false, true} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("pass=%t/stream=%t", passthrough, stream), func(t *testing.T) {
+				accounts := routeCapabilityTestAccounts(2)
+				accounts[0].Extra = map[string]any{"openai_passthrough": passthrough}
+				upstream := &preContentFailoverUpstream{respond: func(call int) (*http.Response, error) {
+					return preContentSSEResponse(io.NopCloser(strings.NewReader(frame))), nil
+				}}
+				h, _, _ := newNativeHTTP2RecoveryHandler(t, openAIImagesFailoverAccountRepo{accounts: accounts}, upstream, 1, nil)
+				c, rec := newOpenAIResponsesFailoverTestContext(t, nil)
+				prepareNativeHTTP2RecoveryAuth(c)
+				c.Request.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"model":"gpt-5.4","stream":%t,"input":"hello"}`, stream)))
+				h.Responses(c)
+				require.Equal(t, []int64{1}, upstream.hits)
+				if stream {
+					require.Equal(t, http.StatusOK, rec.Code)
+					require.Contains(t, rec.Body.String(), "response.failed")
+					require.Contains(t, rec.Body.String(), "invalid_encrypted_content")
+				} else {
+					require.Equal(t, http.StatusBadRequest, rec.Code)
+					require.Equal(t, "invalid_encrypted_content", gjson.Get(rec.Body.String(), "error.code").Str)
+				}
+			})
+		}
+	}
+}
+
 func testOpenAIResponsesPreOutputFailover(t *testing.T, relayReady, queueHeartbeat bool) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)

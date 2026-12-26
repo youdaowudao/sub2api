@@ -712,6 +712,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 						}
 						return
 					}
+					if eventType == "response.failed" && !clientDisconnected && pendingSSEEventType != "error" {
+						failure, committed := s.historyFailover(ctx, c, resp, account, false, dataBytes, failedMessage, bareErrorPayload)
+						if failure != nil {
+							sawFailedEvent = true
+							streamEarlyErr = failure
+							return
+						}
+						legacyStarted = legacyStarted || committed
+					}
 				}
 				if legacyStarted && !cyberHit {
 					if codexFailureTerminal && eventType == "error" {
@@ -2192,7 +2201,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 
 	upstreamDeclaresSSE := isEventStreamResponse(resp.Header)
 	if bodyLooksLikeSSE && (upstreamDeclaresSSE || (account != nil && account.Type == AccountTypeOAuth)) {
-		return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
+		return s.handleSSEToJSON(ctx, resp, c, account, body, originalModel, mappedModel)
 	}
 	var usageValue OpenAIUsage
 	var usageOK bool
@@ -2200,7 +2209,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	if upstreamDeclaresSSE {
 		usageValue, usageOK = extractOpenAIUsageFromJSONBytes(body)
 		if !usageOK {
-			return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
+			return s.handleSSEToJSON(ctx, resp, c, account, body, originalModel, mappedModel)
 		}
 	}
 	if account != nil && account.IsGrok() && isOpenAIResponsesCompactPath(c) {
@@ -2216,7 +2225,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	}
 	if !usageOK {
 		if bodyLooksLikeSSE {
-			return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
+			return s.handleSSEToJSON(ctx, resp, c, account, body, originalModel, mappedModel)
 		}
 		return nil, fmt.Errorf("parse response: invalid json response")
 	}
@@ -2296,9 +2305,10 @@ func bodyHasSSEFraming(body []byte) bool {
 	return false
 }
 
-func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Context, account *Account, body []byte, originalModel, mappedModel string) (*openaiNonStreamingResult, error) {
+func (s *OpenAIGatewayService) handleSSEToJSON(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, body []byte, originalModel, mappedModel string) (*openaiNonStreamingResult, error) {
 	bodyText := string(body)
-	terminalType, terminalPayload, terminalOK := extractOpenAISSETerminalEvent(bodyText)
+	var precedingError []byte
+	terminalType, terminalPayload, terminalOK := extractOpenAISSETerminalEvent(bodyText, &precedingError)
 	if terminalOK && (terminalType == "response.failed" || terminalType == "error") {
 		msg := extractOpenAISSEErrorMessage(terminalPayload)
 		if msg == "" {
@@ -2307,7 +2317,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		if compactErr := newOpenAICompactFallbackSignal(c, terminalPayload, msg); compactErr != nil {
 			return nil, compactErr
 		}
-		if failoverErr := s.nonStreamingTerminalFailureFailover(c, resp, account, false, terminalType, terminalPayload, msg, mappedModel); failoverErr != nil {
+		if failoverErr := s.nonStreamingTerminalFailureFailover(ctx, c, resp, account, false, terminalType, terminalPayload, msg, precedingError, mappedModel); failoverErr != nil {
 			return nil, failoverErr
 		}
 		parsedUsage := s.parseSSEUsageFromBody(bodyText)
@@ -2398,12 +2408,16 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 	}, nil
 }
 
-func extractOpenAISSETerminalEvent(body string) (string, []byte, bool) {
+func extractOpenAISSETerminalEvent(body string, precedingError ...*[]byte) (string, []byte, bool) {
 	var terminalType string
 	var terminalPayload []byte
 	forEachOpenAISSEFrame(body, func(eventType string, data []byte) {
 		switch eventType {
 		case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
+			if len(precedingError) != 0 && terminalType == "error" && eventType == "response.failed" {
+				*precedingError[0] = terminalPayload
+				terminalPayload = nil
+			}
 			terminalType = eventType
 			terminalPayload = append([]byte(nil), data...)
 		}

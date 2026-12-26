@@ -224,6 +224,7 @@ type SystemSettings struct {
 	OpenAIWSNewAccountDefaultMode          string `json:"openai_ws_new_account_default_mode"`
 	GeminiImageResponseReadMaxMiB          int    `json:"gemini_image_response_read_max_mib"`
 	OpenAINativeTPMStreamRecoveryEnabled   bool   `json:"openai_native_tpm_stream_recovery_enabled"`
+	OpenAIResponsesHistoryFailoverEnabled  bool   `json:"openai_responses_history_failover_enabled"`
 	EnableFingerprintUnification           bool   `json:"enable_fingerprint_unification"`
 	EnableMetadataPassthrough              bool   `json:"enable_metadata_passthrough"`
 	EnableCCHSigning                       bool   `json:"enable_cch_signing"`

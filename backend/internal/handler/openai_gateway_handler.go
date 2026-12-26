@@ -861,6 +861,11 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 		defer func() { service.FinishAutoCooldown(c.Request.Context()) }()
 	}
 	selectionCtx := c.Request.Context()
+	forwardCtx := selectionCtx
+	if actor.probe == nil && !needsResponses && !imageIntent && !videoRead && isBareOpenAIResponsesPath(c) && !compositePoolAttemptPolicyApplies(c, apiKey) {
+		forwardCtx = h.gatewayService.WithOpenAIResponsesHistoryFailover(forwardCtx, sessionHashBody, c.Writer.Header())
+	}
+	historyFailover := false
 	var (
 		requestPayloadHashComputed bool
 		requestPayloadHashValue    string
@@ -1100,7 +1105,9 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			}
 		}
 
-		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, groupID, sessionHash, selection, reqStream, streamStarted, reqLog)
+		// A queue heartbeat would commit SSE before the replacement account can
+		// return a JSON error, including an ordinary HTTP 400.
+		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, groupID, sessionHash, selection, reqStream && !historyFailover, streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
 			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
@@ -1153,9 +1160,9 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 			}()
 			// 池请求的 attempt 局部 ctx 携带选中平台：forward 内的渠道定价作用域
 			// 与计费 QuotaPlatform 都跟随实际平台，不写回 c.Request。
-			forwardCtx := c.Request.Context()
+			attemptCtx := forwardCtx
 			if isPoolAttempt {
-				forwardCtx = attemptPolicy.AttemptCtx
+				attemptCtx = attemptPolicy.AttemptCtx
 			}
 			if videoRead {
 				workingLease, leaseErr := h.gatewayService.VideoStore().AcquireWorkingLease()
@@ -1164,9 +1171,9 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 					return nil, leaseErr
 				}
 				defer workingLease.ReleaseAll()
-				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
+				attemptCtx = openaivideo.WithWorkingLease(attemptCtx, workingLease)
 			}
-			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
+			return h.gatewayService.Forward(attemptCtx, c, account, attemptBody)
 		}()
 		if videoSlotErr != nil {
 			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", videoSlotErr.Error(), *streamStarted)
@@ -1352,6 +1359,9 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 						}
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
+					if failoverErr.Reason == service.OpenAIResponsesHistoryFailoverReason {
+						historyFailover = true
+					}
 					failedAccountIDs[account.ID] = struct{}{}
 					service.RecordAutoCooldownAbandoned(c.Request.Context(), failoverErr)
 					if lastFailoverErr == nil ||
@@ -4538,6 +4548,22 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	}
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
+	if failoverErr.Reason == service.OpenAIResponsesHistoryFailoverReason {
+		service.MarkOpsRequestScopedError(c, "invalid_request_error")
+		streamStarted = streamStarted || c.Writer.Written()
+		if status, typ, message, matched := failoverErr.ApplyResponsesHistoryRule(c); matched {
+			h.handleStreamingAwareError(c, status, typ, message, streamStarted)
+			return
+		}
+		message := service.ExtractUpstreamErrorMessage(responseBody)
+		service.SetOpsUpstreamError(c, statusCode, message, "")
+		if streamStarted {
+			h.handleStreamingAwareErrorWithCode(c, statusCode, "invalid_request_error", string(failoverErr.Reason), message, true, false)
+			return
+		}
+		service.WriteOpenAIUpstreamClientError(c, statusCode, responseBody, message)
+		return
+	}
 	if statusCode == http.StatusBadRequest && !streamStarted &&
 		(service.IsOpenAICompatibleModelNotFound400(responseBody) || service.IsOpenAIRouteCapabilityUnsupported400(responseBody)) {
 		upstreamMsg := service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(responseBody))

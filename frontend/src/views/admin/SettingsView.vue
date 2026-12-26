@@ -5532,6 +5532,29 @@
                 />
               </div>
 
+              <div class="flex items-center justify-between gap-5 md:col-span-2">
+                <div>
+                  <label for="openai-responses-history-failover" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailover") }}
+                  </label>
+                  <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverHint") }}
+                  </p>
+                  <p v-if="historyFailoverSaveUnconfirmed" role="status" class="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                    {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnconfirmed") }}
+                  </p>
+                  <p v-else-if="!historyFailoverSupported" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnsupported") }}
+                  </p>
+                </div>
+                <Toggle
+                  id="openai-responses-history-failover"
+                  v-model="form.openai_responses_history_failover_enabled"
+                  :disabled="!historyFailoverSupported || loading || loadFailed || saving"
+                  data-testid="openai-responses-history-failover-toggle"
+                />
+              </div>
+
               <!-- Fingerprint Unification -->
               <div class="flex items-center justify-between">
                 <div>
@@ -9489,6 +9512,8 @@ const loadFailed = ref(false);
 const saving = ref(false);
 const nativeTPMRecoverySupported = ref(false);
 const nativeTPMRecoverySaveUnconfirmed = ref(false);
+const historyFailoverSupported = ref(false);
+const historyFailoverSaveUnconfirmed = ref(false);
 const testingSmtp = ref(false);
 const sendingTestEmail = ref(false);
 const smtpPasswordManuallyEdited = ref(false);
@@ -10375,6 +10400,7 @@ const form = reactive<SettingsForm>({
   openai_ws_new_account_default_mode: "off",
   gemini_image_response_read_max_mib: 200,
   openai_native_tpm_stream_recovery_enabled: true,
+  openai_responses_history_failover_enabled: false,
   enable_fingerprint_unification: true,
   enable_metadata_passthrough: false,
   enable_cch_signing: false,
@@ -11534,6 +11560,11 @@ async function loadSettings() {
     nativeTPMRecoverySupported.value =
       typeof settings.openai_native_tpm_stream_recovery_enabled === "boolean";
     nativeTPMRecoverySaveUnconfirmed.value = false;
+    historyFailoverSupported.value =
+      typeof settings.openai_responses_history_failover_enabled === "boolean";
+    historyFailoverSaveUnconfirmed.value = false;
+    form.openai_responses_history_failover_enabled =
+      settings.openai_responses_history_failover_enabled === true;
     if (nativeTPMRecoverySupported.value) {
       form.openai_native_tpm_stream_recovery_enabled =
         settings.openai_native_tpm_stream_recovery_enabled;
@@ -11555,7 +11586,8 @@ async function loadSettings() {
       settings.payment_load_balance_strategy || "round-robin";
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
     for (const [key, value] of Object.entries(settings)) {
-      if (key === "ws_ingress_config" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" || key === "openai_native_tpm_stream_recovery_enabled") continue;
+      if (key === "ws_ingress_config" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||
+          key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled") continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
@@ -12197,6 +12229,9 @@ async function saveSettings() {
       ...(nativeTPMRecoverySupported.value
         ? { openai_native_tpm_stream_recovery_enabled: form.openai_native_tpm_stream_recovery_enabled }
         : {}),
+      ...(historyFailoverSupported.value
+        ? { openai_responses_history_failover_enabled: form.openai_responses_history_failover_enabled }
+        : {}),
       enable_fingerprint_unification: form.enable_fingerprint_unification,
       enable_metadata_passthrough: form.enable_metadata_passthrough,
       enable_cch_signing: form.enable_cch_signing,
@@ -12394,6 +12429,11 @@ async function saveSettings() {
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
+    const savedHistoryFailover = updated.openai_responses_history_failover_enabled;
+    historyFailoverSaveUnconfirmed.value =
+      historyFailoverSupported.value && savedHistoryFailover !== payload.openai_responses_history_failover_enabled;
+    historyFailoverSupported.value = typeof savedHistoryFailover === "boolean";
+    form.openai_responses_history_failover_enabled = savedHistoryFailover === true;
     nativeTPMRecoverySupported.value =
       typeof updated.openai_native_tpm_stream_recovery_enabled === "boolean";
     nativeTPMRecoverySaveUnconfirmed.value = false;
@@ -12419,7 +12459,8 @@ async function saveSettings() {
     }
 
     for (const [key, value] of Object.entries(updated)) {
-      if (key === "ws_ingress_config" || key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" || key === "openai_native_tpm_stream_recovery_enabled") continue;
+      if (key === "ws_ingress_config" || key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||
+          key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled") continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
@@ -12504,7 +12545,9 @@ async function saveSettings() {
     // Refresh cached settings so sidebar/header update immediately
     await appStore.fetchPublicSettings(true);
     await adminSettingsStore.fetch(true);
-    if (wsOk) {
+    if (historyFailoverSaveUnconfirmed.value) {
+      appStore.showError(t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnconfirmed"));
+    } else if (wsOk) {
       appStore.showSuccess(t("admin.settings.settingsSaved"));
     }
   } catch (error: unknown) {
@@ -12529,6 +12572,9 @@ async function saveSettings() {
     }
     if (nativeTPMRecoverySupported.value) {
       nativeTPMRecoverySaveUnconfirmed.value = true;
+    }
+    if (historyFailoverSupported.value) {
+      historyFailoverSaveUnconfirmed.value = true;
     }
     appStore.showError(
       extractApiErrorMessage(error, t("admin.settings.failedToSave")),

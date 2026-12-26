@@ -315,6 +315,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		OpenAIWSNewAccountDefaultMode:                          settings.OpenAIWSNewAccountDefaultMode,
 		GeminiImageResponseReadMaxMiB:                          settings.GeminiImageResponseReadMaxMiB,
 		OpenAINativeTPMStreamRecoveryEnabled:                   settings.OpenAINativeTPMStreamRecoveryEnabled,
+		OpenAIResponsesHistoryFailoverEnabled:                  settings.OpenAIResponsesHistoryFailoverEnabled,
 		EnableFingerprintUnification:                           settings.EnableFingerprintUnification,
 		EnableMetadataPassthrough:                              settings.EnableMetadataPassthrough,
 		EnableCCHSigning:                                       settings.EnableCCHSigning,

@@ -55,27 +55,29 @@ const backendModeDBTimeout = 5 * time.Second
 
 // cachedGatewayForwardingSettings 缓存网关转发行为设置（进程内缓存，60s TTL）
 type cachedGatewayForwardingSettings struct {
-	geminiImageResponseReadMaxMiB        int
-	openAINativeTPMStreamRecoveryEnabled bool
-	openAITTFTMode                       string
-	fingerprintUnification               bool
-	metadataPassthrough                  bool
-	cchSigning                           bool
-	claudeOAuthSystemPromptInjection     bool
-	claudeOAuthSystemPrompt              string
-	claudeOAuthSystemPromptBlocks        string
-	anthropicCacheTTL1hInjection         bool
-	rewriteMessageCacheControl           bool
-	upstreamBalanceAutoPauseEnabled      bool
-	upstreamChargedFailure               UpstreamChargedFailureSettings
-	clientDatelineNormalization          bool
-	expiresAt                            int64 // unix nano
+	openAIResponsesHistoryFailoverEnabled bool
+	geminiImageResponseReadMaxMiB         int
+	openAINativeTPMStreamRecoveryEnabled  bool
+	openAITTFTMode                        string
+	fingerprintUnification                bool
+	metadataPassthrough                   bool
+	cchSigning                            bool
+	claudeOAuthSystemPromptInjection      bool
+	claudeOAuthSystemPrompt               string
+	claudeOAuthSystemPromptBlocks         string
+	anthropicCacheTTL1hInjection          bool
+	rewriteMessageCacheControl            bool
+	upstreamBalanceAutoPauseEnabled       bool
+	upstreamChargedFailure                UpstreamChargedFailureSettings
+	clientDatelineNormalization           bool
+	expiresAt                             int64 // unix nano
 }
 
 var gatewayForwardingCache atomic.Value // *cachedGatewayForwardingSettings
 var gatewayForwardingSF singleflight.Group
 var gatewayForwardingRecoveryEpoch atomic.Uint64
 var gatewayForwardingImageEpoch atomic.Uint64
+var gatewayForwardingHistoryEpoch atomic.Uint64
 
 type gatewayForwardingEpoch struct {
 	recovery, image uint64
@@ -912,6 +914,10 @@ func (cached *cachedGatewayForwardingSettings) forwardingResult() gatewayForward
 func publishGatewayForwardingSettings(epoch gatewayForwardingEpoch, candidate *cachedGatewayForwardingSettings) *cachedGatewayForwardingSettings {
 	gatewayForwardingPublishMu.Lock()
 	defer gatewayForwardingPublishMu.Unlock()
+	// The runtime batch also covers non-streaming requests that never read TTFT.
+	if current, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings); ok && current != nil {
+		candidate.openAIResponsesHistoryFailoverEnabled = current.openAIResponsesHistoryFailoverEnabled
+	}
 	latest := currentGatewayForwardingEpoch()
 	if epoch != latest {
 		if current, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings); ok && current != nil {
@@ -928,6 +934,23 @@ func publishGatewayForwardingSettings(epoch gatewayForwardingEpoch, candidate *c
 	}
 	gatewayForwardingCache.Store(candidate)
 	return candidate
+}
+
+// A runtime read that overlaps a successful settings write must not undo it.
+func publishResponsesHistoryFailover(enabled bool, readEpoch *uint64) {
+	gatewayForwardingPublishMu.Lock()
+	defer gatewayForwardingPublishMu.Unlock()
+	if readEpoch == nil {
+		gatewayForwardingHistoryEpoch.Add(1)
+	} else if *readEpoch != gatewayForwardingHistoryEpoch.Load() {
+		return
+	}
+	var candidate cachedGatewayForwardingSettings
+	if current, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings); ok && current != nil {
+		candidate = *current
+	}
+	candidate.openAIResponsesHistoryFailoverEnabled = enabled
+	gatewayForwardingCache.Store(&candidate)
 }
 
 // Called after the existing settings write commits, before a potentially

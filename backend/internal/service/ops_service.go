@@ -200,7 +200,9 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 	s.runtimeSettingsMu.Lock()
 	defer s.runtimeSettingsMu.Unlock()
 
+	historyEpoch := gatewayForwardingHistoryEpoch.Load()
 	values, err := s.settingRepo.GetMultiple(ctx, []string{
+		SettingKeyOpenAIResponsesHistoryFailoverEnabled,
 		SettingKeyOpsMonitoringEnabled,
 		SettingKeyOpsAdvancedSettings,
 		SettingKeyOpsRuntimeLogConfig,
@@ -219,6 +221,9 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 		return err
 	}
 
+	if s.openAIGatewayService != nil {
+		publishResponsesHistoryFailover(values[SettingKeyOpenAIResponsesHistoryFailoverEnabled] == "true", &historyEpoch)
+	}
 	rawBlacklist, hasBlacklist := values[SettingKeyGlobalAccessIPBlacklist]
 	s.refreshGlobalAccessIPBlacklist(rawBlacklist, hasBlacklist)
 

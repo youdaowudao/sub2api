@@ -119,6 +119,9 @@ func (s *SettingService) writeSystemSettings(ctx context.Context, updates map[st
 	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
 		return err
 	}
+	if value, ok := updates[SettingKeyOpenAIResponsesHistoryFailoverEnabled]; ok {
+		publishResponsesHistoryFailover(value == "true", nil)
+	}
 	s.publishForwardedIPValues(updates)
 	return nil
 }
@@ -572,6 +575,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	}
 	updates[SettingKeyGeminiImageResponseReadMaxMiB] = strconv.Itoa(settings.GeminiImageResponseReadMaxMiB)
 	updates[SettingKeyOpenAINativeTPMStreamRecoveryEnabled] = strconv.FormatBool(settings.OpenAINativeTPMStreamRecoveryEnabled)
+	updates[SettingKeyOpenAIResponsesHistoryFailoverEnabled] = strconv.FormatBool(settings.OpenAIResponsesHistoryFailoverEnabled)
 	updates[SettingKeyEnableFingerprintUnification] = strconv.FormatBool(settings.EnableFingerprintUnification)
 	updates[SettingKeyEnableMetadataPassthrough] = strconv.FormatBool(settings.EnableMetadataPassthrough)
 	updates[SettingKeyEnableCCHSigning] = strconv.FormatBool(settings.EnableCCHSigning)

@@ -16,7 +16,15 @@ import (
 )
 
 func TestUpdateSettingsNativeTPMRecovery(t *testing.T) {
-	const key = service.SettingKeyOpenAINativeTPMStreamRecoveryEnabled
+	testBooleanGatewaySetting(t, service.SettingKeyOpenAINativeTPMStreamRecoveryEnabled, true)
+}
+
+func TestUpdateSettingsResponsesHistoryFailover(t *testing.T) {
+	testBooleanGatewaySetting(t, service.SettingKeyOpenAIResponsesHistoryFailoverEnabled, false)
+}
+
+func testBooleanGatewaySetting(t *testing.T, key string, defaultValue bool) {
+	t.Helper()
 	var auditLog bytes.Buffer
 	previousLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&auditLog, nil)))
@@ -24,10 +32,14 @@ func TestUpdateSettingsNativeTPMRecovery(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
 	rec := doUpdateSettings(t, h, map[string]any{"site_name": "Example Gateway"}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), `"`+key+`":true`)
+	require.Contains(t, rec.Body.String(), `"`+key+`":`+strconv.FormatBool(defaultValue))
 	require.NotContains(t, repo.lastUpdates, key)
 	require.NotContains(t, auditLog.String(), key)
-	for _, enabled := range []bool{false, true, false} {
+	values := []bool{!defaultValue, defaultValue}
+	if defaultValue {
+		values = append(values, false)
+	}
+	for _, enabled := range values {
 		auditLog.Reset()
 		rec = doUpdateSettings(t, h, map[string]any{key: enabled}, nil)
 		require.Equal(t, http.StatusOK, rec.Code)
@@ -47,6 +59,7 @@ func TestUpdateSettingsNativeTPMRecovery(t *testing.T) {
 			require.NotContains(t, repo.lastUpdates, key)
 			require.NotContains(t, auditLog.String(), key)
 			require.Equal(t, strconv.FormatBool(enabled), repo.values[key])
+			require.Contains(t, rec.Body.String(), `"`+key+`":`+strconv.FormatBool(enabled))
 		}
 	}
 	for _, invalid := range []any{"true", 1, []bool{false}} {
