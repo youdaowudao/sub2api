@@ -225,7 +225,7 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 	}
 
 	if s.openAIGatewayService != nil {
-		publishResponsesHistoryFailover(values[SettingKeyOpenAIResponsesHistoryFailoverEnabled] == "true", &historyEpoch)
+		publishResponsesHistoryFailover(parseResponsesHistoryFailoverEnabled(values), &historyEpoch)
 		// A concurrent administrator save takes priority over this snapshot.
 		streamDiagnosticsRuntime.CompareAndSwap(diagnosticsBeforeRead, &streamDiagnosticsConfig{
 			until:         parseStreamDiagnosticsUntil(values[SettingKeyOpenAIStreamDiagnosticsUntil]),

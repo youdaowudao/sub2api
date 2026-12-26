@@ -163,7 +163,10 @@ func (s *ErrorPassthroughService) MatchRule(platform string, statusCode int, bod
 }
 
 func (s *ErrorPassthroughService) matchRule(platforms []string, statusCode int, body []byte, localComposite bool) *model.ErrorPassthroughRule {
-	rules := s.getCachedRules()
+	return s.matchRules(s.getCachedRules(), platforms, statusCode, body, localComposite)
+}
+
+func (s *ErrorPassthroughService) matchRules(rules []*cachedPassthroughRule, platforms []string, statusCode int, body []byte, localComposite bool) *model.ErrorPassthroughRule {
 	if len(rules) == 0 {
 		return nil
 	}
@@ -188,12 +191,16 @@ func (s *ErrorPassthroughService) matchRule(platforms []string, statusCode int, 
 	return nil
 }
 
-// getCachedRules 获取缓存的规则列表（按优先级排序）
-func (s *ErrorPassthroughService) getCachedRules() []*cachedPassthroughRule {
+// The published snapshot is immutable. Nil means cold. An empty slice
+// indicates a successful read with no configured rules.
+func (s *ErrorPassthroughService) localRules() []*cachedPassthroughRule {
 	s.localCacheMu.RLock()
-	rules := s.localCache
-	s.localCacheMu.RUnlock()
+	defer s.localCacheMu.RUnlock()
+	return s.localCache
+}
 
+func (s *ErrorPassthroughService) getCachedRules() []*cachedPassthroughRule {
+	rules := s.localRules()
 	if rules != nil {
 		return rules
 	}

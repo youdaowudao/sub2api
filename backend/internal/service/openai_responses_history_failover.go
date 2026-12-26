@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -8,11 +9,35 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
-const OpenAIResponsesHistoryFailoverReason GatewayFailureReason = "invalid_encrypted_content"
+const (
+	OpenAIResponsesHistoryFailoverReason  GatewayFailureReason = "invalid_encrypted_content"
+	OpenAICompactionHistoryFailoverReason GatewayFailureReason = "invalid_compaction_state"
+)
+
+func (reason GatewayFailureReason) IsResponsesHistoryFailure() bool {
+	return reason == OpenAIResponsesHistoryFailoverReason || reason == OpenAICompactionHistoryFailoverReason
+}
+
+func responsesHistoryFailoverEnabled() bool {
+	cached, _ := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings)
+	return cached != nil && cached.openAIResponsesHistoryFailoverEnabled
+}
+
+type openAIWSHistoryKey struct{}
+
+// The frame stays under the WS memory owner's control. Only grant permission
+// here and inspect the original frame synchronously on a matching rejection.
+func (s *OpenAIGatewayService) WithOpenAIWSHistoryFailover(ctx context.Context) context.Context {
+	if !responsesHistoryFailoverEnabled() {
+		return ctx
+	}
+	return context.WithValue(ctx, openAIWSHistoryKey{}, true)
+}
 
 type openAIResponsesHistoryKey struct{}
 
@@ -24,8 +49,7 @@ type openAIResponsesHistory struct {
 // Only the customer Responses handler grants permission. Keep the ingress body
 // across attempts and inspect it once, on demand, before changing accounts.
 func (s *OpenAIGatewayService) WithOpenAIResponsesHistoryFailover(ctx context.Context, original []byte, headers http.Header) context.Context {
-	cached, _ := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings)
-	if cached == nil || !cached.openAIResponsesHistoryFailoverEnabled {
+	if !responsesHistoryFailoverEnabled() {
 		return ctx
 	}
 	return context.WithValue(ctx, openAIResponsesHistoryKey{}, &openAIResponsesHistory{
@@ -115,14 +139,15 @@ func (s *OpenAIGatewayService) openAIResponsesHistoryReplayable(original []byte)
 
 // Both error objects can be present. A client error in one must not hide a
 // permission, safety or context rejection in the other.
-func isOpenAIResponsesHistoryFailure(payload []byte, message string) bool {
-	if openAIStreamFailedEventErrorCode(payload) != string(OpenAIResponsesHistoryFailoverReason) || !gjson.ValidBytes(payload) {
+func isOpenAIResponsesHistoryFailure(status int, payload []byte, message string) bool {
+	reason := GatewayFailureReason(openAIStreamFailedEventErrorCode(payload))
+	if !reason.IsResponsesHistoryFailure() || !gjson.ValidBytes(payload) {
 		return false
 	}
 	if !isOpenAIStreamDeterministicClientError(payload, message) || isOpenAIContextWindowError(message, payload) {
 		return false
 	}
-	if hit, _, _, _, _ := DetectOpenAIUpstreamSafetyRefusal(http.StatusOK, payload); hit {
+	if hit, _, _, _, _ := DetectOpenAIUpstreamSafetyRefusal(status, payload); hit {
 		return false
 	}
 	for _, path := range openAIStreamErrorStatusPaths {
@@ -134,7 +159,7 @@ func isOpenAIResponsesHistoryFailure(payload []byte, message string) bool {
 		obj := gjson.GetBytes(payload, path)
 		code := obj.Get("code")
 		if code.Type != gjson.Null && strings.TrimSpace(code.String()) != "" &&
-			(code.Type != gjson.String || strings.TrimSpace(code.Str) != string(OpenAIResponsesHistoryFailoverReason)) {
+			(code.Type != gjson.String || strings.TrimSpace(code.Str) != string(reason)) {
 			return false
 		}
 		typ := strings.ToLower(strings.TrimSpace(obj.Get("type").String()))
@@ -155,26 +180,48 @@ func isOpenAIResponsesHistoryFailure(payload []byte, message string) bool {
 func (s *OpenAIGatewayService) historyFailover(ctx context.Context, c *gin.Context, resp *http.Response, account *Account, passthrough bool, payload []byte, message string, bareError []byte) (failure *UpstreamFailoverError, committed bool) {
 	history, _ := ctx.Value(openAIResponsesHistoryKey{}).(*openAIResponsesHistory)
 	if history == nil || resp == nil || resp.StatusCode != http.StatusOK || account == nil ||
-		!isOpenAIResponsesHistoryFailure(payload, message) {
+		!isOpenAIResponsesHistoryFailure(resp.StatusCode, payload, message) {
 		return nil, false
 	}
-	if len(bareError) != 0 && !isOpenAIResponsesHistoryFailure(bareError, extractOpenAISSEErrorMessage(bareError)) {
+	if len(bareError) != 0 && (openAIStreamFailedEventErrorCode(bareError) != openAIStreamFailedEventErrorCode(payload) ||
+		!isOpenAIResponsesHistoryFailure(resp.StatusCode, bareError, extractOpenAISSEErrorMessage(bareError))) {
 		return nil, false
 	}
+	return s.httpHistoryFailover(ctx, c, resp, account, passthrough, history, payload, message)
+}
+
+func isCompactionHistoryRejection(status int, body []byte, message string) bool {
+	return openAIStreamFailedEventErrorCode(body) == string(OpenAICompactionHistoryFailoverReason) &&
+		isOpenAIResponsesHistoryFailure(status, body, message)
+}
+
+func (s *OpenAIGatewayService) httpHistoryFailover(ctx context.Context, c *gin.Context, resp *http.Response, account *Account, passthrough bool, history *openAIResponsesHistory, payload []byte, message string) (*UpstreamFailoverError, bool) {
 	if StopOpenAICompactSSEKeepaliveCommitted(c) || c.Writer.Written() || IsResponseCommitted(c) {
 		return nil, true
 	}
 	if c.Request.Context().Err() != nil || !history.replayable() {
 		return nil, false
 	}
+	failure := s.newHistoryFailover(ctx, c, resp, account, passthrough, payload, message)
+	if failure == nil {
+		return nil, false
+	}
+	// Discard request and turn identifiers set by the failed attempt.
+	headers := c.Writer.Header()
+	clear(headers)
+	maps.Copy(headers, history.headers.Clone())
+	return failure, false
+}
+
+func (s *OpenAIGatewayService) newHistoryFailover(ctx context.Context, c *gin.Context, resp *http.Response, account *Account, passthrough bool, payload []byte, message string) *UpstreamFailoverError {
+	reason := GatewayFailureReason(openAIStreamFailedEventErrorCode(payload))
+	originalMessage := message
 	source := codexAccountIdentitySource(c, account)
 	redact := func(text string) string {
 		return sanitizeOpenAIPassthroughClientErrorText(source, string(redactAgentIdentitySensitiveBodyForAccount(ctx, nil, source, []byte(text))))
 	}
-	errType, code, param := extractOpenAISSETerminalErrorFields(source, payload)
-	if code == "" {
-		code = string(OpenAIResponsesHistoryFailoverReason)
-	}
+	errType, _, param := extractOpenAISSETerminalErrorFields(source, payload)
+	code := string(reason)
 	errType, param = redact(errType), redact(param)
 	if errType == "" {
 		errType = openAIUpstreamClientErrorFallbackType
@@ -188,39 +235,105 @@ func (s *OpenAIGatewayService) historyFailover(ctx context.Context, c *gin.Conte
 		fields["param"] = param
 	}
 	body, _ := json.Marshal(gin.H{"error": fields})
-	if c.Request.Context().Err() != nil {
-		return nil, false
+	if ctx.Err() != nil || (c.Request != nil && c.Request.Context().Err() != nil) {
+		return nil
 	}
-	// The streaming readers set headers before the first client write. Undo
-	// this attempt's headers, including upstream request and turn identifiers.
-	headers := c.Writer.Header()
-	clear(headers)
-	maps.Copy(headers, history.headers.Clone())
-	failure = &UpstreamFailoverError{
+	failure := &UpstreamFailoverError{
 		StatusCode:        http.StatusBadRequest,
 		ResponseBody:      body,
 		Stage:             GatewayFailureStageRequestCompatibility,
 		Scope:             GatewayFailureScopeRequest,
-		Reason:            OpenAIResponsesHistoryFailoverReason,
+		Reason:            reason,
 		NextAccountAction: NextAccountRetry,
 	}
 	event := s.buildOpenAIStreamUpstreamError(account, passthrough, resp.Header.Get("x-request-id"), "failover", body, message)
 	event.UpstreamStatusCode = failure.StatusCode
 	event.Stage, event.Scope, event.Reason = string(failure.Stage), string(failure.Scope), string(failure.Reason)
 	setOpsUpstreamError(c, event.UpstreamStatusCode, event.Message, event.Detail)
-	failure.historyEvent = appendOpsUpstreamError(c, event, body)
-	return failure, false
+	if reason == OpenAIResponsesHistoryFailoverReason {
+		// Encrypted history uses the existing event match and rechecks the rule on exhaustion.
+		failure.historyRule = &responsesHistoryRule{event: appendOpsUpstreamError(c, event, body)}
+		return failure
+	}
+	// WS HTTP bridge failures use their own exhaustion frame, without HTTP rules.
+	if !(resp.StatusCode == http.StatusBadRequest && passthrough) {
+		failure.historyRule = matchCompactionHistoryRule(c, event.Platform, resp.StatusCode, payload, originalMessage, redact)
+	}
+	event.SkipMonitoring = failure.historyRule != nil && failure.historyRule.rule != nil && failure.historyRule.rule.SkipMonitoring
+	recorded := appendOpsUpstreamError(c, event)
+	if failure.historyRule != nil {
+		failure.historyRule.event = recorded
+	}
+	return failure
 }
 
-// The selected attempt can differ from the last upstream event. For a rule
-// returning 2xx the recovery logger filters individual events, not the request.
+// Preserve the semantic rule inputs separately from the generic, sanitized
+// 400 response. Only a cold, unresolved match needs a bounded body prefix.
+type responsesHistoryRule struct {
+	rule     *model.ErrorPassthroughRule
+	platform string
+	status   int
+	message  string
+	event    *OpsUpstreamErrorEvent
+	pending  []byte
+}
+
+func matchCompactionHistoryRule(c *gin.Context, platform string, status int, payload []byte, message string, redact func(string) string) *responsesHistoryRule {
+	rules := getBoundErrorPassthroughService(c)
+	if rules == nil {
+		return nil
+	}
+	matchBody := payload
+	if status == http.StatusBadRequest {
+		platform = PlatformOpenAI
+	} else {
+		status = openAIStreamFailedEventSemanticStatus(payload, message)
+		matchBody = openAIStreamFailedEventPassthroughBody(payload, message)
+	}
+
+	var selected *model.ErrorPassthroughRule
+	var pending []byte
+	// Do not warm Redis/DB on a recovered attempt, including buffered SSE.
+	snapshot := rules.localRules()
+	if snapshot == nil {
+		pending = bytes.Clone(matchBody[:min(len(matchBody), maxBodyMatchLen)])
+	} else {
+		selected = rules.matchRules(snapshot, []string{strings.ToLower(platform)}, status, matchBody, false)
+	}
+	if selected == nil && pending == nil {
+		return nil
+	}
+	// Never keep an unredacted upstream message for use as a client reply.
+	return &responsesHistoryRule{
+		rule: selected, platform: platform, status: status,
+		message: redact(ExtractUpstreamErrorMessage(matchBody)), pending: pending,
+	}
+}
+
 func (e *UpstreamFailoverError) ApplyResponsesHistoryRule(c *gin.Context) (int, string, string, bool) {
-	if e.historyEvent == nil {
+	decision := e.historyRule
+	if decision == nil || decision.event == nil {
 		return 0, "", "", false
 	}
-	status, typ, message, rule, matched := applyErrorPassthroughRuleWithRule(
-		c, e.historyEvent.Platform, e.StatusCode, e.ResponseBody, e.StatusCode, openAIUpstreamClientErrorFallbackType, "",
-	)
-	e.historyEvent.SkipMonitoring = matched && rule.SkipMonitoring
+	if e.Reason == OpenAIResponsesHistoryFailoverReason {
+		status, typ, message, rule, matched := applyErrorPassthroughRuleWithRule(
+			c, decision.event.Platform, e.StatusCode, e.ResponseBody, e.StatusCode, openAIUpstreamClientErrorFallbackType, "",
+		)
+		decision.event.SkipMonitoring = matched && rule.SkipMonitoring
+		return status, typ, message, matched
+	}
+	if decision.pending != nil {
+		// Only the selected exhausted attempt can use the single cold lookup.
+		body := decision.pending
+		decision.pending = nil
+		if rules := getBoundErrorPassthroughService(c); rules != nil {
+			decision.rule = rules.MatchRule(decision.platform, decision.status, body)
+			decision.event.SkipMonitoring = decision.rule != nil && decision.rule.SkipMonitoring
+		}
+	}
+	if decision.rule == nil {
+		return 0, "", "", false
+	}
+	status, typ, message, _, matched := applyMatchedErrorPassthroughRule(c, decision.rule, decision.status, decision.message)
 	return status, typ, message, matched
 }

@@ -1438,6 +1438,16 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				}
 				return nil, failure
 			}
+			if !policyHit && completeErrorBody && resp.StatusCode == http.StatusBadRequest && upstreamCode == string(OpenAICompactionHistoryFailoverReason) {
+				history, _ := ctx.Value(openAIResponsesHistoryKey{}).(*openAIResponsesHistory)
+				// Explicit account rules keep the original error handler's precedence and side effects.
+				if history != nil && isCompactionHistoryRejection(resp.StatusCode, respBody, upstreamMsg) &&
+					len(matchTempUnschedulableRules(account, resp.StatusCode, respBody)) == 0 {
+					if failure, _ := s.httpHistoryFailover(ctx, c, resp, account, false, history, respBody, upstreamMsg); failure != nil {
+						return nil, failure
+					}
+				}
+			}
 			return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
 		}
 		defer func() { _ = resp.Body.Close() }()

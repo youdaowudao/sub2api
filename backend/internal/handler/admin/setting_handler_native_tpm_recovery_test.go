@@ -60,7 +60,7 @@ func TestUpdateSettingsNativeTPMRecovery(t *testing.T) {
 }
 
 func TestUpdateSettingsResponsesHistoryFailover(t *testing.T) {
-	testBooleanGatewaySetting(t, service.SettingKeyOpenAIResponsesHistoryFailoverEnabled, false)
+	testBooleanGatewaySetting(t, service.SettingKeyOpenAIResponsesHistoryFailoverEnabled, true)
 }
 
 func testBooleanGatewaySetting(t *testing.T, key string, defaultValue bool) {

@@ -1188,7 +1188,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				grokCacheIdentity,
 				upstreamTurn,
 				writeBridgeMessage,
-				prewarm,
+				openAIWSBridgeFrame{
+					prewarm:      prewarm,
+					original:     currentBridgePayload.rawForHash,
+					continuation: turn != 1 || needsBridgeReplay,
+				},
 			)
 			attemptOwner.Drop()
 			attemptOwner = nil

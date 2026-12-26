@@ -2575,7 +2575,7 @@ describe("admin SettingsView payment visible method controls", () => {
     }
   });
 
-  it("saves and reloads the encrypted history switch independently of TPM recovery", async () => {
+  it("saves and reloads the shared history switch independently of TPM recovery", async () => {
     let enabled = false;
     getSettings.mockImplementation(async () => ({
       ...baseSettingsResponse,
@@ -2591,6 +2591,15 @@ describe("admin SettingsView payment visible method controls", () => {
       await flushPromises();
       await openGatewayTab(wrapper);
       const toggle = wrapper.get<HTMLInputElement>(selector);
+      const details = wrapper.get<HTMLDetailsElement>('[data-testid="responses-history-details"]');
+      expect(details.element.open).toBe(false);
+      expect(details.get("summary").text()).toContain("openaiResponsesHistoryFailoverHint");
+      details.get<HTMLElement>("summary").element.click();
+      expect(details.element.open).toBe(true);
+      expect(details.text()).toContain("historyEncrypted");
+      expect(details.text()).toContain("historyCompaction");
+      details.get<HTMLElement>("summary").element.click();
+      expect(details.element.open).toBe(false);
       expect(toggle.element.checked).toBe(!next);
       expect(toggle.attributes("disabled")).toBeUndefined();
       await toggle.setValue(next);

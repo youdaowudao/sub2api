@@ -1136,6 +1136,11 @@ func (s *SettingService) IsClientDatelineNormalizationEnabled(ctx context.Contex
 	return s.getGatewayForwardingSettingsCached(ctx).clientDatelineNormalization
 }
 
+func parseResponsesHistoryFailoverEnabled(values map[string]string) bool {
+	value, exists := values[SettingKeyOpenAIResponsesHistoryFailoverEnabled]
+	return !exists || value == "true"
+}
+
 // parseUpstreamBalanceAutoPauseEnabled distinguishes a missing setting (default
 // enabled) from any present but invalid string (disabled).
 func parseUpstreamBalanceAutoPauseEnabled(values map[string]string) bool {

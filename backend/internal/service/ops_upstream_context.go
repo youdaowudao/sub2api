@@ -432,8 +432,8 @@ func CurrentOpsFailureSkipMonitoring(c *gin.Context) bool {
 					// A history rule sets OpsSkipPassthroughKey when selected.
 					// Its event flag only applies to recovered attempts. The
 					// replacement account may fail without appending an event.
-					if events[i].Reason == string(OpenAIResponsesHistoryFailoverReason) {
-						continue
+					if GatewayFailureReason(events[i].Reason).IsResponsesHistoryFailure() {
+						return false
 					}
 					return events[i].SkipMonitoring
 				}
@@ -609,7 +609,11 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent, ruleBody .
 	existing = append(existing, &evCopy)
 	c.Set(OpsUpstreamErrorsKey, existing)
 
-	checkSkipMonitoringForUpstreamEvent(c, &evCopy, ruleBody...)
+	// Compaction failures already carry the attempt's rule snapshot. Matching
+	// again could refresh the cache and would use the filtered client body.
+	if evCopy.Reason != string(OpenAICompactionHistoryFailoverReason) {
+		checkSkipMonitoringForUpstreamEvent(c, &evCopy, ruleBody...)
+	}
 	return &evCopy
 }
 

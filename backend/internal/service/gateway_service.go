@@ -872,7 +872,7 @@ type UpstreamFailoverError struct {
 	// 就直接切换，因此换号只受常规切换上限约束，不受 OAuth 429 的账号数上限约束。
 	streamUsageLimitReached  bool
 	autoCooldown             *AutoCooldownFailure
-	historyEvent             *OpsUpstreamErrorEvent
+	historyRule              *responsesHistoryRule
 	StatusCode               int
 	ResponseBody             []byte        // 上游响应体，用于错误透传规则匹配
 	ResponseHeaders          http.Header   // 上游响应头，用于透传 cf-ray/cf-mitigated/content-type 等诊断信息
