@@ -1,0 +1,65 @@
+name: Enterprise preview
+on:
+  push:
+    branches: [enterprise]
+permissions:
+  contents: read
+jobs:
+  enterprise-preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Generate Ent for the enterprise identity fields
+        working-directory: backend
+        run: |
+          cp go.mod go.sum "$RUNNER_TEMP/"
+          go generate ./ent
+          git diff --stat -- go.mod go.sum
+          cp "$RUNNER_TEMP/go.mod" "$RUNNER_TEMP/go.sum" .
+          git diff --name-only -- ent
+      - uses: actions/upload-artifact@v7
+        with:
+          name: enterprise-ent-${{ github.sha }}
+          path: |
+            backend/ent/user.go
+            backend/ent/user/user.go
+            backend/ent/user/where.go
+            backend/ent/user_create.go
+            backend/ent/user_update.go
+            backend/ent/migrate/schema.go
+            backend/ent/mutation.go
+            backend/ent/runtime/runtime.go
+          if-no-files-found: error
+          retention-days: 2
+      - uses: pnpm/action-setup@v6
+        if: ${{ hashFiles('frontend/src/features/enterprise/*.vue') != '' }}
+        with:
+          version: 9
+      - uses: actions/setup-node@v6
+        if: ${{ hashFiles('frontend/src/features/enterprise/*.vue') != '' }}
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Build the preview with the current frontend
+        if: ${{ hashFiles('frontend/src/features/enterprise/*.vue') != '' }}
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend run build
+          cd backend
+          CGO_ENABLED=0 go build -trimpath -tags embed -o enterprise-preview ./cmd/server
+          sha256sum enterprise-preview > enterprise-preview.sha256
+      - uses: actions/upload-artifact@v7
+        if: ${{ hashFiles('frontend/src/features/enterprise/*.vue') != '' }}
+        with:
+          name: enterprise-preview-${{ github.sha }}
+          path: |
+            backend/enterprise-preview
+            backend/enterprise-preview.sha256
+          retention-days: 2
