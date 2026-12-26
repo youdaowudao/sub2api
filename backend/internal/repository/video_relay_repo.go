@@ -878,14 +878,15 @@ func (r *videoRelayRepository) charge(ctx context.Context, tx *sql.Tx, task *ser
 	}
 	capture := videoRelayAmount(task)
 	capture.ActualAmount = amounts.ActualCost
+	capture.Partner = cmd.Partner
 	var hold *service.BatchImageBalanceHoldResult
 	if change.Amounts != nil {
 		// ResolveVideoRelaySettlementAmounts validated this exact pair
 		// against the locked NUMERIC hold. Do not round the hold via float.
 		if task.HoldAmountText == "0.00000000" && amounts.ActualCost == 0 {
-			hold = &service.BatchImageBalanceHoldResult{}
+			hold, err = captureZeroBalance(ctx, tx, cmd.Partner)
 		} else {
-			hold, err = captureUsageBillingHeldBalance(ctx, tx, task.UserID, task.HoldAmountText, service.VideoRelayMoneyText(amounts.ActualCost))
+			hold, err = captureUsageBillingHeldBalance(ctx, tx, task.UserID, task.HoldAmountText, service.VideoRelayMoneyText(amounts.ActualCost), cmd.Partner, 0)
 		}
 	} else {
 		hold, err = captureUsageBillingBatchImageBalance(ctx, tx, capture)

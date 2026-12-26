@@ -702,3 +702,41 @@ func TestAPIKeyService_GetByKey_SingleflightCollapses(t *testing.T) {
 	}
 	require.Equal(t, int32(1), atomic.LoadInt32(&calls))
 }
+
+func TestPartnerKeySiteScope(t *testing.T) {
+	main := context.Background()
+	a := WithPartnerHost(main, &PartnerHost{ID: 7})
+	b := WithPartnerHost(main, &PartnerHost{ID: 9})
+	for _, tc := range []struct {
+		name         string
+		site         int64
+		match, other context.Context
+	}{
+		{"main", 0, main, a}, {"A", 7, a, b}, {"B", 9, b, main},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads int
+			repo := &authRepoStub{getByKeyForAuth: func(ctx context.Context, key string) (*APIKey, error) {
+				reads++
+				return &APIKey{ID: 9, UserID: 42, User: &User{ID: 42}, PartnerSiteID: tc.site}, nil
+			}}
+			cfg := &config.Config{APIKeyAuth: config.APIKeyAuthCacheConfig{L1Size: 100, L1TTLSeconds: 60}}
+			svc := NewAPIKeyService(repo, nil, nil, nil, nil, &authCacheStub{}, cfg)
+			require.NotNil(t, svc.authCacheL1)
+			t.Cleanup(svc.authCacheL1.Close)
+			const fixture = "partner-test-fixture"
+			for _, ctx := range []context.Context{tc.other, tc.match, tc.other, tc.match} {
+				key, err := svc.GetByKey(ctx, fixture)
+				if ctx == tc.other {
+					require.ErrorIs(t, err, ErrAPIKeyNotFound)
+					require.Nil(t, key)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, tc.site, key.PartnerSiteID)
+				}
+				svc.authCacheL1.Wait()
+			}
+			require.Equal(t, 1, reads)
+		})
+	}
+}

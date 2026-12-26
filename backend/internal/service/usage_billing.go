@@ -15,8 +15,16 @@ import (
 var ErrUsageBillingRequestIDRequired = errors.New("usage billing request_id is required")
 var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerprint conflict")
 
+// PartnerBilling is captured before forwarding, alongside the customer amount.
+// Main-site commands keep it nil and preserve their existing dedup fingerprints.
+type PartnerBilling struct {
+	SiteID    int64
+	Wholesale decimal.Decimal
+}
+
 // UsageBillingCommand describes one billable request that must be applied at most once.
 type UsageBillingCommand struct {
+	Partner            *PartnerBilling
 	RequestID          string
 	APIKeyID           int64
 	RequestFingerprint string
@@ -134,6 +142,9 @@ func buildUsageBillingFingerprint(c *UsageBillingCommand) string {
 		c.APIKeyRateLimitCost,
 		c.AccountQuotaCost,
 	)
+	if c.Partner != nil {
+		raw += fmt.Sprintf("|partner:%d:%s", c.Partner.SiteID, c.Partner.Wholesale.String())
+	}
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
 	}
@@ -177,6 +188,7 @@ type UsageBillingApplyResult struct {
 
 // BatchImageBalanceHoldCommand describes an idempotent balance hold operation.
 type BatchImageBalanceHoldCommand struct {
+	Partner            *PartnerBilling
 	RequestID          string
 	APIKeyID           int64
 	RequestFingerprint string
@@ -210,6 +222,9 @@ func buildBatchImageBalanceHoldFingerprint(c *BatchImageBalanceHoldCommand) stri
 		c.HoldAmount,
 		c.ActualAmount,
 	)
+	if c.Partner != nil {
+		raw += fmt.Sprintf("|partner:%d:%s", c.Partner.SiteID, c.Partner.Wholesale.String())
+	}
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
 	}

@@ -142,6 +142,7 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 }
 
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
+	withSite := r.client.Driver().Dialect() == dialect.Postgres
 	m, err := r.activeQuery().
 		Where(apikey.KeyEQ(key)).
 		Select(
@@ -179,6 +180,12 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				user.FieldLastActiveAt,
 				user.FieldRpmLimit,
 			)
+			if withSite {
+				// partner_site_id is managed by migration 283, outside Ent.
+				q.Where(func(sel *entsql.Selector) {
+					sel.AppendSelectExprAs(entsql.Expr("COALESCE("+sel.C("partner_site_id")+", 0)"), "auth_site")
+				})
+			}
 			q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
 				gq.Select(group.FieldID)
 			})
@@ -259,7 +266,19 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	keyInfo := apiKeyEntityToService(m)
+	if withSite && m.Edges.User != nil {
+		value, err := m.Edges.User.Value("auth_site")
+		if err != nil {
+			return nil, err
+		}
+		id, ok := value.(int64)
+		if !ok {
+			return nil, fmt.Errorf("invalid user site projection type %T", value)
+		}
+		keyInfo.PartnerSiteID = id
+	}
+	return keyInfo, nil
 }
 
 func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fields service.APIKeyUpdateFields) error {

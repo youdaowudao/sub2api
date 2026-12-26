@@ -165,3 +165,52 @@ func TestBillingCacheServiceGetUserBalance_Singleflight(t *testing.T) {
 		return cache.setBalanceCalls.Load() >= 1
 	}, time.Second, 10*time.Millisecond)
 }
+
+type partnerBalanceRepoStub struct {
+	mockUserRepo
+	siteID int64
+}
+
+func (r *partnerBalanceRepoStub) GetByID(ctx context.Context, id int64) (*User, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, errors.New("missing database load timeout")
+	}
+	if PartnerSiteID(ctx) != r.siteID {
+		return nil, errors.New("customer not found on this site")
+	}
+	return &User{ID: id, Balance: 42}, nil
+}
+
+func TestPartnerBalanceCacheMiss(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		site *PartnerHost
+		want int64
+	}{
+		{"main", nil, 0},
+		{"site A", &PartnerHost{ID: 7}, 7},
+		{"site B", &PartnerHost{ID: 9}, 9},
+		{"wrong site", &PartnerHost{ID: 7}, 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewBillingCacheService(&billingCacheMissStub{}, &partnerBalanceRepoStub{siteID: tc.want}, nil, nil, nil, nil, &config.Config{}, nil)
+			t.Cleanup(svc.Stop)
+			ctx, cancel := context.WithCancel(context.Background())
+			if tc.site != nil {
+				ctx = WithPartnerHost(ctx, tc.site)
+			}
+			// A disconnected caller must not cancel the shared database lookup.
+			cancel()
+			balance, err := svc.GetUserBalance(ctx, 99)
+			if PartnerSiteID(ctx) != tc.want {
+				require.ErrorContains(t, err, "customer not found on this site")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 42.0, balance)
+		})
+	}
+}

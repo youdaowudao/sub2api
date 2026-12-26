@@ -80,7 +80,12 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	if err := applyUsageBillingBatchSubscriptions(ctx, tx, cmds, applied); err != nil {
 		return nil, err
 	}
-	if err := applyUsageBillingBatchBalance(ctx, tx, userID, cmds, applied, outcomes); err != nil {
+	var hour partnerHour
+	if cmds[0].Partner != nil {
+		if err := applyPartnerBatchBalance(ctx, tx, userID, cmds, applied, outcomes, &hour); err != nil {
+			return nil, err
+		}
+	} else if err := applyUsageBillingBatchBalance(ctx, tx, userID, cmds, applied, outcomes); err != nil {
 		return nil, err
 	}
 	if err := applyUsageBillingBatchAPIKeys(ctx, tx, cmds, applied, outcomes); err != nil {
@@ -90,6 +95,9 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 		return nil, err
 	}
 
+	if err := hour.write(ctx, tx); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -118,6 +126,9 @@ func validateUsageBillingBatch(cmds []*service.UsageBillingCommand) (int64, erro
 			userID = cmd.UserID
 		} else if cmd.UserID != userID {
 			return 0, errUsageBillingBatchMixedUsers
+		}
+		if (cmd.Partner == nil) != (cmds[0].Partner == nil) || (cmd.Partner != nil && cmd.Partner.SiteID != cmds[0].Partner.SiteID) {
+			return 0, errors.New("inconsistent billing site")
 		}
 		key := usageBillingRequestKey{requestID: cmd.RequestID, apiKeyID: cmd.APIKeyID}
 		if _, dup := seen[key]; dup {
