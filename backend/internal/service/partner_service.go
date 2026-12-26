@@ -75,6 +75,8 @@ type PartnerSnapshot struct {
 }
 
 type PartnerRepository interface {
+	PartnerGroupCatalog(ctx context.Context, ownerID int64) (*PartnerGroupCatalog, error)
+	StorePartnerGroups(ctx context.Context, ownerID int64, rows []PartnerGroupRow) error
 	ListInvitations(ctx context.Context, ownerID int64, offset, limit int) ([]PartnerInvitation, int64, error)
 	VoidInvitations(ctx context.Context, ownerID int64, ids []int64) (int64, error)
 	Directory(ctx context.Context, query PartnerDirectoryQuery) (*PartnerDirectory, error)

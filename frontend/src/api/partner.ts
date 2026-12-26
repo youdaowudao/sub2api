@@ -154,3 +154,36 @@ export async function issueInvitations(count: number) {
 export async function voidInvitations(ids: number[]) {
   return (await apiClient.post<{ count: number }>(invitationURL + '/void', { ids })).data
 }
+
+export type PartnerPricingMode = 'percent' | 'fixed' | 'manual'
+
+export interface PartnerGroupEdit {
+  group_id: number
+  enabled: boolean
+  display_name: string
+  description: string
+  position: number
+  mode: PartnerPricingMode
+  amount: string
+  purchase: string
+  revision: number
+}
+
+export interface PartnerGroupRow extends PartnerGroupEdit {
+  group_name: string
+  reference_rate: string
+  sale: string
+  minimum: string
+  profit: string
+  floor_applied: boolean
+}
+
+export async function getPartnerGroups() {
+  return (await apiClient.get<{ owner_fee: string; groups: PartnerGroupRow[] }>('/user/partner/groups')).data
+}
+
+export async function savePartnerGroups(ownerFee: string, groups: PartnerGroupEdit[]) {
+  return (await apiClient.put<PartnerGroupRow[]>('/user/partner/groups', {
+    owner_fee: ownerFee, groups
+  })).data
+}

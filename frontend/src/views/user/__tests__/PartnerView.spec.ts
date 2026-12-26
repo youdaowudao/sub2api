@@ -48,7 +48,7 @@ describe('partner workspace', () => {
     finish({ ...progress, site })
     await flushPromises()
     expect(wrapper.get('a[target="_blank"]').attributes('href')).toContain('partner-3.localhost')
-    expect(wrapper.findAll('nav button').map(b => b.text())).toEqual(['partner.home', 'partner.settings', 'partner.wallet', 'partner.admin.registration', 'partner.admin.invitations', 'partner.admin.customers', 'partner.admin.events'])
+    expect(wrapper.findAll('nav button').map(b => b.text())).toEqual(['partner.home', 'partner.settings', 'partner.wallet', 'partner.admin.groups', 'partner.admin.registration', 'partner.admin.invitations', 'partner.admin.customers', 'partner.admin.events'])
     expect(wrapper.find('a[href="/purchase"]').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -137,4 +137,20 @@ describe('partner workspace', () => {
     expect(getWorkspace).toHaveBeenCalledWith(false)
     w.unmount()
   })
+  it('skips group editing when the global switch is off or the site is paused', async () => {
+    for (const candidate of [
+      { ...progress, site: { ...site, state: 'paused' } },
+      { ...progress, site, policy: { ...progress.policy, enabled: false } }
+    ]) {
+      vi.mocked(getWorkspace).mockResolvedValueOnce(candidate as PartnerWorkspace)
+      const wrapper = mount(PartnerView)
+      try {
+        await flushPromises()
+        expect(wrapper.findAll('nav button').map(b => b.text())).not.toContain('partner.admin.groups')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  })
+
 })

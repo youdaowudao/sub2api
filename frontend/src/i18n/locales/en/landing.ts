@@ -1,6 +1,35 @@
 export default {
   partner: {
+    groupPricing: {
+      purchase: 'Purchase rate',
+      sale: 'Selling rate',
+      margin: 'Profit per 100 collected',
+      rule: 'Pricing',
+      percent: 'Markup (%)',
+      fixed: 'Add to multiplier',
+      manual: 'Set selling rate',
+      label: 'Name shown to customers',
+      note: 'Customer description',
+      position: 'Order',
+      visible: 'Offer',
+      minimum: 'Minimum rate {min}',
+      floor: 'Main site price changed. Minimum rate applied.',
+      preview: 'Review changes',
+      confirm: 'Save changes',
+      previous: 'Previous sale',
+      next: 'New sale',
+      intro: 'The default markup is 20%. A manually entered selling rate follows the original ratio as the purchase rate changes.',
+      empty: 'The main site has no groups for sale.',
+      below: 'Enter a selling rate at or above the minimum.',
+      big: 'Large price change. Check the amounts.',
+      failed: 'Could not load groups. Retry.',
+      conflict: 'Save failed. Check the purchase price, selling rate and group availability. Refresh to retry.',
+      bulk: 'Confirm changes to {count} groups',
+      unavailable: 'Off sale',
+      active: 'On sale'
+    },
     admin: {
+      groups: 'Group pricing',
       invitations: 'Invitation codes',
       directory: 'Manage sites',
       search: 'Search name, address, site ID or email',
@@ -125,6 +154,7 @@ export default {
       exportFailed: 'Export failed',
     },
     actions: {
+      groups: 'Changed groups and prices',
       issue_invitations: 'Issued invitations',
       void_invitations: 'Voided invitations',
       create: 'Created site',

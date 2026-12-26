@@ -1,0 +1,97 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+// Groups use the main administrator's shared rate. Personal discounts on the
+// owner account belong to that account only. New listings have no override row.
+const partnerOfferPredicate = "g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard'   AND COALESCE(g.partner_available, NOT g.is_exclusive)"
+
+// Missing policies are disabled, just like the workstation. The same
+// predicate runs on the write, even if the owner's page was already open.
+const partnerCanPrice = `s.state = 'active'
+	AND EXISTS (SELECT 1 FROM settings WHERE key=$2 AND (value::jsonb->'enabled')='true'::jsonb)`
+
+func (r *partnerRepository) PartnerGroupCatalog(ctx context.Context, ownerID int64) (*service.PartnerGroupCatalog, error) {
+	const query = `
+	SELECT COALESCE(jsonb_agg(jsonb_build_object(
+		'group_id',g.id,'group_name',g.name,'purchase',g.rate_multiplier::text,
+		'display_name',COALESCE(NULLIF(p.display_name,''),g.name),
+		'description',COALESCE(p.description,g.description,''),
+		'position',COALESCE(p.position,g.sort_order),'enabled',COALESCE(p.enabled,true),
+		'mode',COALESCE(p.mode,'percent'),'amount',COALESCE(p.amount,0.2)::text,
+		'reference_rate',COALESCE(p.reference_rate,g.rate_multiplier)::text,
+		'revision',COALESCE(p.revision,0)
+	) ORDER BY COALESCE(p.position,g.sort_order),g.id) FILTER (WHERE g.id IS NOT NULL),'[]'::jsonb)
+	FROM partner_sites s
+	LEFT JOIN groups g ON ` + partnerOfferPredicate + `
+	LEFT JOIN partner_group_prices p ON p.site_id=s.id AND p.group_id=g.id
+	WHERE s.owner_id=$1 AND ` + partnerCanPrice + ` GROUP BY s.id`
+	var data []byte
+	err := scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{ownerID, service.SettingKeyPartnerPolicy}, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrPartnerSiteNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	catalog := &service.PartnerGroupCatalog{}
+	if err = json.Unmarshal(data, &catalog.Groups); err != nil {
+		return nil, err
+	}
+	return catalog, nil
+}
+
+// All rows must still match the confirmed reference price AND the site revision.
+// A concurrent insert/update can race a read. Check the resulting count and
+// rollback the entire owner transaction on any mismatch, including its event.
+func (r *partnerRepository) StorePartnerGroups(ctx context.Context, ownerID int64, rows []service.PartnerGroupRow) error {
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	const query = `WITH target AS MATERIALIZED (
+		SELECT s.id FROM partner_sites s WHERE s.owner_id=$1 AND ` + partnerCanPrice + ` FOR UPDATE OF s
+	), input AS (
+		SELECT * FROM jsonb_to_recordset($3::jsonb) AS item(group_id bigint,display_name text,description text,
+			position integer,enabled boolean,mode text,amount numeric,reference_rate numeric,purchase numeric,revision bigint)
+	), allowed AS MATERIALIZED (
+		SELECT t.id AS site_id,i.*,to_jsonb(old) AS previous FROM target t CROSS JOIN input i
+		JOIN groups g ON g.id=i.group_id AND g.rate_multiplier=i.purchase
+		LEFT JOIN partner_group_prices old ON old.site_id=t.id AND old.group_id=g.id
+		WHERE ` + partnerOfferPredicate + ` AND COALESCE(old.revision,0)=i.revision-1
+		ORDER BY g.id FOR SHARE OF g
+	), changed AS (
+		INSERT INTO partner_group_prices AS p
+			(site_id,group_id,display_name,description,position,enabled,mode,amount,reference_rate,revision)
+		SELECT site_id,group_id,display_name,description,position,enabled,mode,amount,reference_rate,revision
+		FROM allowed ORDER BY group_id
+		ON CONFLICT (site_id,group_id) DO UPDATE SET display_name=excluded.display_name,
+			description=excluded.description,position=excluded.position,enabled=excluded.enabled,
+			mode=excluded.mode,amount=excluded.amount,reference_rate=excluded.reference_rate,
+			revision=excluded.revision
+		WHERE p.revision=excluded.revision-1
+		RETURNING *
+	), logged AS (
+		INSERT INTO partner_events(site_id,actor_id,action,before_data,after_data,client_ip)
+		SELECT c.site_id,$1,'groups',jsonb_build_object('groups',jsonb_agg(a.previous ORDER BY c.group_id)),
+			jsonb_build_object('groups',jsonb_agg(to_jsonb(c) ORDER BY c.group_id)),NULLIF($4,'')::inet
+		FROM changed c JOIN allowed a USING(site_id,group_id) GROUP BY c.site_id
+	)
+	SELECT count(*) FROM changed`
+	var count int
+	err = scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{ownerID, service.SettingKeyPartnerPolicy, string(raw), service.PartnerClientIP(ctx)}, &count)
+	if err != nil {
+		return err
+	}
+	if count != len(rows) {
+		return service.InvalidPartnerSetting("groups")
+	}
+	return nil
+}

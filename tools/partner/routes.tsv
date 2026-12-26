@@ -355,6 +355,7 @@ http	GET	/api/v1/user/partner/customers	handler.(*UserHandler).PartnerCustomers-
 http	GET	/api/v1/user/partner/events	handler.(*UserHandler).PartnerEvents-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
 http	GET	/api/v1/user/partner/invitations	handler.(*UserHandler).PartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	GET	/api/v1/user/partner/registration	handler.(*UserHandler).PartnerRegistration-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
+http	GET	/api/v1/user/partner/groups	handler.(*UserHandler).PartnerGroups-fm	主站	阶段2，主站站长只管理名下分站，不能选其他站
 http	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	全站只认一个域名，分站先不开
 http	GET	/api/v1/user/platform-quotas	handler.(*UserHandler).GetMyPlatformQuotas-fm	都能用	阶段2。只看自己的，金额是本站售价
 http	GET	/api/v1/user/profile	handler.(*UserHandler).GetProfile-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
@@ -859,6 +860,7 @@ http	PUT	/api/v1/user/notify-email/toggle	handler.(*UserHandler).ToggleNotifyEma
 http	PUT	/api/v1/user/partner/brand	handler.(*UserHandler).SavePartnerBrand-fm	主站	阶段1，站长用主站登录身份管理自己的分站
 http	PUT	/api/v1/user/partner/customers/:customerID/state	handler.(*UserHandler).SetPartnerCustomerState-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
 http	PUT	/api/v1/user/partner/registration	handler.(*UserHandler).UpdatePartnerRegistration-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
+http	PUT	/api/v1/user/partner/groups	handler.(*UserHandler).UpdatePartnerGroups-fm	主站	阶段2，主站站长只管理名下分站，不能选其他站
 http	PUT	/api/v1/user/password	handler.(*UserHandler).ChangePassword-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
 mcp	DELETE	/api/v1/admin/accounts/:id	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
 mcp	DELETE	/api/v1/admin/accounts/:id/ollama-cloud-usage/session	routes.accountRouteGroup.mount.func2	主站	分站不开 MCP；和网页同一个接口
@@ -1152,6 +1154,7 @@ mcp	GET	/api/v1/user/partner/customers	handler.(*UserHandler).PartnerCustomers-f
 mcp	GET	/api/v1/user/partner/events	handler.(*UserHandler).PartnerEvents-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/invitations	handler.(*UserHandler).PartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/registration	handler.(*UserHandler).PartnerRegistration-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/partner/groups	handler.(*UserHandler).PartnerGroups-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/platform-quotas	handler.(*UserHandler).GetMyPlatformQuotas-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/profile	handler.(*UserHandler).GetProfile-fm	主站	分站不开 MCP；和网页同一个接口
@@ -1436,6 +1439,7 @@ mcp	PUT	/api/v1/user/notify-email/toggle	handler.(*UserHandler).ToggleNotifyEmai
 mcp	PUT	/api/v1/user/partner/brand	handler.(*UserHandler).SavePartnerBrand-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/user/partner/customers/:customerID/state	handler.(*UserHandler).SetPartnerCustomerState-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/user/partner/registration	handler.(*UserHandler).UpdatePartnerRegistration-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/user/partner/groups	handler.(*UserHandler).UpdatePartnerGroups-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/user/password	handler.(*UserHandler).ChangePassword-fm	主站	分站不开 MCP；和网页同一个接口
 setup	GET	/setup/status	setup.getStatus	系统	只在首次安装时出现，装好就没有了
 setup	POST	/setup/install	setup.install	系统	只在首次安装时出现，装好就没有了

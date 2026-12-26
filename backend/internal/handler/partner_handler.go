@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"github.com/shopspring/decimal"
 	"net/http"
 	"strconv"
 	"strings"
@@ -230,6 +231,40 @@ func (h *UserHandler) changePartnerCustomer(c *gin.Context, admin bool) {
 		return
 	}
 	response.Success(c, gin.H{"active": *req.Active})
+}
+
+func (h *UserHandler) PartnerGroups(c *gin.Context) {
+	scope, ok := partnerScope(c, false)
+	if !ok {
+		return
+	}
+	cfg, err := h.partner.PartnerGroups(c.Request.Context(), scope.ActorID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, cfg)
+}
+
+func (h *UserHandler) UpdatePartnerGroups(c *gin.Context) {
+	scope, ok := partnerScope(c, false)
+	if !ok {
+		return
+	}
+	var req struct {
+		OwnerFee decimal.Decimal            `json:"owner_fee"`
+		Groups   []service.PartnerGroupEdit `json:"groups"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid group edits")
+		return
+	}
+	cfg, err := h.partner.SavePartnerGroups(c.Request.Context(), scope.ActorID, req.OwnerFee, req.Groups)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, cfg)
 }
 
 func (h *UserHandler) PartnerRegistration(c *gin.Context) {

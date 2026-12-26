@@ -1,6 +1,35 @@
 export default {
   partner: {
+    groupPricing: {
+      purchase: '进货倍率',
+      sale: '售价倍率',
+      margin: '每收 100 元赚',
+      rule: '调价方式',
+      percent: '按比例加价（%）',
+      fixed: '固定增加倍率',
+      manual: '手填售价倍率',
+      label: '客户看到的分组名',
+      note: '给客户的说明',
+      position: '排序',
+      visible: '开放',
+      minimum: '最低倍率 {min}',
+      floor: '主站成本变化后已自动保底',
+      preview: '核对改价',
+      confirm: '确认保存',
+      previous: '原售价',
+      next: '新售价',
+      intro: '默认按主站进货倍率加价 20%。主站改价时，手填售价会按原来的比例跟着变。',
+      empty: '主站当前没有可卖分组。',
+      below: '请将新售价调到最低倍率或以上。',
+      big: '价格变动较大，请核对。',
+      failed: '分组加载失败，请重试。',
+      conflict: '保存失败。请核对进货价、售价和分组状态，刷新后重试。',
+      bulk: '确认下列 {count} 个分组的调整',
+      unavailable: '暂停销售',
+      active: '销售中'
+    },
     admin: {
+      groups: '分组管理',
       invitations: '注册邀请码',
       directory: '分站管理',
       search: '搜索站名、测试地址、站号或邮箱',
@@ -125,6 +154,7 @@ export default {
       exportFailed: '导出失败',
     },
     actions: {
+      groups: '修改分组与售价',
       issue_invitations: '生成邀请码',
       void_invitations: '作废邀请码',
       create: '开站',

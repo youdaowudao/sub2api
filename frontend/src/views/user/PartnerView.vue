@@ -31,7 +31,7 @@
       </div>
       <template v-else>
         <nav class="flex flex-wrap gap-2" :aria-label="t('partner.title')">
-          <button v-for="tab in tabs" :key="tab" type="button" class="btn" :class="tab === current ? 'btn-primary' : 'btn-secondary'"
+          <button v-for="tab in visibleTabs" :key="tab" type="button" class="btn" :class="tab === current ? 'btn-primary' : 'btn-secondary'"
             :aria-pressed="tab === current" @click="current = tab">{{ tab === 'home' || tab === 'settings' || tab === 'wallet' ? t('partner.' + tab) : t('partner.admin.' + tab) }}</button>
         </nav>
         <div v-show="current === 'home'" class="card space-y-4 p-6">
@@ -94,6 +94,7 @@
         </form>
         <PartnerInvitations v-if="current === 'invitations'" />
         <PartnerRegistrationEditor v-if="current === 'registration'" />
+        <PartnerGroups v-if="canEditGroups && current === 'groups'" />
         <PartnerRecords v-if="current === 'customers' || current === 'events'" :key="current" :mode="current" />
       </template>
     </div>
@@ -103,6 +104,7 @@
 <script setup lang="ts">
 import PartnerInvitations from '@/features/partner/components/PartnerInvitations.vue'
 import PartnerRegistrationEditor from '@/features/partner/components/PartnerRegistrationEditor.vue'
+import PartnerGroups from '@/features/partner/components/PartnerGroups.vue'
 import PartnerRecords from '@/features/partner/components/PartnerRecords.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -117,7 +119,9 @@ const appStore = useAppStore()
 const workspace = ref<PartnerWorkspace>()
 const busy = ref(false)
 const failure = ref('')
-const tabs = ['home', 'settings', 'wallet', 'registration', 'invitations', 'customers', 'events'] as const
+const tabs = ['home', 'settings', 'wallet', 'groups', 'registration', 'invitations', 'customers', 'events'] as const
+const canEditGroups = computed(() => !!workspace.value?.policy.enabled && workspace.value.site?.state === 'active')
+const visibleTabs = computed(() => tabs.filter(tab => tab !== 'groups' || canEditGroups.value))
 const current = ref<typeof tabs[number]>('home')
 const form = ref<Pick<PartnerSite, 'name' | 'logo' | 'site_brand'>>({ name: '', logo: '', site_brand: {} })
 const previewURL = computed(() => {
