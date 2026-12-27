@@ -6,7 +6,8 @@ import Pagination from '@/components/common/Pagination.vue'
 
 const api = vi.hoisted(() => ({ getMyOrders: vi.fn(), getRefundEligibleProviders: vi.fn() }))
 vi.mock('@/api/payment', () => ({ paymentAPI: api }))
-vi.mock('@/stores', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
+const settings = { partner_customer: false }
+vi.mock('@/stores', () => ({ useAppStore: () => ({ showError: vi.fn(), cachedPublicSettings: settings }) }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
@@ -16,6 +17,7 @@ enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   vi.clearAllMocks()
+  settings.partner_customer = false
   api.getMyOrders.mockResolvedValue({ data: { items: [], total: 100 } })
   api.getRefundEligibleProviders.mockResolvedValue({ data: { provider_instance_ids: [] } })
 })
@@ -24,7 +26,8 @@ async function openOrders() {
   const wrapper = mount(UserOrdersView, {
     global: { stubs: {
       AppLayout: { template: '<div><slot /></div>' },
-      OrderTable: true, BaseDialog: true, Icon: true, Pagination: true, teleport: true
+      OrderTable: { props: ['orders'], template: '<div><slot v-for="row in orders" name="actions" :row="row" /></div>' },
+      BaseDialog: true, Icon: true, Pagination: true, RouterLink: { name: 'RouterLink', props: ['to'], template: '<a><slot /></a>' }, teleport: true
     } }
   })
   await flushPromises()
@@ -34,6 +37,15 @@ async function openOrders() {
 }
 
 describe('order status filtering', () => {
+  it.each([false, true])('only links to the main-site ticket form when partner_customer=%s', async partner => {
+    settings.partner_customer = partner
+    api.getMyOrders.mockResolvedValue({ data: { items: [{ id: 101, status: 'COMPLETED' }], total: 1 } })
+    const wrapper = await openOrders()
+    const link = wrapper.findComponent({ name: 'RouterLink' })
+    expect(link.exists()).toBe(!partner)
+    if (!partner) expect(link.props('to')).toEqual({ path: '/tickets', query: { order: 101 } })
+  })
+
   it('loads the first page with the selected status', async () => {
     const wrapper = await openOrders()
     const select = wrapper.getComponent(Select)

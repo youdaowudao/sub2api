@@ -27,6 +27,7 @@ func RegisterUserRoutes(
 	{
 		// 用户接口
 		user := authenticated.Group("/user")
+		h.Tickets.Register(user, false)
 		{
 			user.GET("/profile", h.User.GetProfile)
 			user.GET("/partner", h.User.GetPartner)

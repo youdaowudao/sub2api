@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 
 	"github.com/google/wire"
 	"github.com/redis/go-redis/v9"
@@ -157,6 +158,7 @@ func provideCleanup(
 	referenceMediaService *service.ReferenceMediaService,
 	userAccountBlocks *service.UserAccountBlockService,
 	imageStorageSettings *service.ImageStorageSettingService,
+	ticketFiles *ticket.Files,
 ) func() {
 	return provideAppLifecycle(
 		entClient,
@@ -215,6 +217,7 @@ func provideCleanup(
 		referenceMediaService,
 		userAccountBlocks,
 		imageStorageSettings,
+		ticketFiles,
 	).Cleanup
 }
 
@@ -275,6 +278,7 @@ func provideAppLifecycle(
 	referenceMediaService *service.ReferenceMediaService,
 	userAccountBlocks *service.UserAccountBlockService,
 	imageStorageSettings *service.ImageStorageSettingService,
+	ticketFiles *ticket.Files,
 ) *AppLifecycle {
 	type cleanupStep struct {
 		name string
@@ -362,6 +366,12 @@ func provideAppLifecycle(
 		{"IdempotencyCleanupService", func() error {
 			if idempotencyCleanup != nil {
 				idempotencyCleanup.Stop()
+			}
+			return nil
+		}},
+		{"TicketFiles", func() error {
+			if ticketFiles != nil {
+				ticketFiles.Stop()
 			}
 			return nil
 		}},

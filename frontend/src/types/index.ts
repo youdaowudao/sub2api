@@ -364,6 +364,7 @@ export interface AuthResponse {
 }
 
 export interface CurrentUserResponse extends User {
+  tickets?: import('@/api/tickets').TicketSummary
   run_mode?: 'standard' | 'simple'
 }
 

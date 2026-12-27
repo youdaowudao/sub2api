@@ -207,6 +207,7 @@
       </template>
 
       <UserErrorRequestsTable
+        :partner-customer="appStore.cachedPublicSettings?.partner_customer"
         v-else-if="errorViewEnabled"
         :rows="errorRows"
         :total="errorTotal"

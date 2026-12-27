@@ -262,6 +262,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/tickets',
+    name: 'Tickets',
+    component: () => import('@/views/user/TicketsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'My tickets', titleKey: 'tickets.personal' }
+  },
+  {
     path: '/usage',
     name: 'Usage',
     component: () => import('@/views/user/UsageView.vue'),
@@ -709,6 +715,13 @@ const routes: RouteRecordRaw[] = [
       descriptionKey: 'admin.promptAudit.description',
       requiresRiskControl: true
     }
+  },
+  {
+    path: '/admin/tickets',
+    name: 'AdminTickets',
+    component: () => import('@/views/user/TicketsView.vue'),
+    props: { admin: true },
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Tickets', titleKey: 'tickets.management' }
   },
   {
     path: '/admin/usage',

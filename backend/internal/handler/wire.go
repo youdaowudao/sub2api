@@ -207,6 +207,7 @@ func ProvideUserHandler(
 // ProvideHandlers creates the Handlers struct
 func ProvideHandlers(
 	authHandler *AuthHandler,
+	ticketHandler *TicketHandler,
 	userHandler *UserHandler,
 	mcpOAuthHandler *MCPOAuthHandler,
 	apiKeyHandler *APIKeyHandler,
@@ -235,7 +236,9 @@ func ProvideHandlers(
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
 ) *Handlers {
+	authHandler.tickets = ticketHandler.repo
 	return &Handlers{
+		Tickets:          ticketHandler,
 		Auth:             authHandler,
 		User:             userHandler,
 		MCPOAuth:         mcpOAuthHandler,
@@ -268,6 +271,7 @@ func ProvideHandlers(
 var ProviderSet = wire.NewSet(
 	// Top-level handlers
 	NewAuthHandler,
+	NewTicketHandler,
 	ProvideUserHandler,
 	NewMCPOAuthHandler,
 	NewAPIKeyHandler,

@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 
 	"github.com/gin-gonic/gin"
 )
@@ -22,6 +23,7 @@ type AuthHandler struct {
 	cfg                  *config.Config
 	authService          *service.AuthService
 	userService          *service.UserService
+	tickets              ticket.Repository
 	settingSvc           *service.SettingService
 	promoService         *service.PromoService
 	redeemService        *service.RedeemService
@@ -446,7 +448,8 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 
 	type UserResponse struct {
 		userProfileResponse
-		RunMode string `json:"run_mode"`
+		RunMode string          `json:"run_mode"`
+		Tickets *ticket.Summary `json:"tickets,omitempty"`
 	}
 
 	runMode := config.RunModeStandard
@@ -454,7 +457,16 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		runMode = h.cfg.RunMode
 	}
 
+	var summary *ticket.Summary
+	if c.Query("tickets") == "1" && h.tickets != nil && service.PartnerSiteID(c.Request.Context()) == 0 {
+		if data, err := h.tickets.Summary(c.Request.Context(), ticket.Actor{ID: subject.UserID, Admin: user.IsAdmin()}); err == nil {
+			summary = &data
+		} else {
+			slog.Warn("ticket summary unavailable")
+		}
+	}
 	response.Success(c, UserResponse{
+		Tickets:             summary,
 		userProfileResponse: userProfileResponseFromService(user, identities),
 		RunMode:             runMode,
 	})
