@@ -143,6 +143,14 @@ describe('feature route guard', () => {
     expect(next).toHaveBeenCalledWith()
   })
 
+  it('keeps the owner ledger reachable from the main site while sites are paused', async () => {
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { partner_enabled: false }
+    const owner = runGuard({}, '/partner')
+    await owner.navigation
+    expect(owner.next).toHaveBeenCalledWith()
+  })
+
   it('keeps customer records available without opening the owner workspace on the customer domain', async () => {
     appStore.publicSettingsLoaded = true
     appStore.cachedPublicSettings = { partner_customer: true }

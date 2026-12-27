@@ -198,6 +198,7 @@ http	GET	/api/v1/admin/ops/ws/qps	admin.(*OpsHandler).QPSWSHandler-fm	主站	管
 http	GET	/api/v1/admin/partners	handler.(*UserHandler).ListAdminPartners-fm	主站	阶段1，主站管理员通过分站管理操作指定站
 http	GET	/api/v1/admin/partners/:siteID/customers	handler.(*UserHandler).AdminPartnerCustomers-fm	主站	阶段1，主站管理员通过分站管理操作指定站
 http	GET	/api/v1/admin/partners/:siteID/events	handler.(*UserHandler).AdminPartnerEvents-fm	主站	阶段1，主站管理员通过分站管理操作指定站
+http	GET	/api/v1/admin/partners/:siteID/finance	handler.(*UserHandler).AdminPartnerFinance-fm	主站	阶段 3，管理员按本站编号审核提现、对账及调账
 http	GET	/api/v1/admin/payment/config	admin.(*PaymentHandler).GetConfig-fm	主站	管理后台
 http	GET	/api/v1/admin/payment/dashboard	admin.(*PaymentHandler).GetDashboard-fm	主站	管理后台
 http	GET	/api/v1/admin/payment/orders	admin.(*PaymentHandler).ListOrders-fm	主站	管理后台
@@ -355,6 +356,7 @@ http	GET	/api/v1/user/partner/codes	handler.(*UserHandler).ListBalanceCodes-fm	�
 http	GET	/api/v1/user/partner/customers	handler.(*UserHandler).PartnerCustomers-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
 http	GET	/api/v1/user/partner/customers/:customerID/receipts	handler.(*UserHandler).PartnerCustomerReceipts-fm	主站	阶段 3，站长按本站客户及自收原单加款与收回
 http	GET	/api/v1/user/partner/events	handler.(*UserHandler).PartnerEvents-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
+http	GET	/api/v1/user/partner/finance	handler.(*UserHandler).PartnerFinance-fm	主站	阶段 3，站长按主站个人登录身份查询和办理经营收益
 http	GET	/api/v1/user/partner/invitations	handler.(*UserHandler).PartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	GET	/api/v1/user/partner/registration	handler.(*UserHandler).PartnerRegistration-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
 http	GET	/api/v1/user/partner/groups	handler.(*UserHandler).PartnerGroups-fm	主站	阶段2，主站站长只管理名下分站，不能选其他站
@@ -575,6 +577,7 @@ http	POST	/api/v1/admin/ops/alert-rules	admin.(*OpsHandler).CreateAlertRule-fm	�
 http	POST	/api/v1/admin/ops/alert-silences	admin.(*OpsHandler).CreateAlertSilence-fm	主站	管理后台
 http	POST	/api/v1/admin/ops/runtime/logging/reset	admin.(*OpsHandler).ResetRuntimeLogConfig-fm	主站	管理后台
 http	POST	/api/v1/admin/ops/system-logs/cleanup	admin.(*OpsHandler).CleanupSystemLogs-fm	主站	管理后台
+http	POST	/api/v1/admin/partners/:siteID/finance	handler.(*UserHandler).ChangeAdminPartnerFinance-fm	主站	阶段 3，管理员按本站编号审核提现、对账及调账
 http	POST	/api/v1/admin/payment/orders/:id/cancel	admin.(*PaymentHandler).CancelOrder-fm	主站	管理后台
 http	POST	/api/v1/admin/payment/orders/:id/refund	admin.(*PaymentHandler).ProcessRefund-fm	主站	管理后台
 http	POST	/api/v1/admin/payment/orders/:id/refund/query	admin.(*PaymentHandler).QueryAndFinalizeRefund-fm	主站	管理后台
@@ -715,6 +718,7 @@ http	POST	/api/v1/user/partner	handler.(*UserHandler).CreatePartner-fm	主站	�
 http	POST	/api/v1/user/partner/codes	handler.(*UserHandler).IssueBalanceCodes-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	POST	/api/v1/user/partner/codes/void	handler.(*UserHandler).VoidBalanceCodes-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	POST	/api/v1/user/partner/customers/:customerID/balance	handler.(*UserHandler).TransferPartnerCustomerBalance-fm	主站	阶段 3，站长按本站客户及自收原单加款与收回
+http	POST	/api/v1/user/partner/finance	handler.(*UserHandler).ChangePartnerFinance-fm	主站	阶段 3，站长按主站个人登录身份查询和办理经营收益
 http	POST	/api/v1/user/partner/invitations	handler.(*UserHandler).IssuePartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	POST	/api/v1/user/partner/invitations/void	handler.(*UserHandler).VoidPartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	POST	/api/v1/user/partner/wallet/redeem	handler.(*RedeemHandler).RedeemPartnerStock-fm	主站	阶段 3，登录站长的经营钱包及本站余额码

@@ -289,3 +289,83 @@ export async function transferPartnerBalance(customerId: number, input: PartnerT
     '/user/partner/customers/' + customerId + '/balance', input
   )).data
 }
+
+export interface PartnerPayout {
+  id: number
+  state: 'requested' | 'approved' | 'paid' | 'rejected'
+  amount: string
+  destination?: string
+  note: string
+  created_at: string
+  reviewed_at?: string
+  reviewed_by?: number
+  finished_at?: string
+  finished_by?: number
+}
+
+export interface PartnerFinance {
+  site_id: number
+  summary: {
+    version: number
+    auto: boolean
+    hours: number
+    balance: string
+    earned: string
+    income: string
+    waiting: string
+    debt: string
+    pending: string
+    paid: string
+    transferred: string
+    fees: string
+    gross: string
+    returned: string
+    reserved: string
+    due: string
+    received: string
+    wholesale: string
+    unposted: string
+  }
+  history: Array<{
+    id: number
+    kind: string
+    actor_id: number
+    payout_id?: number
+    created_at: string
+    amount: string
+    income_after: string
+    wallet_delta: string
+    wallet_after: string
+    settled: string
+    reason: string
+  }>
+  payouts: PartnerPayout[]
+  payments: Array<{
+    id: number
+    order_type: string
+    paid_at: string
+    pay_amount: string
+    amount: string
+    fee: string
+    status: string
+    reserved: string
+    returned: string | null
+  }>
+  check?: Record<string, number | null>
+  total: number
+  payout_count: number
+  payment_count: number
+  email_verification: boolean
+}
+
+function financeURL(adminSiteId?: number) {
+  return adminSiteId === undefined ? '/user/partner/finance' : '/admin/partners/' + adminSiteId + '/finance'
+}
+
+export async function readPartnerFinance(adminSiteId: number | undefined, page: number) {
+  return (await apiClient.get<PartnerFinance>(financeURL(adminSiteId), { params: { page, page_size: 20 } })).data
+}
+
+export async function changePartnerFinance(adminSiteId: number | undefined, payload: Record<string, unknown>) {
+  return (await apiClient.post<{ request_id: string }>(financeURL(adminSiteId), payload)).data
+}

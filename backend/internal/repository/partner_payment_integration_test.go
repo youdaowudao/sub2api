@@ -4,9 +4,11 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/shopspring/decimal"
 	"strconv"
 	"testing"
 	"time"
@@ -211,4 +213,20 @@ func TestPartnerOnlinePayments(t *testing.T) {
 	require.Equal(t, 80.0, walletBalance())
 	require.Equal(t, 78.4, personal(u.ID))
 	require.Equal(t, initial, personal(owner.ID))
+	// Full cash and order fees are checked once, including the manual partial
+	// refund. Goods and recharge orders must never appear as profit postings.
+	siteFinance, readErr := sites.ReadFinance(ctx, service.PartnerScope{Admin: true, ActorID: owner.ID, SiteID: a.ID}, 0, 20)
+	require.NoError(t, readErr)
+	require.Equal(t, int64(3), siteFinance.PaymentCount)
+	var gaps map[string]any
+	require.NoError(t, json.Unmarshal(siteFinance.Check, &gaps))
+	require.Zero(t, gaps["online"])
+	require.Zero(t, gaps["missing_refund"])
+	var orderTotals map[string]any
+	require.NoError(t, json.Unmarshal(siteFinance.Summary, &orderTotals))
+	require.Equal(t, "98.40000000", decimal.RequireFromString(orderTotals["unposted"].(string)).StringFixed(8))
+	require.True(t, decimal.RequireFromString(orderTotals["fees"].(string)).GreaterThan(decimal.RequireFromString("1.6")))
+	require.Zero(t, decimal.RequireFromString(orderTotals["earned"].(string)).Sign())
+	require.True(t, decimal.RequireFromString(orderTotals["returned"].(string)).GreaterThan(decimal.NewFromInt(40)))
+
 }

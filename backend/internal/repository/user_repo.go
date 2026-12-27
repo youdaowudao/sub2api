@@ -1115,7 +1115,7 @@ func (r *userRepository) AdjustBalance(ctx context.Context, id int64, delta floa
 	const updateSQL = `
 		UPDATE users
 		SET balance = balance + $1, updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL AND balance + $1 >= 0
+		WHERE id = $2 AND deleted_at IS NULL AND partner_site_id IS NULL AND balance + $1 >= 0
 		RETURNING balance - $1, balance
 	`
 	change, ok, err := scanBalanceChange(ctx, clientFromContext(ctx, r.client), updateSQL, delta, id)
@@ -1147,7 +1147,7 @@ func (r *userRepository) SetBalance(ctx context.Context, id int64, value float64
 	const updateSQL = `
 		UPDATE users AS u
 		SET balance = $1, updated_at = NOW()
-		FROM (SELECT id, balance FROM users WHERE id = $2 AND deleted_at IS NULL) AS prev
+		FROM (SELECT id, balance FROM users WHERE id = $2 AND deleted_at IS NULL AND partner_site_id IS NULL) AS prev
 		WHERE u.id = prev.id AND u.deleted_at IS NULL
 		RETURNING prev.balance, u.balance
 	`
@@ -1164,7 +1164,7 @@ func (r *userRepository) SetBalance(ctx context.Context, id int64, value float64
 // currentBalance 读取用户当前余额，用户不存在时返回 ErrUserNotFound。
 func (r *userRepository) currentBalance(ctx context.Context, id int64) (balance float64, err error) {
 	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx,
-		`SELECT balance FROM users WHERE id = $1 AND deleted_at IS NULL`, id)
+		`SELECT balance FROM users WHERE id = $1 AND deleted_at IS NULL AND partner_site_id IS NULL`, id)
 	if err != nil {
 		return 0, err
 	}

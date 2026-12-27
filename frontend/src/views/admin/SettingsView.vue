@@ -6814,6 +6814,9 @@
                   <span>{{ t("partner.enable") }}</span>
                   <Toggle v-model="form.partner_policy.enabled" />
                 </label>
+                <router-link v-if="!form.partner_policy.enabled" to="/admin/partners" class="text-primary-600 underline">
+                  {{ t('partner.admin.directory') }} · {{ t('partner.admin.finance') }}
+                </router-link>
                 <label class="flex items-center gap-3">
                   <input v-model="form.partner_policy.collection_enabled" type="checkbox" />
                   {{ t('partner.online.enable') }}
@@ -6821,6 +6824,10 @@
                 <label class="block">
                   <span class="input-label">{{ t('partner.online.rate') }}</span>
                   <input v-model.number="form.partner_policy.collection_rate" type="number" min="0" step="any" class="input" required />
+                </label>
+                <label class="block text-sm">
+                  <span>{{ t('partner.money.period') }}</span>
+                  <input v-model.number="form.partner_policy.settlement_hours" type="number" min="0" step="1" class="input" required />
                 </label>
                 <p class="text-sm text-gray-500">{{ t("partner.either") }}</p>
                 <div class="grid gap-4 sm:grid-cols-2">
@@ -11633,6 +11640,7 @@ async function loadSettings() {
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
     form.site_brand = settings.site_brand ?? {};
     form.partner_policy = settings.partner_policy ?? form.partner_policy;
+    if (form.partner_policy) form.partner_policy.settlement_hours ??= 24;
     partnerWasEnabled.value = settings.partner_policy?.enabled === true;
     for (const [key, value] of Object.entries(settings)) {
       if (key === "ws_ingress_config" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" || key === "openai_native_tpm_stream_recovery_enabled") continue;

@@ -36,7 +36,8 @@
       <template v-else>
         <button class="btn btn-secondary" type="button" @click="site = undefined">{{ t('partner.admin.back') }}</button>
         <h2 class="text-xl font-semibold">{{ site.name || site.host }} · {{ t('partner.admin.' + tab) }}</h2>
-        <PartnerRecords :key="site.id + '-' + tab" :admin-site-id="site.id" :mode="tab" />
+        <PartnerFinance v-if="tab === 'finance'" :key="site.id" :admin-site-id="site.id" />
+        <PartnerRecords v-else :key="site.id + '-' + tab" :admin-site-id="site.id" :mode="tab" />
       </template>
     </div>
   </AppLayout>
@@ -47,13 +48,14 @@ import { ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import PartnerFinance from '@/features/partner/components/PartnerFinance.vue'
 import PartnerRecords from '@/features/partner/components/PartnerRecords.vue'
 import { getPartnerDirectory, setPartnerState, type PartnerDirectory, type PartnerSummary } from '@/api/partner'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
 const appStore = useAppStore()
-const modes = ['customers', 'events'] as const
+const modes = ['customers', 'finance', 'events'] as const
 const site = ref<PartnerSummary>()
 const tab = ref<typeof modes[number]>('customers')
 const directory = ref<PartnerDirectory>()

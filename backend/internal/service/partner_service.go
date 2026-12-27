@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"math"
@@ -43,6 +44,7 @@ func (tools *ToolDownloads) ScriptURL() string {
 }
 
 type PartnerPolicy struct {
+	SettlementHours   *int           `json:"settlement_hours,omitempty"`
 	CollectionEnabled bool           `json:"collection_enabled"`
 	CollectionRate    float64        `json:"collection_rate"`
 	GroupOffers       map[int64]bool `json:"group_offers,omitempty"`
@@ -53,6 +55,9 @@ type PartnerPolicy struct {
 }
 
 func (p PartnerPolicy) Validate() error {
+	if p.SettlementHours != nil && *p.SettlementHours < 0 {
+		return errors.New("partner_policy: 结算等待小时数不能小于零")
+	}
 	if math.IsNaN(p.CollectionRate) || math.IsInf(p.CollectionRate, 0) || p.CollectionRate < 0 || p.CollectionRate >= 100 {
 		return errors.New("partner_policy: collection rate must leave a positive credit")
 	}
@@ -114,6 +119,10 @@ type PartnerSnapshot struct {
 }
 
 type PartnerRepository interface {
+	ReadFinance(context.Context, PartnerScope, int, int) (*PartnerFinance, error)
+	PostFinance(context.Context, PartnerScope, FinanceCommand) error
+	AutoStockSites(context.Context) ([]int64, error)
+	ReconcileSites(context.Context) ([]PartnerDiscrepancy, error)
 	OwnerTransfer(ctx context.Context, ownerID int64) (*PartnerOwnerTransfer, error)
 	TransferToWallet(ctx context.Context, ownerID, expectedSite int64, amount float64) (*PartnerOwnerTransfer, error)
 	PartnerGroupCatalog(ctx context.Context, ownerID int64) (*PartnerGroupCatalog, error)
@@ -140,14 +149,17 @@ type PartnerRepository interface {
 }
 
 type PartnerService struct {
+	financeAuth        *TotpService
 	verificationCipher SecretEncryptor
 	sites              PartnerRepository
 	codes              RedeemCodeRepository
 }
 
-func ProvidePartnerService(sites PartnerRepository, codes RedeemCodeRepository, cipher SecretEncryptor) *PartnerService {
+func ProvidePartnerService(sites PartnerRepository, codes RedeemCodeRepository, cipher SecretEncryptor, auth *TotpService, wheel *TimingWheelService, db *sql.DB) *PartnerService {
 	s := NewPartnerService(sites, codes)
 	s.verificationCipher = cipher
+	s.financeAuth = auth
+	s.scheduleFinance(wheel, db)
 	return s
 }
 

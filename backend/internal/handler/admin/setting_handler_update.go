@@ -583,6 +583,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		if _, present := keys["collection_enabled"]; !present {
 			policy.CollectionEnabled = previous.CollectionEnabled
 		}
+		if _, present := keys["settlement_hours"]; !present {
+			policy.SettlementHours = previous.SettlementHours
+		}
 		if _, present := keys["collection_rate"]; !present {
 			policy.CollectionRate = previous.CollectionRate
 		}

@@ -938,9 +938,6 @@ router.beforeEach(async (to, _from, next) => {
       next({ path: authStore.isAuthenticated ? '/dashboard' : '/home', replace: true })
       return
     }
-  } else if (to.path === '/partner' && appStore.publicSettingsLoaded && !appStore.cachedPublicSettings?.partner_enabled) {
-    next({ path: '/dashboard', replace: true })
-    return
   }
   const adminSettingsStore = useAdminSettingsStore()
   const customMenuItems = [

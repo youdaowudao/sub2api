@@ -54,6 +54,7 @@
         </div>
         <ToolDistribution v-if="current === 'home'" :model-value="workspace.policy.tools" :host="workspace.site.host" />
         <PartnerWallet v-if="current === 'wallet'" :site="workspace.site" @balance="workspace.site.wallet_balance = $event" />
+        <PartnerFinance v-if="current === 'finance'" @balance="workspace.site.wallet_balance = $event" />
         <PartnerInvitations v-if="current === 'codes'" :key="'codes'" balance-codes :paused="!operating" />
         <form v-show="current === 'settings'" class="card space-y-5 p-5" @submit.prevent="save">
           <label v-if="workspace.policy.collection_enabled" class="flex items-center gap-2">
@@ -86,6 +87,7 @@ import PartnerWallet from '@/features/partner/components/PartnerWallet.vue'
 import PartnerInvitations from '@/features/partner/components/PartnerInvitations.vue'
 import PartnerRegistrationEditor from '@/features/partner/components/PartnerRegistrationEditor.vue'
 import PartnerGroups from '@/features/partner/components/PartnerGroups.vue'
+import PartnerFinance from '@/features/partner/components/PartnerFinance.vue'
 import PartnerRecords from '@/features/partner/components/PartnerRecords.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -102,7 +104,7 @@ const appStore = useAppStore()
 const workspace = ref<PartnerWorkspace>()
 const busy = ref(false)
 const failure = ref('')
-const tabs = ['home', 'settings', 'wallet', 'codes', 'groups', 'registration', 'invitations', 'customers', 'events'] as const
+const tabs = ['home', 'settings', 'wallet', 'finance', 'codes', 'groups', 'registration', 'invitations', 'customers', 'events'] as const
 const operating = computed(() => !!workspace.value?.policy.enabled && workspace.value.site?.state === 'active')
 const visibleTabs = computed(() => tabs.filter(tab => tab !== 'groups' || operating.value))
 const current = ref<typeof tabs[number]>('home')

@@ -48,7 +48,7 @@ func (r *partnerRepository) TransferToWallet(ctx context.Context, ownerID, expec
 		// concurrent debit or first transfer has released the owner lock.
 		var locked int64
 		err := scanSingleRow(ctx, client, `SELECT s.id FROM users u JOIN partner_sites s ON s.owner_id=u.id
- WHERE u.id=$1 AND s.id=$2 AND u.partner_site_id IS NULL AND u.deleted_at IS NULL FOR UPDATE OF u`, []any{ownerID, expectedSite}, &locked)
+ WHERE u.id=$1 AND s.id=$2 AND u.partner_site_id IS NULL AND u.deleted_at IS NULL FOR NO KEY UPDATE OF u`, []any{ownerID, expectedSite}, &locked)
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrPartnerSiteNotFound
 		}

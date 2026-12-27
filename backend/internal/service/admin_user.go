@@ -412,6 +412,9 @@ func (s *adminServiceImpl) DeleteUser(ctx context.Context, id int64) error {
 		defer func() { _ = tx.Rollback() }()
 
 		opCtx := dbent.NewTxContext(ctx, tx)
+		if err := protectOwnerFunds(opCtx, tx.Client(), id); err != nil {
+			return err
+		}
 		if err := s.deleteUserWithAPIKeys(opCtx, id, apiKeys); err != nil {
 			return err
 		}
@@ -458,6 +461,58 @@ func (s *adminServiceImpl) listUserAPIKeysForDeletion(ctx context.Context, userI
 		}
 	}
 	return keys, nil
+}
+
+// Both individual and bulk removal use this transaction before revoking keys.
+// Plain main accounts retain the normal deletion path. A payout or unposted
+// margin still belongs to the owner even with zero available balance.
+func protectOwnerFunds(ctx context.Context, db *dbent.Client, id int64) error {
+	const q = `SELECT s.id,u.balance>0 OR COALESCE(u.frozen_balance,0)>0 OR w.balance>0 OR w.income>0
+ FROM users u JOIN partner_sites s ON s.owner_id=u.id JOIN partner_wallets w ON w.site_id=s.id
+ WHERE u.id=$1 AND u.partner_site_id IS NULL FOR NO KEY UPDATE OF u,w`
+	rows, err := db.QueryContext(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return rows.Err()
+	}
+	var site int64
+	var funded bool
+	if err = rows.Scan(&site, &funded); err != nil {
+		return err
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+	if !funded {
+		// The application can be inserted while the account lock waits.
+		// Get a new READ COMMITTED snapshot only for a zero-balance owner.
+		pending, e := db.QueryContext(ctx, `SELECT EXISTS(SELECT 1 FROM partner_hourly_usage
+ WHERE site_id=$1 AND owner_income>settled_income)
+ OR EXISTS(SELECT 1 FROM partner_payouts WHERE site_id=$1 AND state IN ('requested','approved'))`, site)
+		if e != nil {
+			return e
+		}
+		defer pending.Close()
+		if !pending.Next() {
+			if e = pending.Err(); e != nil {
+				return e
+			}
+			return sql.ErrNoRows
+		}
+		if e = pending.Scan(&funded); e != nil {
+			return e
+		}
+		if e = pending.Err(); e != nil {
+			return e
+		}
+	}
+	if funded {
+		return infraerrors.Conflict("PARTNER_FUNDS_REMAIN", "站长还有个人余额、经营余额、收益或在办提现，请先核清资金")
+	}
+	return nil
 }
 
 func (s *adminServiceImpl) deleteUserWithAPIKeys(ctx context.Context, userID int64, apiKeys []APIKey) error {

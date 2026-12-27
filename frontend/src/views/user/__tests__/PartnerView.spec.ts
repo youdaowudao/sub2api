@@ -1,7 +1,7 @@
 import { describe, it, vi, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import PartnerView from '../PartnerView.vue'
-import { getOwnerTransfer, postOwnerTransfer, issueBalanceCodes, listBalanceCodes, exportBalanceCodes, redeemPartnerStock, listWalletEntries, getWorkspace, saveBrand, listInvitations, issueInvitations, voidInvitations } from '@/api/partner'
+import { getOwnerTransfer, postOwnerTransfer, issueBalanceCodes, listBalanceCodes, exportBalanceCodes, redeemPartnerStock, listWalletEntries, getWorkspace, saveBrand, listInvitations, exportInvitations, issueInvitations, voidInvitations } from '@/api/partner'
 import type { PartnerSite, PartnerWorkspace } from '@/api/partner'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -9,7 +9,8 @@ vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copied: fa
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn(), showWarning: vi.fn() }) }))
 const applyBalance = vi.fn()
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ applyBalance }) }))
-vi.mock('@/api/partner', () => ({ postOwnerTransfer: vi.fn(), getOwnerTransfer: vi.fn().mockResolvedValue({ site_id: 3, available: 0, enabled: true }), getWorkspace: vi.fn(), issueBalanceCodes: vi.fn(), listBalanceCodes: vi.fn(), exportBalanceCodes: vi.fn(), listWalletEntries: vi.fn().mockResolvedValue({ items: [], pages: 1 }), redeemPartnerStock: vi.fn(), saveBrand: vi.fn(), listInvitations: vi.fn(), issueInvitations: vi.fn(), voidInvitations: vi.fn() }))
+vi.mock('@/api/totp', () => ({ sendVerifyCode: vi.fn() }))
+vi.mock('@/api/partner', () => ({ postOwnerTransfer: vi.fn(), getOwnerTransfer: vi.fn().mockResolvedValue({ site_id: 3, available: 0, enabled: true }), getWorkspace: vi.fn(), issueBalanceCodes: vi.fn(), listBalanceCodes: vi.fn(), exportBalanceCodes: vi.fn(), listWalletEntries: vi.fn().mockResolvedValue({ items: [], pages: 1 }), redeemPartnerStock: vi.fn(), saveBrand: vi.fn(), listInvitations: vi.fn(), exportInvitations: vi.fn(), issueInvitations: vi.fn(), voidInvitations: vi.fn() }))
 vi.mock('@/features/partner/components/PartnerRecords.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/features/partner/components/PartnerRegistrationEditor.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/utils/apiError', () => ({ extractApiErrorMessage: (err: Error) => err.message }))
@@ -51,7 +52,7 @@ describe('partner workspace', () => {
     finish({ ...progress, site })
     await flushPromises()
     expect(wrapper.get('a[target="_blank"]').attributes('href')).toContain('partner-3.localhost')
-    expect(wrapper.findAll('nav button').map(b => b.text())).toEqual(['partner.home', 'partner.settings', 'partner.wallet', 'partner.admin.codes', 'partner.admin.groups', 'partner.admin.registration', 'partner.admin.invitations', 'partner.admin.customers', 'partner.admin.events'])
+    expect(wrapper.findAll('nav button').map(b => b.text())).toEqual(['partner.home', 'partner.settings', 'partner.wallet', 'partner.admin.finance', 'partner.admin.codes', 'partner.admin.groups', 'partner.admin.registration', 'partner.admin.invitations', 'partner.admin.customers', 'partner.admin.events'])
     expect(wrapper.find('a[href="/purchase"]').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -160,6 +161,44 @@ describe('partner workspace', () => {
     await w.get('section form').trigger('submit')
     expect(issueBalanceCodes).not.toHaveBeenCalled()
     w.unmount()
+  })
+
+  it.each([false, true])('exports the right columns for code type %s', async (balanceCodes) => {
+    const item = { id: 1, code: 'sample-code', status: 'unused', created_at: '', used_at: null, used_by: null }
+    const stock = { ...item, value: 25, batch_id: 77 }
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site })
+    if (balanceCodes) {
+      vi.mocked(listBalanceCodes).mockResolvedValueOnce({ items: [], pages: 1 })
+      vi.mocked(exportBalanceCodes).mockResolvedValueOnce([stock])
+    } else {
+      vi.mocked(listInvitations).mockResolvedValueOnce({ items: [], pages: 1 })
+      vi.mocked(exportInvitations).mockResolvedValueOnce([item])
+    }
+    const capture = vi.fn<(value: Blob) => string>(() => 'blob:synthetic')
+    const stop = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = (value: Blob | MediaSource) => capture(value as Blob)
+      static revokeObjectURL = vi.fn()
+    })
+    const page = mount(PartnerView)
+    try {
+      await flushPromises()
+      const label = balanceCodes ? 'partner.admin.codes' : 'partner.admin.invitations'
+      await page.findAll('nav button').find(b => b.text() === label)!.trigger('click')
+      await flushPromises()
+      const button = page.findAll('button').find(b => b.text() === 'partner.invitations.export')!
+      await button.trigger('click')
+      await flushPromises()
+      expect(capture).toHaveBeenCalledOnce()
+      const reader = new FileReader()
+      const file = new Promise(resolve => { reader.onload = () => resolve(reader.result) })
+      reader.readAsText(capture.mock.calls[0][0])
+      expect(await file).toBe(balanceCodes ? 'sample-code\t25\tunused\t77\t\t' : 'sample-code\tunused')
+    } finally {
+      page.unmount()
+      stop.mockRestore()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('issues a batch with the selected amount and exports just that batch from its row', async () => {
