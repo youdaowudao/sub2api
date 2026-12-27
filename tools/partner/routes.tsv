@@ -252,6 +252,9 @@ http	GET	/api/v1/admin/subscriptions/:id/progress	admin.(*SubscriptionHandler).G
 http	GET	/api/v1/admin/system/check-updates	admin.(*SystemHandler).CheckUpdates-fm	主站	管理后台
 http	GET	/api/v1/admin/system/rollback-versions	admin.(*SystemHandler).GetRollbackVersions-fm	主站	管理后台
 http	GET	/api/v1/admin/system/version	admin.(*SystemHandler).GetVersion-fm	主站	管理后台
+http	GET	/api/v1/admin/tickets	handler.(*TicketHandler).List-fm	主站	主站网页登录管理员，统一处理各站工单
+http	GET	/api/v1/admin/tickets/:id	handler.(*TicketHandler).Detail-fm	主站	主站网页登录管理员，统一处理各站工单
+http	GET	/api/v1/admin/tickets/:id/messages/:messageID/images/:imageID	handler.(*TicketHandler).Image-fm	主站	主站网页登录管理员，统一处理各站工单
 http	GET	/api/v1/admin/tls-fingerprint-profiles	admin.(*TLSFingerprintProfileHandler).List-fm	主站	管理后台
 http	GET	/api/v1/admin/tls-fingerprint-profiles/:id	admin.(*TLSFingerprintProfileHandler).GetByID-fm	主站	管理后台
 http	GET	/api/v1/admin/usage	admin.(*UsageHandler).List-fm	主站	管理后台
@@ -363,6 +366,9 @@ http	GET	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).PartnerOwne
 http	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	全站只认一个域名，分站先不开
 http	GET	/api/v1/user/platform-quotas	handler.(*UserHandler).GetMyPlatformQuotas-fm	都能用	阶段2。只看自己的，金额是本站售价
 http	GET	/api/v1/user/profile	handler.(*UserHandler).GetProfile-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
+http	GET	/api/v1/user/tickets	handler.(*TicketHandler).List-fm	主站	仅本人主站工单，按账号和站号核对
+http	GET	/api/v1/user/tickets/:id	handler.(*TicketHandler).Detail-fm	主站	仅本人主站工单，按账号和站号核对
+http	GET	/api/v1/user/tickets/:id/messages/:messageID/images/:imageID	handler.(*TicketHandler).Image-fm	主站	仅本人主站工单，按账号和站号核对
 http	GET	/api/v1/user/totp/status	handler.(*TotpHandler).GetStatus-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 http	GET	/api/v1/user/totp/verification-method	handler.(*TotpHandler).GetVerificationMethod-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 http	GET	/api/v1/user/video-models	handler.(*ModelPlazaHandler).GetUserVideoCatalog-fm	都能用	阶段6。要登录；只列这个客户能用、本站又开放的分组，换成本站售价。接好以前分站打不开
@@ -626,6 +632,7 @@ http	POST	/api/v1/admin/subscriptions/bulk-assign	admin.(*SubscriptionHandler).B
 http	POST	/api/v1/admin/system/restart	admin.(*SystemHandler).RestartService-fm	主站	管理后台
 http	POST	/api/v1/admin/system/rollback	admin.(*SystemHandler).Rollback-fm	主站	管理后台
 http	POST	/api/v1/admin/system/update	admin.(*SystemHandler).PerformUpdate-fm	主站	管理后台
+http	POST	/api/v1/admin/tickets/:id/actions	handler.(*TicketHandler).Change-fm	主站	主站网页登录管理员，统一处理各站工单
 http	POST	/api/v1/admin/tls-fingerprint-profiles	admin.(*TLSFingerprintProfileHandler).Create-fm	主站	管理后台
 http	POST	/api/v1/admin/usage/cleanup-tasks	admin.(*UsageHandler).CreateCleanupTask-fm	主站	管理后台
 http	POST	/api/v1/admin/usage/cleanup-tasks/:id/cancel	admin.(*UsageHandler).CancelCleanupTask-fm	主站	管理后台
@@ -721,6 +728,9 @@ http	POST	/api/v1/user/partner/wallet/redeem	handler.(*RedeemHandler).RedeemPart
 http	POST	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).TransferToPartnerWallet-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	POST	/api/v1/user/passkeys/register/begin	handler.(*PasskeyHandler).BeginRegistration-fm	主站	全站只认一个域名，分站先不开
 http	POST	/api/v1/user/passkeys/register/finish	handler.(*PasskeyHandler).FinishRegistration-fm	主站	全站只认一个域名，分站先不开
+http	POST	/api/v1/user/tickets	handler.(*TicketHandler).Create-fm	主站	仅本人主站工单，按账号和站号核对
+http	POST	/api/v1/user/tickets/:id/actions	handler.(*TicketHandler).Change-fm	主站	仅本人主站工单，按账号和站号核对
+http	POST	/api/v1/user/tickets/:id/read	handler.(*TicketHandler).Read-fm	主站	仅本人主站工单，按账号和站号核对
 http	POST	/api/v1/user/totp/disable	handler.(*TotpHandler).Disable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 http	POST	/api/v1/user/totp/enable	handler.(*TotpHandler).Enable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 http	POST	/api/v1/user/totp/send-code	handler.(*TotpHandler).SendVerifyCode-fm	都能用	阶段4。用站长邮箱发验证码
@@ -1096,6 +1106,9 @@ mcp	GET	/api/v1/admin/subscriptions/:id/progress	admin.(*SubscriptionHandler).Ge
 mcp	GET	/api/v1/admin/system/check-updates	admin.(*SystemHandler).CheckUpdates-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/admin/system/rollback-versions	admin.(*SystemHandler).GetRollbackVersions-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/admin/system/version	admin.(*SystemHandler).GetVersion-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/tickets	handler.(*TicketHandler).List-fm	主站	仅限网页登录，MCP 调用被拒绝
+mcp	GET	/api/v1/admin/tickets/:id	handler.(*TicketHandler).Detail-fm	主站	仅限网页登录，MCP 调用被拒绝
+mcp	GET	/api/v1/admin/tickets/:id/messages/:messageID/images/:imageID	handler.(*TicketHandler).Image-fm	主站	仅限网页登录，MCP 调用被拒绝
 mcp	GET	/api/v1/admin/tls-fingerprint-profiles	admin.(*TLSFingerprintProfileHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/admin/tls-fingerprint-profiles/:id	admin.(*TLSFingerprintProfileHandler).GetByID-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/admin/usage	admin.(*UsageHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
@@ -1171,6 +1184,9 @@ mcp	GET	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).PartnerOwner
 mcp	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/platform-quotas	handler.(*UserHandler).GetMyPlatformQuotas-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/profile	handler.(*UserHandler).GetProfile-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/tickets	handler.(*TicketHandler).List-fm	主站	仅限网页登录，MCP 调用被拒绝
+mcp	GET	/api/v1/user/tickets/:id	handler.(*TicketHandler).Detail-fm	主站	仅限网页登录，MCP 调用被拒绝
+mcp	GET	/api/v1/user/tickets/:id/messages/:messageID/images/:imageID	handler.(*TicketHandler).Image-fm	主站	仅限网页登录，MCP 调用被拒绝
 mcp	GET	/api/v1/user/totp/status	handler.(*TotpHandler).GetStatus-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 mcp	GET	/api/v1/user/totp/verification-method	handler.(*TotpHandler).GetVerificationMethod-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 mcp	GET	/api/v1/user/video-models	handler.(*ModelPlazaHandler).GetUserVideoCatalog-fm	主站	分站不开 MCP；和网页同一个接口
@@ -1332,6 +1348,7 @@ mcp	POST	/api/v1/admin/subscriptions/bulk-assign	admin.(*SubscriptionHandler).Bu
 mcp	POST	/api/v1/admin/system/restart	admin.(*SystemHandler).RestartService-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/admin/system/rollback	admin.(*SystemHandler).Rollback-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/admin/system/update	admin.(*SystemHandler).PerformUpdate-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/admin/tickets/:id/actions	handler.(*TicketHandler).Change-fm	主站	仅限网页登录，MCP 调用被拒绝
 mcp	POST	/api/v1/admin/tls-fingerprint-profiles	admin.(*TLSFingerprintProfileHandler).Create-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/admin/usage/cleanup-tasks	admin.(*UsageHandler).CreateCleanupTask-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/admin/usage/cleanup-tasks/:id/cancel	admin.(*UsageHandler).CancelCleanupTask-fm	主站	分站不开 MCP；和网页同一个接口
@@ -1371,6 +1388,9 @@ mcp	POST	/api/v1/user/partner/wallet/redeem	handler.(*RedeemHandler).RedeemPartn
 mcp	POST	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).TransferToPartnerWallet-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/passkeys/register/begin	handler.(*PasskeyHandler).BeginRegistration-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/passkeys/register/finish	handler.(*PasskeyHandler).FinishRegistration-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/tickets	handler.(*TicketHandler).Create-fm	主站	仅限网页登录，MCP 调用被拒绝
+mcp	POST	/api/v1/user/tickets/:id/actions	handler.(*TicketHandler).Change-fm	主站	仅限网页登录，MCP 调用被拒绝
+mcp	POST	/api/v1/user/tickets/:id/read	handler.(*TicketHandler).Read-fm	主站	仅限网页登录，MCP 调用被拒绝
 mcp	POST	/api/v1/user/totp/disable	handler.(*TotpHandler).Disable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 mcp	POST	/api/v1/user/totp/enable	handler.(*TotpHandler).Enable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 mcp	POST	/api/v1/user/totp/send-code	handler.(*TotpHandler).SendVerifyCode-fm	主站	分站不开 MCP；和网页同一个接口

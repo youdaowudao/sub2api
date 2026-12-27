@@ -121,12 +121,16 @@ async function copy() {
 
 function download(batchId?: number) {
   return run(async () => {
-    const data = props.balanceCodes ? await exportBalanceCodes(batchId) : await exportInvitations()
-    if (batchId && !data?.length) {
+    const rows = props.balanceCodes
+      ? (await exportBalanceCodes(batchId) || []).map(row => batchId
+        ? row.code
+        : [row.code, row.value, row.status, row.batch_id, row.used_by, row.used_at].join('\t'))
+      : (await exportInvitations() || []).map(row => [row.code, row.status].join('\t'))
+    if (batchId && !rows.length) {
       app.showWarning(t('partner.codes.batchEmpty'))
       return
     }
-    const file = new Blob([(data || []).map(row => batchId ? row.code : 'batch_id' in row ? [row.code, row.value, row.status, row.batch_id, row.used_by, row.used_at].join('\t') : row.code + '\t' + row.status).join('\n')], { type: 'text/plain' })
+    const file = new Blob([rows.join('\n')], { type: 'text/plain' })
     const link = document.createElement('a')
     link.href = URL.createObjectURL(file)
     link.download = batchId ? 'batch-' + batchId + '.txt' : props.balanceCodes ? 'balance-codes.tsv' : 'invitations.tsv'

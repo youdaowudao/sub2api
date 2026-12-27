@@ -7,6 +7,7 @@ import { defineStore } from 'pinia'
 import { ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import { requestAccessToken } from '@/api/client'
+import type { TicketItem, TicketSummary } from '@/api/tickets'
 import { sessionIdentity } from '@/utils/authSessionIdentity'
 import type {
   User,
@@ -88,8 +89,95 @@ export const useAuthStore = defineStore('auth', () => {
   const tokenExpiresAt = ref<number | null>(null) // 过期时间戳（毫秒）
   const runMode = ref<'standard' | 'simple'>('standard')
   const pendingAuthSession = ref<PendingAuthSessionSummary | null>(null)
-  let refreshIntervalId: ReturnType<typeof setInterval> | null = null
+  let refreshIntervalId: ReturnType<typeof setTimeout> | null = null
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
+
+  const tickets = ref<Omit<TicketSummary, 'open' | 'unread'>>()
+  const openTickets = new Set<number>()
+  const ticketVersions = new Map<number, number>()
+  const unreadReplies = ref<Record<number, number>>({})
+  const unreadTickets = computed(() => Object.keys(unreadReplies.value).length)
+  const ticketReplyVersion = ref(0)
+  let readThrough: Record<number, number> = {}
+  let ticketRefreshAt = 0
+  let ticketGeneration = 0
+  let ticketChanges = 0
+  let checkOnReturn = false
+
+  function resetTickets() {
+    tickets.value = undefined
+    openTickets.clear()
+    ticketVersions.clear()
+    unreadReplies.value = {}
+    readThrough = {}
+    ticketRefreshAt = 0
+    ticketGeneration++
+    checkOnReturn = false
+  }
+
+  function onVisibilityChange() {
+    if (!document.hidden) checkOnReturn = true
+  }
+
+  function updateTickets(change: Pick<TicketSummary, 'managed'>) {
+    ticketChanges++
+    if (!tickets.value) return
+    tickets.value = { ...tickets.value, managed: Math.max(0, tickets.value.managed + change.managed) }
+  }
+
+  function syncStatus(id: number, version: number, open: boolean) {
+    if (version < (ticketVersions.get(id) ?? 0)) return
+    ticketVersions.set(id, version)
+    if (open) openTickets.add(id)
+    else openTickets.delete(id)
+  }
+
+  // Only a personal ticket response can confirm which reply was read.
+  function syncTicket({ id, answer_id, unread, status, version }: Pick<TicketItem, 'id' | 'answer_id' | 'unread'> & Partial<Pick<TicketItem, 'status' | 'version'>>) {
+    if (status && version !== undefined) syncStatus(id, version, status === 'open')
+    const latest = unreadReplies.value[id] ?? 0
+    if (unread) {
+      if (answer_id > latest && answer_id > (readThrough[id] ?? 0)) {
+        unreadReplies.value[id] = answer_id
+        // Reply IDs on different tickets can commit out of order.
+        ticketReplyVersion.value++
+      }
+    } else if (answer_id) {
+      readThrough[id] = Math.max(readThrough[id] ?? 0, answer_id)
+      if (latest && latest <= answer_id) delete unreadReplies.value[id]
+    }
+    return !!unreadReplies.value[id]
+  }
+
+  function applyTicketSummary(summary: TicketSummary, before: { changes: number; open: Map<number, number>; unread: Record<number, number> }) {
+    const { open, unread, ...counts } = summary
+    for (const [id, version] of Object.entries(open)) {
+      syncStatus(Number(id), version, true)
+    }
+    // A missing ticket can only retire the version known when the request started.
+    for (const [id, version] of before.open) {
+      if (!open[id] && ticketVersions.get(id) === version) openTickets.delete(id)
+    }
+    // Absence only confirms a reply that was already known when this request started.
+    for (const [id, reply] of Object.entries(before.unread)) {
+      if (!unread[Number(id)]) {
+        syncTicket({ id: Number(id), answer_id: reply, unread: false })
+      }
+    }
+    for (const [id, reply] of Object.entries(unread)) {
+      syncTicket({ id: Number(id), answer_id: reply, unread: true })
+    }
+    if (!tickets.value || before.changes === ticketChanges) tickets.value = counts
+  }
+
+  function requestTicketSummary() {
+    const now = Date.now()
+    if (document.hidden || now < ticketRefreshAt) return false
+    if (tickets.value && !isAdmin.value && !openTickets.size && !checkOnReturn) return false
+    checkOnReturn = false
+    ticketRefreshAt = now + AUTO_REFRESH_INTERVAL
+    return true
+  }
 
   // ==================== Computed ====================
 
@@ -120,8 +208,10 @@ export const useAuthStore = defineStore('auth', () => {
 
     if (savedToken && savedUser) {
       try {
+        const profile: User = JSON.parse(savedUser)
+        if (user.value?.id !== profile.id) resetTickets()
         token.value = savedToken
-        user.value = JSON.parse(savedUser)
+        user.value = profile
         refreshTokenValue.value = savedRefreshToken
         tokenExpiresAt.value = savedExpiresAt ? parseInt(savedExpiresAt, 10) : null
 
@@ -153,21 +243,31 @@ export const useAuthStore = defineStore('auth', () => {
     // Clear existing interval if any
     stopAutoRefresh()
 
-    refreshIntervalId = setInterval(() => {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    const refresh = () => {
+      // A late tick can leave the next interval a few milliseconds short of the cooldown.
+      const remaining = ticketRefreshAt - Date.now()
+      if (remaining > 0 && remaining < 1000) {
+        refreshIntervalId = setTimeout(refresh, remaining)
+        return
+      }
       if (token.value) {
         refreshUser().catch((error) => {
           console.error('Auto-refresh user failed:', error)
         })
       }
-    }, AUTO_REFRESH_INTERVAL)
+      refreshIntervalId = setTimeout(refresh, AUTO_REFRESH_INTERVAL)
+    }
+    refreshIntervalId = setTimeout(refresh, AUTO_REFRESH_INTERVAL)
   }
 
   /**
    * Stop auto-refresh interval
    */
   function stopAutoRefresh(): void {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
     if (refreshIntervalId) {
-      clearInterval(refreshIntervalId)
+      clearTimeout(refreshIntervalId)
       refreshIntervalId = null
     }
   }
@@ -303,6 +403,7 @@ export const useAuthStore = defineStore('auth', () => {
    */
   function setAuthFromResponse(response: AuthResponse): void {
     // Store token and user
+    resetTickets()
     token.value = response.access_token
 
     // Store refresh token if present
@@ -366,6 +467,7 @@ export const useAuthStore = defineStore('auth', () => {
     stopTokenRefresh()
     token.value = null
     user.value = null
+    resetTickets()
 
     token.value = newToken
     localStorage.setItem(AUTH_TOKEN_KEY, newToken)
@@ -458,10 +560,19 @@ export const useAuthStore = defineStore('auth', () => {
     const startedToken = localStorage.getItem(AUTH_TOKEN_KEY)
     const identity = sessionIdentity(startedToken, accountID)
     const isCurrent = (current: string | null) => generation === logoutVersion.value &&
-      !isLoggingOut.value && user.value?.id === accountID &&
+      !isLoggingOut.value && (user.value?.id ?? 0) === accountID &&
       !!current && (current === startedToken || (identity !== null && sessionIdentity(current, accountID) === identity))
+    const withTickets = requestTicketSummary()
+    const ticketRequest = withTickets
+      ? {
+          generation: ++ticketGeneration,
+          changes: ticketChanges,
+          open: new Map(Array.from(openTickets, id => [id, ticketVersions.get(id)!] as const)),
+          unread: { ...unreadReplies.value }
+        }
+      : undefined
     try {
-      const response = guardProfile ? await authAPI.getCurrentUser({ sessionGuard: isCurrent }) : await authAPI.getCurrentUser()
+      const response = await authAPI.getCurrentUser(guardProfile ? { sessionGuard: isCurrent } : undefined, withTickets)
       if (guardProfile) {
         const current = localStorage.getItem(AUTH_TOKEN_KEY)
         if (!isCurrent(current) || requestAccessToken(response.config) !== current || response.data.id !== accountID) {
@@ -471,7 +582,14 @@ export const useAuthStore = defineStore('auth', () => {
       if (response.data.run_mode) {
         runMode.value = response.data.run_mode
       }
-      const { run_mode: _run_mode, ...userData } = response.data
+      const { run_mode: _run_mode, tickets: summary, ...userData } = response.data
+      if (generation !== logoutVersion.value || isLoggingOut.value || (user.value?.id ?? 0) !== accountID) {
+        throw new Error('Authentication session changed before the profile returned')
+      }
+      if (accountID && userData.id !== accountID) resetTickets()
+      if (ticketRequest && ticketRequest.generation === ticketGeneration && summary && isCurrent(localStorage.getItem(AUTH_TOKEN_KEY))) {
+        applyTicketSummary(summary, ticketRequest)
+      }
       if (requestBalanceSeq !== balanceSeq && user.value?.id === userData.id) {
         userData.balance = user.value.balance
       }
@@ -504,6 +622,7 @@ export const useAuthStore = defineStore('auth', () => {
     refreshTokenValue.value = null
     tokenExpiresAt.value = null
     user.value = null
+    resetTickets()
     localStorage.removeItem(AUTH_TOKEN_KEY)
     localStorage.removeItem(AUTH_USER_KEY)
     localStorage.removeItem(REFRESH_TOKEN_KEY)
@@ -524,6 +643,11 @@ export const useAuthStore = defineStore('auth', () => {
     // State
     user,
     token,
+    tickets: readonly(tickets),
+    unreadTickets,
+    ticketReplyVersion: readonly(ticketReplyVersion),
+    syncTicket,
+    updateTickets,
     runMode: readonly(runMode),
     pendingAuthSession: readonly(pendingAuthSession),
     logoutVersion: readonly(logoutVersion),

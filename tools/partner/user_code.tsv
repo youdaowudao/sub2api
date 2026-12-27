@@ -8,9 +8,9 @@ ent	internal/handler/auth_oauth_pending_flow.go	userNormalizedEmailPredicate	5dd
 ent	internal/handler/auth_wechat_oauth.go	AuthHandler.findWeChatUserByLegacyOpenID	17894db70eb2	只主站	第三方登录，分站不开放
 ent	internal/handler/auth_wechat_oauth.go	AuthHandler.readOAuthBindTargetUser	224fd5e269ae	只主站	第三方登录，分站不开放
 ent	internal/repository/affiliate_repo.go	affiliateRepository.TransferQuotaToBalance	50f66fb6e3c5	只主站	返利转余额，真正加钱这一步要再核对是主站用户
-ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByID	68e5c2f6e0e9	两边	Key 带出主人；阶段 1 要一起取出站号并核对
+ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByID	71078bc58354	两边	读 Key 时带出所属客户和站号，分站报价沿用该站分组
 ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByKey	9cad24f9bd9e	两边	Key 带出主人；阶段 1 要一起取出站号并核对
-ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByKeyForAuth	b8891546a054	两边	Key 带出主人；阶段 1 要一起取出站号并核对
+ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByKeyForAuth	e4cf047fca07	两边	读 Key 时带出所属客户和站号，分站报价沿用该站分组
 ent	internal/repository/api_key_repo.go	apiKeyRepository.ListByGroupID	bde78994048d	两边	分组后台查看用了这个分组的 Key，要显示是哪个站的
 ent	internal/repository/partner_user.go	checkOwnedSiteCustomerEmail	c8e62b036b2f	只分站	主站账号改邮箱时仅核对自己经营的分站客户，防止站长改成自己的客户邮箱
 ent	internal/repository/partner_user.go	userSiteScope	96c6633be0cf	两边	按当前站限制查找，默认只查主站
@@ -118,10 +118,12 @@ migration	migrations/283_partner_sites.sql	-	f22c17f05897	系统	站长和操作
 migration	migrations/284_partner_account_scope.sql	-	80aba4e62dd4	系统	有效邮箱按主站或所属分站唯一；同 IP 注册记录、邀请码加站号
 ref	internal/repository/affiliate_repo.go	affiliateRepository.GetAffiliateUserOverview	22189f921fec	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
 ref	internal/repository/audit_ip_related_users.go	buildIPRelatedUsersQuery	16a94cc11f38	两边	拼“按 IP 找人”的查询，要求见上面两条 registeredIPUsers、usedIPUsers
+ref	internal/repository/ticket_repo.go	ticketRepository.Detail	d850c4b26ed3	两边	登录人只读本人主站工单，管理员按工单用户和站号关联提问人
+ref	internal/repository/ticket_repo.go	ticketRepository.List	b4288aed481a	两边	登录人只读本人主站工单，管理员按工单用户和站号关联提问人
 ref	internal/repository/user_repo_email_blacklist.go	userRepository.ListActiveUsersByEmailAliasProbeKeys	5e6826df6054	只主站	主站防垃圾邮箱，不能停用分站客户
-ref	internal/repository/video_relay_queue.go	(常量或变量) videoRelayPrepareInlineSourcesSQL	31f90fc6920f	两边	视频任务扣费和退款；任务里要写明站号和价格
+ref	internal/repository/video_relay_queue.go	(常量或变量) videoRelayPrepareInlineSourcesSQL	184856ecae75	两边	按任务、客户和站号核对分组与报价，主站沿用原权限
 ref	internal/repository/video_relay_queue.go	(常量或变量) videoRelayQueueSourcesSQL	1937b3c32000	两边	视频任务扣费和退款；任务里要写明站号和价格
-ref	internal/repository/video_relay_queue.go	readVideoRelayQueueSources	3770b95df380	两边	视频任务扣费和退款；任务里要写明站号和价格
+ref	internal/repository/video_relay_queue.go	readVideoRelayQueueSources	255ae8bb574e	两边	按任务、客户和站号核对分组与报价，主站沿用原权限
 ref	internal/repository/video_relay_tracker.go	videoRelayRepository.ClaimDue	ed59578fa262	两边	视频任务扣费和退款；任务里要写明站号和价格
 sql	internal/repository/affiliate_inviter_admin.go	affiliateRepository.GetUserInviter	80343beba7e5	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
 sql	internal/repository/affiliate_inviter_admin.go	affiliateRepository.LookupInviter	df7d0b8465e2	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
@@ -150,6 +152,7 @@ sql	internal/repository/ops_repo.go	appendOpsErrorCommonWhere	5682813f79e5	两�
 sql	internal/repository/ops_repo.go	opsRepository.ListErrorLogs	17f83a88b8d0	两边	管理后台看全部，要显示是哪个站的
 sql	internal/repository/ops_repo.go	opsRepository.getErrorLogByID	75cb1d50daad	两边	管理后台看全部，要显示是哪个站的
 sql	internal/repository/ops_repo_error_records.go	buildOpsErrorRecordsQuery	d6651f4f1341	两边	管理后台看全部，要显示是哪个站的
+sql	internal/repository/partner_hourly.go	deductPartnerBalance	17b805578e53	只分站	原子扣款同时核对客户编号和站号，返回可用及冻结余额
 sql	internal/repository/partner_management.go	partnerRepository.Directory	cbf48f2af0cd	两边	主站管理员看主站站长及各站客户数
 sql	internal/repository/partner_management.go	partnerRepository.ListCustomers	e40bd2053cb2	只分站	按站号和站长归属查询客户，主管理员可指定站号
 sql	internal/repository/partner_management.go	partnerRepository.SetCustomerState	5c254c352c10	只分站	仅按授权站点和客户编号改变状态
@@ -159,8 +162,9 @@ sql	internal/repository/partner_user.go	checkPartnerOwnerEmail	a6a794f56580	两�
 sql	internal/repository/partner_user.go	createPartnerCustomer	63a7551ea902	只分站	注册时直接写入当前站号和独立账号，同时记注册记录
 sql	internal/repository/plugin_user_creation_repo.go	pluginUserCreationRepository.List	330a3a5d2093	只主站	插件只能看到主站新用户
 sql	internal/repository/plugin_user_creation_repo.go	pluginUserCreationRepository.RecordCompleted	7b2f4864c2c0	只主站	插件只能看到主站新用户
+sql	internal/repository/ticket_repo.go	(常量或变量) ticketColumns	a57e404897f8	两边	登录人只读本人主站工单，管理员按工单用户和站号关联提问人
 sql	internal/repository/usage_billing_batch_repo.go	applyUsageBillingBatchBalance	2470b923a2f7	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
-sql	internal/repository/usage_billing_repo.go	captureUsageBillingHeldBalance	105fdd84c4b5	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
+sql	internal/repository/usage_billing_repo.go	captureUsageBillingHeldBalance	37b145777ca6	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
 sql	internal/repository/usage_billing_repo.go	deductUsageBillingBalance	2f55025bd91f	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
 sql	internal/repository/usage_billing_repo.go	releaseUsageBillingHeldBalanceValue	2fe6890b2938	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
 sql	internal/repository/usage_billing_repo.go	reserveUsageBillingBalance	c320a995e5d8	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
@@ -182,8 +186,9 @@ sql	internal/repository/user_repo.go	userRepository.SetBalance	eb6ebf8f5671	两�
 sql	internal/repository/user_repo.go	userRepository.currentBalance	2085f4cf0b14	两边	按编号改余额；每个调用方都要核对站号和钱的来源
 sql	internal/repository/user_repo_email_blacklist.go	(常量或变量) listActiveUsersByEmailAliasProbeKeysSQL	a9dc248777d5	只主站	主站防垃圾邮箱，不能停用分站客户
 sql	internal/repository/user_repo_email_blacklist.go	batchDisableUserRows	cae855323859	只主站	主站防垃圾邮箱，不能停用分站客户
-sql	internal/repository/video_relay_queue.go	(常量或变量) videoRelayQueueSourcesTemplate	876eec404aa1	两边	视频任务扣费和退款；任务里要写明站号和价格
-sql	internal/repository/video_relay_queue.go	videoRelayRepository.AcquireQueueSend	936a18afaa1b	两边	视频任务扣费和退款；任务里要写明站号和价格
+sql	internal/repository/video_relay_queue.go	(常量或变量) videoOfferAccessSQL	944b243a7f55	两边	发视频前核对任务归属、客户站号与可用分组，主站沿用原权限
+sql	internal/repository/video_relay_queue.go	(常量或变量) videoRelayQueueSourcesTemplate	77eb4cb19932	两边	按任务、客户和站号核对分组与报价，主站沿用原权限
+sql	internal/repository/video_relay_queue.go	videoRelayRepository.AcquireQueueSend	21c8dbf4d78c	两边	按任务、客户和站号核对分组与报价，主站沿用原权限
 sql	internal/repository/video_relay_repo.go	lockActiveVideoRelayUser	af5f8a9c1c45	两边	视频任务扣费和退款；任务里要写明站号和价格
 sql	internal/repository/video_relay_tracker.go	(常量或变量) videoRelayTrackingRemovalSQL	ff8126c4aa99	两边	视频任务扣费和退款；任务里要写明站号和价格
 sql	internal/repository/video_relay_tracker.go	lockVideoRelayBillingSources	27ed387302cd	两边	视频任务扣费和退款；任务里要写明站号和价格

@@ -82,8 +82,8 @@
               v-else
               :to="item.path"
               class="sidebar-link mb-1"
-              :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
-              :title="sidebarCollapsed ? item.label : undefined"
+              :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed, 'ticket-highlight': item.count }"
+              :title="sidebarCollapsed ? (item.count ? item.label + ' ' + item.count : item.label) : undefined"
               :id="
                 item.path === '/admin/accounts'
                   ? 'sidebar-channel-manage'
@@ -98,6 +98,9 @@
               <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
               <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
               <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+              <span v-if="item.count" :key="item.latest" class="ticket-count" :class="{ 'ticket-dot': sidebarCollapsed, 'ticket-flash': item.flash }">
+                {{ sidebarCollapsed ? '' : item.count }}
+              </span>
             </router-link>
           </template>
         </div>
@@ -115,14 +118,17 @@
             :key="item.path"
             :to="item.path"
             class="sidebar-link mb-1"
-            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
-            :title="sidebarCollapsed ? item.label : undefined"
+            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed, 'ticket-highlight': item.count }"
+            :title="sidebarCollapsed ? (item.count ? item.label + ' ' + item.count : item.label) : undefined"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
             @click="handleMenuItemClick(item.path)"
           >
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <span v-if="item.count" :key="item.latest" class="ticket-count" :class="{ 'ticket-dot': sidebarCollapsed, 'ticket-flash': item.flash }">
+              {{ sidebarCollapsed ? '' : item.count }}
+            </span>
           </router-link>
         </div>
       </template>
@@ -135,14 +141,17 @@
             :key="item.path"
             :to="item.path"
             class="sidebar-link mb-1"
-            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
-            :title="sidebarCollapsed ? item.label : undefined"
+            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed, 'ticket-highlight': item.count }"
+            :title="sidebarCollapsed ? (item.count ? item.label + ' ' + item.count : item.label) : undefined"
             :data-tour="sidebarTourId(item.path)"
             @click="handleMenuItemClick(item.path)"
           >
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <span v-if="item.count" :key="item.latest" class="ticket-count" :class="{ 'ticket-dot': sidebarCollapsed, 'ticket-flash': item.flash }">
+              {{ sidebarCollapsed ? '' : item.count }}
+            </span>
           </router-link>
         </div>
       </template>
@@ -197,6 +206,12 @@
   </transition>
 </template>
 
+<script lang="ts">
+// Page navigation replaces AppSidebar. Keep the visible notification history
+// only for the current login in this tab, independent of the component.
+let flashed = { userId: 0, session: 0, personal: 0, managed: 0 }
+</script>
+
 <script setup lang="ts">
 import { sidebarTourId } from './sidebarTourId'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -222,6 +237,9 @@ interface NavItem {
   label: string
   icon: unknown
   iconSvg?: string
+  count?: number
+  latest?: number
+  flash?: boolean
   hideInSimpleMode?: boolean
   children?: NavItem[]
   /**
@@ -499,6 +517,10 @@ const ServerIcon = {
     )
 }
 
+const SupportIcon = {
+  render: () => h(Icon, { name: 'chat' })
+}
+
 const PluginIcon = {
   render: () => h(Icon, { name: 'cube' })
 }
@@ -771,6 +793,7 @@ function buildSelfNavItems(): NavItem[] {
     ...channelNavItems(),
     { path: '/subscriptions', label: t('nav.mySubscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/purchase', label: purchaseNavLabel.value, icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagPayment },
+    { path: '/tickets', label: t('tickets.personal'), icon: SupportIcon, count: authStore.unreadTickets, latest: ticketFlash.value.personal, flash: ticketFlash.value.flashPersonal },
     { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true, featureFlag: flagPayment },
     { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true, featureFlag: flagRedeemPage },
     { path: '/partner', label: t('partner.title'), icon: GlobeIcon, featureFlag: flagPartner },
@@ -813,6 +836,23 @@ const customMenuItemsForAdmin = computed(() => {
     .sort((a, b) => a.sort_order - b.sort_order)
 })
 
+const ticketFlash = ref({ personal: 0, managed: 0, flashPersonal: false, flashManaged: false })
+watch(() => [
+  authStore.user?.id ?? 0,
+  authStore.logoutVersion ?? 0,
+  authStore.ticketReplyVersion ?? 0,
+  authStore.tickets?.latest_event ?? 0
+] as const, ([userId, session, reply, event]) => {
+  if (flashed.userId !== userId || flashed.session !== session) {
+    flashed = { userId, session, personal: 0, managed: 0 }
+  }
+  const flashPersonal = reply > flashed.personal
+  const flashManaged = event > flashed.managed
+  if (flashPersonal) flashed.personal = reply
+  if (flashManaged) flashed.managed = event
+  ticketFlash.value = { personal: flashed.personal, managed: flashed.managed, flashPersonal, flashManaged }
+}, { immediate: true })
+
 // Admin navigation items
 const adminNavItems = computed((): NavItem[] => {
   const monitor: NavItem = {
@@ -838,6 +878,7 @@ const adminNavItems = computed((): NavItem[] => {
     // 「仅充值」站点连管理端的「订阅管理」入口也一并收起（路由本身不拦截）。
     { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
+    { path: '/admin/tickets', label: t('tickets.management'), icon: SupportIcon, count: authStore.tickets?.managed, latest: ticketFlash.value.managed, flash: ticketFlash.value.flashManaged },
     { path: '/admin/usage', label: t('nav.usage'), icon: ChartIcon },
     { path: '/admin/video-tasks', label: t('nav.videoTasks'), icon: OrderListIcon, hideInSimpleMode: true },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
@@ -1180,6 +1221,34 @@ onBeforeUnmount(() => {
   max-width: 12rem;
 }
 
+.ticket-highlight {
+  position: relative;
+  color: #b45309 !important;
+}
+.dark .ticket-highlight { color: #fbbf24 !important; }
+.ticket-count {
+  margin-left: auto;
+  min-width: 1.25rem;
+  border-radius: 1rem;
+  padding: 0 0.35rem;
+  background: #b45309;
+  color: white;
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  text-align: center;
+}
+.ticket-dot {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.5rem;
+  padding: 0;
+  min-width: 0.5rem;
+  height: 0.5rem;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ticket-flash { animation: ticket-flash 0.6s ease-in-out 2; }
+  @keyframes ticket-flash { 50% { opacity: 0.25; } }
+}
 .sidebar-label-flex {
   display: flex;
   align-items: center;

@@ -45,6 +45,7 @@ func RegisterAdminRoutes(
 		h.Admin.Account.ScopedAdminKeyAccounts,
 	}
 	admin := v1.Group("/admin", common...)
+	h.Tickets.Register(admin, true)
 	accountAdmin := accountRouteGroup{group: v1.Group("/admin"), common: common, account: h.Admin.Account}
 	registerExistingScopedAccountRoutes(accountAdmin, h)
 	{

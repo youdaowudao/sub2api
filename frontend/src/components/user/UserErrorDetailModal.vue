@@ -67,6 +67,12 @@
         <pre class="mt-1 overflow-auto max-h-[40vh] whitespace-pre-wrap break-all rounded-lg bg-gray-50 dark:bg-dark-900 border border-gray-200 dark:border-dark-700 p-3 text-xs text-gray-800 dark:text-dark-200">{{ detail.error_body }}</pre>
       </div>
     </div>
+    <template #footer>
+      <router-link v-if="detail && errorId && !partnerCustomer" class="btn btn-primary"
+        :to="{ path: '/tickets', query: { error: errorId } }" @click="emit('update:show', false)">
+        {{ t('tickets.errorAction') }}
+      </router-link>
+    </template>
   </BaseDialog>
 </template>
 
@@ -81,6 +87,7 @@ import type { UserErrorRequestDetail } from '@/types'
 const props = defineProps<{
   show: boolean
   errorId: number | null
+  partnerCustomer?: boolean
 }>()
 
 const emit = defineEmits<{
