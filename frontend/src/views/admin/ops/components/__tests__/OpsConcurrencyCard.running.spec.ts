@@ -29,6 +29,8 @@ describe('Ops existing refresh cadence and current-execution scope', () => {
     expect(users).toHaveBeenCalledOnce()
     expect(concurrency).not.toHaveBeenCalled()
     expect(availability).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('admin.ops.concurrency.usedConcurrency 20')
+    expect(wrapper.text()).toContain('admin.ops.concurrency.queued 2')
 
     const rows = wrapper.get('[role="region"]').element.children
     expect(rows[0].textContent).toContain('bob@example.test')
@@ -48,10 +50,52 @@ describe('Ops existing refresh cadence and current-execution scope', () => {
     await wrapper.get('button[aria-pressed="false"]').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('9/10')
+    expect(wrapper.text()).not.toContain('admin.ops.concurrency.usedConcurrency')
+    expect(wrapper.text()).not.toContain('admin.ops.concurrency.queued')
     expect(wrapper.text()).not.toContain('bob@example.test')
     expect(dialog.props('show')).toBe(false)
     expect(concurrency).toHaveBeenCalledOnce()
     expect(availability).toHaveBeenCalledOnce()
+  })
+
+  it('totals the listed slots and queue, then shows only matching requests when filtered', async () => {
+    const running = {
+      1: { user_id: 1, current_in_use: 8, max_capacity: 10, waiting_in_queue: 3, running_count: 2 },
+      3: { user_id: 3, observation_only: true, running_count: 1 }
+    }
+    users.mockResolvedValueOnce({ enabled: true, running_available: true, user: {
+      ...running,
+      2: { user_id: 2, current_in_use: 0, max_capacity: 5, waiting_in_queue: 1, running_count: 0 }
+    } })
+    const wrapper = mount(OpsConcurrencyCard, { props: { refreshToken: 0 }, global: { stubs: { RunningRequestsDialog: true } } })
+    await flushPromises()
+    const header = () => wrapper.get('h3').element.parentElement!.textContent
+    expect(header()).toContain('admin.ops.concurrency.totalUsers 3')
+    expect(header()).toContain('admin.ops.concurrency.usedConcurrency 8')
+    expect(header()).toContain('admin.ops.concurrency.queued 4')
+
+    users.mockResolvedValueOnce({ enabled: true, running_available: true, user: running })
+    await wrapper.setProps({ platformFilter: 'openai' })
+    expect(header()).not.toContain('admin.ops.concurrency.usedConcurrency')
+    await wrapper.setProps({ refreshToken: 1 })
+    await flushPromises()
+    expect(users).toHaveBeenCalledTimes(2)
+    expect(header()).toContain('admin.ops.concurrency.totalUsers 2')
+    expect(header()).toContain('admin.ops.concurrency.runningRequests 3')
+    expect(wrapper.text()).not.toContain('admin.ops.concurrency.queued')
+    expect(wrapper.text()).not.toContain('8/10')
+
+    users.mockResolvedValue({ enabled: true, running_available: false, user: {} })
+    await wrapper.setProps({ groupIdFilter: 3, refreshToken: 2 })
+    await flushPromises()
+    expect(header()).toContain('admin.ops.concurrency.runningRequests —')
+    expect(wrapper.text()).toContain('admin.running.unavailable')
+
+    users.mockResolvedValue({ enabled: true, running_available: true, user: {} })
+    await wrapper.setProps({ refreshToken: 3 })
+    await flushPromises()
+    expect(header()).toContain('admin.ops.concurrency.runningRequests 0')
+    expect(wrapper.text()).toContain('admin.ops.concurrency.empty')
   })
 
   it('does not invent zero capacity when only availability data has a group', async () => {
