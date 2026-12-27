@@ -568,6 +568,25 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	// Older settings pages send only the opening criteria. Keep existing
+	// collection settings on a partial update, including an explicit zero fee.
+	if policy := req.PartnerPolicy; policy != nil {
+		var keys map[string]json.RawMessage
+		if err = json.Unmarshal(sentFields["partner_policy"], &keys); err != nil {
+			response.BadRequest(c, "invalid partner policy")
+			return
+		}
+		previous := previousSettings.PartnerPolicy
+		if previous == nil {
+			previous = service.ParsePartnerPolicy("")
+		}
+		if _, present := keys["collection_enabled"]; !present {
+			policy.CollectionEnabled = previous.CollectionEnabled
+		}
+		if _, present := keys["collection_rate"]; !present {
+			policy.CollectionRate = previous.CollectionRate
+		}
+	}
 	if req.PartnerPolicy == nil || reflect.DeepEqual(previousSettings.PartnerPolicy, req.PartnerPolicy) {
 		omitted[service.SettingKeyPartnerPolicy] = struct{}{}
 		req.PartnerPolicy = previousSettings.PartnerPolicy

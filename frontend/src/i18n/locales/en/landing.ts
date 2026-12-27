@@ -1,5 +1,27 @@
 export default {
   partner: {
+    online: {
+      originalWallet: 'Reserve from the original wallet. An administrator handles the payment manually.',
+      due: 'Refund manually',
+      paid: 'Record as refunded',
+      void: 'No refund, restore credit',
+      confirmPaid: 'Have you verified that {currency} {amount} was returned for {ref}? This closes the order without sending a payment.',
+      confirmVoid: 'Confirm no refund for {ref} of {currency} {amount} was made or is pending. The credit will return to the original wallet.',
+      posted: 'Manual refund recorded.',
+      restored: 'Credit restored to the original account.',
+      reserved: 'Funds reserved. Pay the refund manually and record the outcome.',
+      reserve: 'Reserve for manual refund',
+      remove: 'Debit the original wallet',
+
+      enable: 'Collect online payments for partner sites',
+      rate: 'Collection rate (%) deducted from each payment',
+      accept: 'Accept online payments through the platform at {rate}%',
+      customer: 'Recharge online',
+      stock: 'Buy stock online',
+      partner_stock: 'The full payment goes to your site wallet. Your personal balance stays the same.',
+      partner_customer: 'Your balance on this site receives the amount after the collection fee.',
+      wrongTarget: 'The destination changed. Please reopen the original checkout.',
+    },
     salesCatalog: "Groups available to partners",
     saleDefault: "Public standard groups are available by default. Withdrawing a group stops calls from existing customer keys bound to it.",
     priceDefault: "Follow group visibility",
@@ -109,6 +131,9 @@ export default {
       paused: 'Transfers are unavailable in the current site state.',
     },
     topUp: {
+      stock_payment: 'Online stock purchase',
+      payment_refund: 'Refund debit',
+      refund_return: 'Refund reversal',
       owner_transfer: 'Personal balance transfer',
       customer_fund: 'Credit customer',
       customer_return: 'Reverse credit',

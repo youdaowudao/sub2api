@@ -928,8 +928,12 @@ router.beforeEach(async (to, _from, next) => {
   // Set page title
   const appStore = useAppStore()
   if (appStore.cachedPublicSettings?.partner_customer) {
-    const publicPages = ['/home', '/login', '/register', '/email-verify']
-    const customerPages = ['/dashboard', '/keys', '/usage', '/redeem', '/profile']
+    const publicPages = ['/home', '/login', '/register', '/email-verify', '/payment/result']
+    const customerPages = ['/dashboard', '/keys', '/usage', '/redeem', '/profile', '/orders']
+    if (appStore.cachedPublicSettings.payment_enabled) {
+      customerPages.push('/purchase', '/payment/qrcode', '/payment/stripe', '/payment/stripe-popup')
+      publicPages.push('/payment/airwallex', '/auth/wechat/payment/callback')
+    }
     if (!publicPages.includes(to.path) && !customerPages.includes(to.path)) {
       next({ path: authStore.isAuthenticated ? '/dashboard' : '/home', replace: true })
       return
@@ -1055,7 +1059,8 @@ router.beforeEach(async (to, _from, next) => {
   if (
     to.meta.requiresPayment &&
     appStore.publicSettingsLoaded &&
-    appStore.cachedPublicSettings?.payment_enabled === false
+    appStore.cachedPublicSettings?.payment_enabled === false &&
+    !(appStore.cachedPublicSettings?.partner_customer && ['/orders', '/payment/result'].includes(to.path))
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return

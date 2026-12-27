@@ -6814,6 +6814,14 @@
                   <span>{{ t("partner.enable") }}</span>
                   <Toggle v-model="form.partner_policy.enabled" />
                 </label>
+                <label class="flex items-center gap-3">
+                  <input v-model="form.partner_policy.collection_enabled" type="checkbox" />
+                  {{ t('partner.online.enable') }}
+                </label>
+                <label class="block">
+                  <span class="input-label">{{ t('partner.online.rate') }}</span>
+                  <input v-model.number="form.partner_policy.collection_rate" type="number" min="0" step="any" class="input" required />
+                </label>
                 <p class="text-sm text-gray-500">{{ t("partner.either") }}</p>
                 <div class="grid gap-4 sm:grid-cols-2">
                   <label>
@@ -10229,7 +10237,7 @@ const form = reactive<SettingsForm>({
   api_base_url: "",
   contact_info: "",
   site_brand: {},
-  partner_policy: { enabled: false, min_recharge: 100, min_days: 15 },
+  partner_policy: { enabled: false, min_recharge: 100, min_days: 15, collection_rate: 1.6, collection_enabled: false },
   doc_url: "",
   home_content: "",
   compact_home_enabled: false,

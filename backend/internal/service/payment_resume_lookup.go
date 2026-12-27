@@ -22,7 +22,7 @@ func (s *PaymentService) GetPublicOrderByResumeToken(ctx context.Context, token 
 		}
 		return nil, fmt.Errorf("get order by resume token: %w", err)
 	}
-	if claims.UserID > 0 && order.UserID != claims.UserID {
+	if !paymentSiteMatches(ctx, order) || (claims.UserID > 0 && order.UserID != claims.UserID) {
 		return nil, invalidResumeTokenMatchError()
 	}
 	snapshot := psOrderProviderSnapshot(order)

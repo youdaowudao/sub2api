@@ -6,6 +6,9 @@
             </h2>
             <span class="text-sm">{{ t('partner.topUp.balance') }} · ¥{{ site.wallet_balance ?? 0 }}</span>
           </div>
+    <RouterLink v-if="appStore.cachedPublicSettings?.payment_enabled" class="btn btn-primary" to="/purchase?target=partner_stock">
+      {{ t('partner.online.stock') }}
+    </RouterLink>
     <form class="max-w-xl space-y-3" @submit.prevent="redeem">
       <p class="text-sm text-gray-500">{{ t('partner.topUp.hint') }}</p>
       <label class="block">
@@ -32,7 +35,8 @@
           <tbody>
             <tr v-for="row in rows" :key="row.id" class="border-t dark:border-dark-600">
               <td class="py-3">{{ new Date(row.created_at).toLocaleString() }}</td>
-              <td>{{ t('partner.topUp.' + row.kind) }}</td>
+              <td>{{ t('partner.topUp.' + row.kind) }}
+                <p v-if="row.payment_order_id">#{{ row.payment_order_id }}</p></td>
               <td class="space-y-1">
                 <p>#{{ row.id }} <span v-if="row.customer_id"> · {{ t('partner.transfer.customer') }} #{{ row.customer_id }}</span></p>
                 <p v-if="row.code_id">{{ t('partner.topUp.reference') }} #{{ row.code_id }}</p>
@@ -55,6 +59,7 @@
 </template>
 
 <script setup lang="ts">
+import { useAppStore } from '@/stores/app'
 import { onMounted, ref } from 'vue'
 import PartnerOwnerTransfer from './PartnerOwnerTransfer.vue'
 import { useI18n } from 'vue-i18n'
@@ -64,6 +69,7 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 defineProps<{ site: PartnerSite }>()
 const emit = defineEmits<{ balance: [value: number] }>()
 const { t } = useI18n()
+const appStore = useAppStore()
 const busy = ref(false)
 const code = ref('')
 const receipt = ref<{ amount: number; balance: number }>()

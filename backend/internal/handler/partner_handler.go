@@ -38,16 +38,17 @@ func (h *UserHandler) SavePartnerBrand(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name  *string            `json:"name"`
-		Logo  *string            `json:"logo"`
-		Brand *service.SiteBrand `json:"site_brand"`
+		Name          *string            `json:"name"`
+		Logo          *string            `json:"logo"`
+		Brand         *service.SiteBrand `json:"site_brand"`
+		OnlinePayment *bool              `json:"online_payment"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || req.Name == nil || req.Logo == nil || req.Brand == nil {
 		response.BadRequest(c, "Expected name, logo and site_brand")
 		return
 	}
 	ctx := service.WithPartnerClientIP(c.Request.Context(), c.ClientIP())
-	site, err := h.partner.SaveBrand(ctx, subject.UserID, *req.Name, *req.Logo, req.Brand)
+	site, err := h.partner.SaveBrand(ctx, subject.UserID, *req.Name, *req.Logo, req.Brand, req.OnlinePayment)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -116,6 +117,11 @@ func (h *UserHandler) ResolvePartner(c *gin.Context) {
 		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead || strings.HasPrefix(path, "/api/") {
 			c.AbortWithStatus(http.StatusNotFound)
 		}
+	case "/api/v1/auth/oauth/wechat/payment/start", "/api/v1/auth/oauth/wechat/payment/callback", "/api/v1/payment/checkout-info", "/api/v1/payment/limits",
+		"/api/v1/payment/orders", "/api/v1/payment/orders/my", "/api/v1/payment/orders/:id",
+		"/api/v1/payment/orders/verify", "/api/v1/payment/orders/:id/cancel", "/api/v1/payment/orders/:id/refund-request",
+		"/api/v1/payment/orders/refund-eligible-providers", "/api/v1/payment/public/orders/verify", "/api/v1/payment/public/orders/resolve":
+		return
 	case "/api/v1/settings/public", "/api/v1/auth/me",
 		"/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/refresh", "/api/v1/auth/login/2fa",
 		"/api/v1/auth/send-verify-code", "/api/v1/auth/validate-invitation-code",

@@ -236,6 +236,8 @@ export interface ToolDownloads {
 }
 
 export interface PartnerPolicy {
+  collection_enabled?: boolean
+  collection_rate?: number
   group_offers?: Record<number, boolean>
   tools?: ToolDownloads
   enabled: boolean

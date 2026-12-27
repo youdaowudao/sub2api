@@ -126,30 +126,31 @@ func (r *partnerRepository) CreateSite(ctx context.Context, ownerID int64, reaso
 	return readPartnerSite(ctx, clientFromContext(ctx, r.client), query, ownerID, reason, string(metadata), service.PartnerClientIP(ctx))
 }
 
-func (r *partnerRepository) UpdateBrand(ctx context.Context, ownerID int64, name, logo string, brand *service.SiteBrand) (*service.PartnerSite, error) {
+func (r *partnerRepository) UpdateBrand(ctx context.Context, ownerID int64, name, logo string, brand *service.SiteBrand, online *bool) (*service.PartnerSite, error) {
 	data, err := json.Marshal(brand)
 	if err != nil {
 		return nil, err
 	}
 	const query = `WITH previous AS (
- SELECT id,name,logo,brand FROM partner_sites WHERE owner_id=$1 FOR UPDATE
+ SELECT id,name,logo,brand,online_payment FROM partner_sites WHERE owner_id=$1 FOR UPDATE
  ), site AS (
- UPDATE partner_sites s SET name=$2,logo=$3,brand=$4::jsonb, updated_at=now()
+ UPDATE partner_sites s SET name=$2,logo=$3,brand=$4::jsonb,online_payment=COALESCE($6::boolean,s.online_payment), updated_at=now()
  FROM previous p WHERE s.id=p.id
- RETURNING s.*,jsonb_build_object('name',p.name,'logo',p.logo,'brand',p.brand) AS old
+ RETURNING s.*,jsonb_build_object('name',p.name,'logo',p.logo,'brand',p.brand,'online_payment',p.online_payment) AS old
  ), event AS (
  INSERT INTO partner_events(site_id,actor_id,action,before_data,after_data,client_ip)
- SELECT id,$1,'brand',old,jsonb_build_object('name',name,'logo',logo,'brand',brand),NULLIF($5,'')::inet FROM site
- WHERE old IS DISTINCT FROM jsonb_build_object('name',name,'logo',logo,'brand',brand)
+ SELECT id,$1,'brand',old,jsonb_build_object('name',name,'logo',logo,'brand',brand,'online_payment',online_payment),NULLIF($5,'')::inet FROM site
+ WHERE old IS DISTINCT FROM jsonb_build_object('name',name,'logo',logo,'brand',brand,'online_payment',online_payment)
  )
  SELECT (to_jsonb(site)-'owner_id'-'registration'-'brand'-'old') ||
  jsonb_build_object('host',COALESCE(d.hostname,''),'site_brand',site.brand)
  FROM site LEFT JOIN partner_domains d ON d.site_id=site.id AND d.active`
-	return readPartnerSite(ctx, r.client, query, ownerID, name, logo, string(data), service.PartnerClientIP(ctx))
+	return readPartnerSite(ctx, r.client, query, ownerID, name, logo, string(data), service.PartnerClientIP(ctx), online)
 }
 
 func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*service.PartnerHost, error) {
 	const query = `SELECT s.id,s.owner_id,u.email, s.name,s.logo,d.hostname,s.brand,s.registration,
+    s.online_payment,
         s.state='active' AND d.active AND u.status='active' AND u.partner_site_id IS NULL AND u.deleted_at IS NULL,
         COALESCE((SELECT id FROM partner_events WHERE site_id=s.id AND action='groups' ORDER BY id DESC LIMIT 1),0),
         COALESCE((SELECT value FROM settings WHERE key=$2),'')
@@ -161,7 +162,7 @@ func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*s
 	var brand, registration []byte
 	var policy string
 	var allowed bool
-	err := scanSingleRow(ctx, r.client, query, []any{host, service.SettingKeyPartnerPolicy}, &site.ID, &site.OwnerID, &site.OwnerEmail, &site.Name, &site.Logo, &site.Host, &brand, &registration, &allowed, &site.PriceRevision, &policy)
+	err := scanSingleRow(ctx, r.client, query, []any{host, service.SettingKeyPartnerPolicy}, &site.ID, &site.OwnerID, &site.OwnerEmail, &site.Name, &site.Logo, &site.Host, &brand, &registration, &site.OnlinePayment, &allowed, &site.PriceRevision, &policy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrPartnerSiteNotFound
 	}
@@ -171,6 +172,8 @@ func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*s
 	policyValue := service.ParsePartnerPolicy(policy)
 	site.GroupOffers = policyValue.GroupOffers
 	site.Enabled = allowed && policyValue.Enabled
+	site.OnlinePayment = site.OnlinePayment && policyValue.CollectionEnabled
+	site.CollectionRate = policyValue.CollectionRate
 	site.HelperScript = policyValue.Tools.ScriptURL()
 	if err = json.Unmarshal(registration, &site.Registration); err != nil {
 		return nil, err

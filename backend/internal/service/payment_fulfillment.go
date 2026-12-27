@@ -182,10 +182,11 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	// an expired order is recovered no matter how long ago it expired, the
 	// same as a cancelled one. Gateways such as EasyPay keep the hosted
 	// cashier open after our local expiry, so late payments are normal.
-	c, err := s.entClient.PaymentOrder.Update().Where(
-		paymentorder.IDEQ(o.ID),
-		paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
-	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
+	eligible := paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired)
+	if isPartnerOrder(o.OrderType) && o.PaidAt == nil && o.Status == OrderStatusFailed {
+		eligible = paymentorder.And(paymentorder.StatusEQ(OrderStatusFailed), paymentorder.PaidAtIsNil())
+	}
+	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), eligible).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
 	if err != nil {
 		return fmt.Errorf("update to PAID: %w", err)
 	}
@@ -233,6 +234,8 @@ func (s *PaymentService) executeFulfillment(ctx context.Context, oid int64) erro
 	switch o.OrderType {
 	case payment.OrderTypeSubscription:
 		return s.ExecuteSubscriptionFulfillment(ctx, oid)
+	case PartnerCustomerOrder, PartnerStockOrder:
+		return s.fulfillPartnerOrder(ctx, o)
 	case payment.OrderTypeBalance:
 		return s.ExecuteBalanceFulfillment(ctx, oid)
 	default:
@@ -243,7 +246,7 @@ func (s *PaymentService) executeFulfillment(ctx context.Context, oid int64) erro
 }
 
 func isSupportedPaymentOrderType(orderType string) bool {
-	return orderType == payment.OrderTypeBalance || orderType == payment.OrderTypeSubscription
+	return isPartnerOrder(orderType) || orderType == payment.OrderTypeBalance || orderType == payment.OrderTypeSubscription
 }
 
 func (s *PaymentService) rejectUnsupportedOrderType(ctx context.Context, o *dbent.PaymentOrder) {

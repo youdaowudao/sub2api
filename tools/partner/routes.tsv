@@ -293,8 +293,8 @@ http	GET	/api/v1/auth/oauth/oidc/callback	handler.(*AuthHandler).OIDCOAuthCallba
 http	GET	/api/v1/auth/oauth/oidc/start	handler.(*AuthHandler).OIDCOAuthStart-fm	主站	分站不开第三方登录
 http	GET	/api/v1/auth/oauth/wechat/bind/start	routes.RegisterAuthRoutes.func2	主站	分站不开第三方登录
 http	GET	/api/v1/auth/oauth/wechat/callback	handler.(*AuthHandler).WeChatOAuthCallback-fm	主站	分站不开第三方登录
-http	GET	/api/v1/auth/oauth/wechat/payment/callback	handler.(*AuthHandler).WeChatPaymentOAuthCallback-fm	主站	微信里付款要跳到主站域名；分站怎么付在阶段3定
-http	GET	/api/v1/auth/oauth/wechat/payment/start	handler.(*AuthHandler).WeChatPaymentOAuthStart-fm	主站	微信里付款要跳到主站域名；分站怎么付在阶段3定
+http	GET	/api/v1/auth/oauth/wechat/payment/callback	handler.(*AuthHandler).WeChatPaymentOAuthCallback-fm	都能用	阶段3。沿用原站收银台，到账和退款按原站原单
+http	GET	/api/v1/auth/oauth/wechat/payment/start	handler.(*AuthHandler).WeChatPaymentOAuthStart-fm	都能用	阶段3。沿用原站收银台，到账和退款按原站原单
 http	GET	/api/v1/auth/oauth/wechat/start	handler.(*AuthHandler).WeChatOAuthStart-fm	主站	分站不开第三方登录
 http	GET	/api/v1/channel-monitor-v2/dimensions	handler.(*ChannelMonitorV2Handler).Dimensions-fm	都能用	阶段6。里面混着别人的排名和错误，做好分站版以前分站打不开
 http	GET	/api/v1/channel-monitor-v2/errors	handler.(*ChannelMonitorV2Handler).Errors-fm	都能用	阶段6。里面混着别人的排名和错误，做好分站版以前分站打不开
@@ -315,11 +315,11 @@ http	GET	/api/v1/pages	handler.(*PageHandler).ListPages-fm	主站	主站自己�
 http	GET	/api/v1/pages/:slug	handler.(*PageHandler).GetPageContent-fm	主站	主站自己的自定义页面；分站教程另做
 http	GET	/api/v1/pages/:slug/images/*filename	handler.(*PageHandler).ServePageImage-fm	主站	主站自己的自定义页面；分站教程另做
 http	GET	/api/v1/payment/checkout-info	handler.(*PaymentHandler).GetCheckoutInfo-fm	都能用	阶段3。只列本站能用的人民币充值方式，不能带出主站的套餐、赠送规则
-http	GET	/api/v1/payment/config	handler.(*PaymentHandler).GetPaymentConfig-fm	都能用	阶段3。只列本站能用的人民币充值方式，不能带出主站的套餐、赠送规则
+http	GET	/api/v1/payment/config	handler.(*PaymentHandler).GetPaymentConfig-fm	主站	分站使用 checkout-info，只展示本站报价
 http	GET	/api/v1/payment/limits	handler.(*PaymentHandler).GetLimits-fm	都能用	阶段3。只列本站能用的人民币充值方式，不能带出主站的套餐、赠送规则
 http	GET	/api/v1/payment/orders/:id	handler.(*PaymentHandler).GetOrder-fm	都能用	阶段3。分站只许充值这一种，订单要核对站号和本人
 http	GET	/api/v1/payment/orders/my	handler.(*PaymentHandler).GetMyOrders-fm	都能用	阶段3。分站只许充值这一种，订单要核对站号和本人
-http	GET	/api/v1/payment/orders/refund-eligible-providers	handler.(*PaymentHandler).GetRefundEligibleProviders-fm	主站	分站不卖订阅，退款由人工处理
+http	GET	/api/v1/payment/orders/refund-eligible-providers	handler.(*PaymentHandler).GetRefundEligibleProviders-fm	都能用	阶段3。沿用原站收银台，到账和退款按原站原单
 http	GET	/api/v1/payment/plans	handler.(*PaymentHandler).GetPlans-fm	主站	分站不卖订阅，退款由人工处理
 http	GET	/api/v1/payment/webhook/easypay	handler.(*PaymentWebhookHandler).EasyPayNotify-fm	系统	支付平台回调，打到主站网址；按订单里记的种类和钱包入账。分站客户的到账邮件，阶段4接好站长邮箱以前不发
 http	GET	/api/v1/plugin-entry-ui/:id/:token/*path	admin.(*PluginHandler).ServeBusinessUIAsset-fm	主站	分站不开插件
@@ -688,7 +688,7 @@ http	POST	/api/v1/mcp/oauth/revoke	handler.(*MCPOAuthHandler).RevokeToken-fm	主
 http	POST	/api/v1/mcp/oauth/token	handler.(*MCPOAuthHandler).Token-fm	主站	分站不开 MCP
 http	POST	/api/v1/payment/orders	handler.(*PaymentHandler).CreateOrder-fm	都能用	阶段3。用本站登录的客户下单，下单时写入站号；只许人民币充值，1 比 1 到账；不套主站的充值优惠和费率，收款费按分站规则算
 http	POST	/api/v1/payment/orders/:id/cancel	handler.(*PaymentHandler).CancelOrder-fm	都能用	阶段3。分站只许充值这一种，订单要核对站号和本人
-http	POST	/api/v1/payment/orders/:id/refund-request	handler.(*PaymentHandler).RequestRefund-fm	主站	分站不卖订阅，退款由人工处理
+http	POST	/api/v1/payment/orders/:id/refund-request	handler.(*PaymentHandler).RequestRefund-fm	都能用	阶段3。沿用原站收银台，到账和退款按原站原单
 http	POST	/api/v1/payment/orders/verify	handler.(*PaymentHandler).VerifyOrder-fm	都能用	阶段3。分站只许充值这一种，订单要核对站号和本人
 http	POST	/api/v1/payment/public/orders/resolve	handler.(*PaymentHandler).ResolveOrderPublicByResumeToken-fm	都能用	阶段3。会主动去支付平台查、还会补单。凭证里要带站号；凭证、网站、订单先核对都对得上再去查，别站的订单当作不存在
 http	POST	/api/v1/payment/public/orders/verify	handler.(*PaymentHandler).VerifyOrderPublic-fm	都能用	阶段3。公开查单，别站的订单当作不存在

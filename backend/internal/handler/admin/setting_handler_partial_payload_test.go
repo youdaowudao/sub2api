@@ -457,8 +457,14 @@ func TestPartnerPolicySavedIndependently(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
 	rec := doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": 7, "min_recharge": 30}}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.JSONEq(t, `{"enabled":true,"min_days":7,"min_recharge":30}`, repo.values[service.SettingKeyPartnerPolicy])
+	require.JSONEq(t, `{"enabled":true,"min_days":7,"min_recharge":30,"collection_enabled":false,"collection_rate":1.6}`, repo.values[service.SettingKeyPartnerPolicy])
+	rec = doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": 7, "min_recharge": 30, "collection_enabled": true, "collection_rate": 0}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	rec = doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": 8, "min_recharge": 30}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"enabled":true,"min_days":8,"min_recharge":30,"collection_enabled":true,"collection_rate":0}`, repo.values[service.SettingKeyPartnerPolicy])
+
 	rec = doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": -2}}, nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
-	require.JSONEq(t, `{"enabled":true,"min_days":7,"min_recharge":30}`, repo.values[service.SettingKeyPartnerPolicy])
+	require.JSONEq(t, `{"enabled":true,"min_days":8,"min_recharge":30,"collection_enabled":true,"collection_rate":0}`, repo.values[service.SettingKeyPartnerPolicy])
 }

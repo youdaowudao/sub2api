@@ -1,5 +1,27 @@
 export default {
   partner: {
+    online: {
+      originalWallet: '扣回原到账账户，余额不足时可改小金额。退款由管理员线下办理。',
+      due: '请手工退回',
+      paid: '已手工退款',
+      void: '未退款，归还余额',
+      confirmPaid: '已核实原交易 {ref} 退给付款人 {currency} {amount}？登记后本单结束，系统不会再发起付款。',
+      confirmVoid: '请确认原交易 {ref} 没有退给付款人 {currency} {amount}，也没有在途退款。确认后还回原账户。',
+      posted: '人工退款已登记。',
+      restored: '已归还原到账账户。',
+      reserved: '已扣回原账户的余额。请按订单显示的实退金额手动退款，再登记结果。',
+      reserve: '扣回并等待手动退款',
+      remove: '从到账账户扣回的金额',
+
+      enable: '启用主站代收分站在线充值',
+      rate: '代收费率（%），从每笔实付款中扣除',
+      accept: '开启客户在线充值，由主站代收，收款费率 {rate}%',
+      customer: '在线充值',
+      stock: '在线补货',
+      partner_stock: '本次补货全部存入分站经营钱包，个人余额保持原数。',
+      partner_customer: '本次充值存入本站余额。到账金额已扣除本次收款手续费。',
+      wrongTarget: '到账账户与充值入口不一致，请回原入口重新下单。',
+    },
     salesCatalog: "分站可售分组",
     saleDefault: "默认开放普通公开分组。停止销售后，分站客户已绑定该组的 Key 也会停止调用。",
     priceDefault: "跟随分组公开设置",
@@ -109,6 +131,9 @@ export default {
       paused: '当前站点状态无法办理转入。',
     },
     topUp: {
+      stock_payment: '在线补货',
+      payment_refund: '原单退款扣款',
+      refund_return: '退款失败归还',
       owner_transfer: '个人余额转入',
       customer_fund: '站长加款',
       customer_return: '原单收回',

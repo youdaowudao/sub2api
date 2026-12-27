@@ -141,6 +141,7 @@ type AdminPaymentOrderResult struct {
 	ProviderInstanceID  *string    `json:"provider_instance_id,omitempty"`
 	ProviderKey         *string    `json:"provider_key,omitempty"`
 	Status              string     `json:"status"`
+	ManualRefundAmount  float64    `json:"manual_refund_amount,omitempty"`
 	RefundAmount        float64    `json:"refund_amount"`
 	RefundReason        *string    `json:"refund_reason,omitempty"`
 	RefundAt            *time.Time `json:"refund_at,omitempty"`
@@ -199,6 +200,7 @@ func sanitizeAdminPaymentOrderForResponse(order *dbent.PaymentOrder) *AdminPayme
 		ProviderInstanceID:  order.ProviderInstanceID,
 		ProviderKey:         order.ProviderKey,
 		Status:              order.Status,
+		ManualRefundAmount:  service.PartnerManualRefundAmount(order),
 		RefundAmount:        order.RefundAmount,
 		RefundReason:        order.RefundReason,
 		RefundAt:            order.RefundAt,
@@ -221,6 +223,9 @@ func sanitizeAdminPaymentOrderForResponse(order *dbent.PaymentOrder) *AdminPayme
 
 // AdminProcessRefundRequest is the request body for admin refund processing.
 type AdminProcessRefundRequest struct {
+	ManualResult string    `json:"manual_result" binding:"omitempty,oneof=paid void"`
+	ReviewedAt   time.Time `json:"reviewed_at"`
+
 	Amount        float64 `json:"amount"`
 	Reason        string  `json:"reason"`
 	Force         bool    `json:"force"`
@@ -241,6 +246,15 @@ func (h *PaymentHandler) ProcessRefund(c *gin.Context) {
 		return
 	}
 
+	if req.ManualResult != "" {
+		result, err := h.paymentService.ResolvePartnerRefund(c.Request.Context(), orderID, req.ReviewedAt, req.ManualResult == "paid")
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, result)
+		return
+	}
 	plan, earlyResult, err := h.paymentService.PrepareRefund(c.Request.Context(), orderID, req.Amount, req.Reason, req.Force, req.DeductBalance)
 	if err != nil {
 		response.ErrorFrom(c, err)

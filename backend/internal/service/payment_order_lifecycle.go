@@ -110,7 +110,7 @@ func (s *PaymentService) CancelOrder(ctx context.Context, orderID, userID int64)
 	if err != nil {
 		return "", infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
-	if o.UserID != userID {
+	if o.UserID != userID || !paymentSiteMatches(ctx, o) {
 		return "", infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
 	}
 	if o.Status != OrderStatusPending {
@@ -300,7 +300,7 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
-	if o.UserID != userID {
+	if o.UserID != userID || !paymentSiteMatches(ctx, o) {
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
 	}
 	// Only verify orders that are still pending or recently expired
@@ -363,7 +363,7 @@ func (s *PaymentService) VerifyOrderPublic(ctx context.Context, outTradeNo strin
 	o, err := s.entClient.PaymentOrder.Query().
 		Where(paymentorder.OutTradeNo(outTradeNo)).
 		Only(ctx)
-	if err != nil {
+	if err != nil || !paymentSiteMatches(ctx, o) {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
 	return o, nil

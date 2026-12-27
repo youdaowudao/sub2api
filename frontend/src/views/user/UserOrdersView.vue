@@ -174,6 +174,7 @@ async function confirmRefund() {
 
 function canRequestRefund(order: PaymentOrder): boolean {
   if (order.status !== 'COMPLETED') return false
+  if (order.order_type === 'partner_stock' || order.order_type === 'partner_customer') return true
   if (!order.provider_instance_id) return false
   return refundEligibleProviders.value.has(order.provider_instance_id)
 }

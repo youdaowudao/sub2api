@@ -56,6 +56,10 @@
         <PartnerWallet v-if="current === 'wallet'" :site="workspace.site" @balance="workspace.site.wallet_balance = $event" />
         <PartnerInvitations v-if="current === 'codes'" :key="'codes'" balance-codes :paused="!operating" />
         <form v-show="current === 'settings'" class="card space-y-5 p-5" @submit.prevent="save">
+          <label v-if="workspace.policy.collection_enabled" class="flex items-center gap-2">
+            <input v-model="form.online_payment" type="checkbox" />
+            {{ t('partner.online.accept', { rate: workspace.policy.collection_rate }) }}
+          </label>
           <label class="block"><span class="input-label">{{ t('partner.name') }}</span>
             <input v-model="form.name" class="input" />
           </label>
@@ -102,7 +106,7 @@ const tabs = ['home', 'settings', 'wallet', 'codes', 'groups', 'registration', '
 const operating = computed(() => !!workspace.value?.policy.enabled && workspace.value.site?.state === 'active')
 const visibleTabs = computed(() => tabs.filter(tab => tab !== 'groups' || operating.value))
 const current = ref<typeof tabs[number]>('home')
-const form = ref<Pick<PartnerSite, 'name' | 'logo' | 'site_brand'>>({ name: '', logo: '', site_brand: {} })
+const form = ref<Pick<PartnerSite, 'name' | 'logo' | 'site_brand' | 'online_payment'>>({ name: '', logo: '', site_brand: {} })
 const previewURL = computed(() => {
   const w = workspace.value
   if (!w?.policy.enabled || w.site?.state !== 'active' || !w.site.host) return ''
@@ -120,7 +124,7 @@ const progress = computed(() => {
 })
 
 function showSite(site: PartnerSite) {
-  form.value = { name: site.name, logo: site.logo, site_brand: site.site_brand ?? {} }
+  form.value = { name: site.name, logo: site.logo, site_brand: site.site_brand ?? {}, online_payment: site.online_payment }
 }
 
 async function load(create: boolean) {

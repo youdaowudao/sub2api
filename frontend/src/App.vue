@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from 'vue-router'
+import { purchaseWallet } from '@/components/payment/paymentFlow'
 import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
@@ -149,7 +150,7 @@ onMounted(async () => {
 <template>
   <NavigationProgress />
   <PluginHost>
-    <RouterView />
+    <RouterView :key="route.path === '/purchase' ? purchaseWallet(route.query) : undefined" />
   </PluginHost>
   <Toast />
   <AnnouncementPopup />

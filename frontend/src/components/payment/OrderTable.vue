@@ -13,6 +13,9 @@
       </div>
     </template>
     <template #cell-pay_amount="{ value, row }">
+      <p v-if="row.order_type === 'partner_stock' || row.order_type === 'partner_customer'" class="font-medium">
+        {{ t('payment.admin.' + row.order_type + 'Order') }}
+      </p>
       <div class="text-sm">
         <span class="font-medium text-gray-900 dark:text-white">{{ paymentAmountSymbol(row) }}{{ value.toFixed(2) }}</span>
         <span v-if="row.fee_rate > 0" class="ml-1 text-xs text-gray-400" :title="t('payment.orders.fee') + ': ' + row.fee_rate + '%'">

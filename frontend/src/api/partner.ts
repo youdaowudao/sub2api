@@ -2,6 +2,7 @@ import { apiClient } from './client'
 import type { PartnerPolicy, SiteBrand } from '@/types'
 
 export interface PartnerSite {
+  online_payment?: boolean
   wallet_balance?: number
   id: number
   name: string
@@ -30,7 +31,7 @@ export async function getWorkspace(create = false) {
   return data
 }
 
-export async function saveBrand(form: Pick<PartnerSite, 'name' | 'logo' | 'site_brand'>) {
+export async function saveBrand(form: Pick<PartnerSite, 'name' | 'logo' | 'site_brand' | 'online_payment'>) {
   const { data } = await apiClient.put<PartnerSite>('/user/partner/brand', form)
   return data
 }
@@ -220,6 +221,7 @@ export interface PartnerWalletEntry {
   customer_id?: number | null
   reason?: string
   id: number
+  payment_order_id?: number
   kind: string
   amount: number
   balance_after: number

@@ -43,14 +43,19 @@ func (tools *ToolDownloads) ScriptURL() string {
 }
 
 type PartnerPolicy struct {
-	GroupOffers map[int64]bool `json:"group_offers,omitempty"`
-	Tools       *ToolDownloads `json:"tools,omitempty"`
-	Enabled     bool           `json:"enabled"`
-	MinRecharge float64        `json:"min_recharge"`
-	MinDays     int            `json:"min_days"`
+	CollectionEnabled bool           `json:"collection_enabled"`
+	CollectionRate    float64        `json:"collection_rate"`
+	GroupOffers       map[int64]bool `json:"group_offers,omitempty"`
+	Tools             *ToolDownloads `json:"tools,omitempty"`
+	Enabled           bool           `json:"enabled"`
+	MinRecharge       float64        `json:"min_recharge"`
+	MinDays           int            `json:"min_days"`
 }
 
 func (p PartnerPolicy) Validate() error {
+	if math.IsNaN(p.CollectionRate) || math.IsInf(p.CollectionRate, 0) || p.CollectionRate < 0 || p.CollectionRate >= 100 {
+		return errors.New("partner_policy: collection rate must leave a positive credit")
+	}
 	for id := range p.GroupOffers {
 		if id < 1 {
 			return errors.New("partner_policy: invalid group ID")
@@ -71,7 +76,7 @@ func (p PartnerPolicy) Validate() error {
 }
 
 func ParsePartnerPolicy(raw string) *PartnerPolicy {
-	defaults := PartnerPolicy{MinRecharge: 100, MinDays: 15}
+	defaults := PartnerPolicy{CollectionRate: 1.6, MinRecharge: 100, MinDays: 15}
 	p := defaults
 	if json.Unmarshal([]byte(raw), &p) != nil || p.Validate() != nil {
 		return &defaults
@@ -80,6 +85,7 @@ func ParsePartnerPolicy(raw string) *PartnerPolicy {
 }
 
 type PartnerSite struct {
+	OnlinePayment bool       `json:"online_payment"`
 	WalletBalance float64    `json:"wallet_balance"`
 	ID            int64      `json:"id"`
 	Name          string     `json:"name"`
@@ -129,7 +135,7 @@ type PartnerRepository interface {
 	FindSiteByHost(ctx context.Context, host string) (*PartnerHost, error)
 	OwnerSnapshot(ctx context.Context, ownerID int64, lock bool) (*PartnerSnapshot, error)
 	CreateSite(ctx context.Context, ownerID int64, reason string, defaults map[string]string) (*PartnerSite, error)
-	UpdateBrand(ctx context.Context, ownerID int64, name, logo string, brand *SiteBrand) (*PartnerSite, error)
+	UpdateBrand(ctx context.Context, ownerID int64, name, logo string, brand *SiteBrand, online *bool) (*PartnerSite, error)
 	InTransaction(ctx context.Context, fn func(context.Context) error) error
 }
 
@@ -230,7 +236,7 @@ func (w *PartnerWorkspace) qualification() string {
 	}
 }
 
-func (s *PartnerService) SaveBrand(ctx context.Context, ownerID int64, name, logo string, brand *SiteBrand) (*PartnerSite, error) {
+func (s *PartnerService) SaveBrand(ctx context.Context, ownerID int64, name, logo string, brand *SiteBrand, collection ...*bool) (*PartnerSite, error) {
 	b, err := NormalizeSiteBrand(brand)
 	if err != nil {
 		return nil, infraerrors.BadRequest("INVALID_SITE_BRAND", err.Error())
@@ -239,5 +245,9 @@ func (s *PartnerService) SaveBrand(ctx context.Context, ownerID int64, name, log
 	if !validBrandURL(logo, true) {
 		return nil, infraerrors.BadRequest("INVALID_SITE_LOGO", "Invalid logo URL")
 	}
-	return s.sites.UpdateBrand(ctx, ownerID, strings.TrimSpace(name), logo, b)
+	var online *bool
+	if len(collection) > 0 {
+		online = collection[0]
+	}
+	return s.sites.UpdateBrand(ctx, ownerID, strings.TrimSpace(name), logo, b, online)
 }

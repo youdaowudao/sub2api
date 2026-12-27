@@ -35,15 +35,16 @@ type PartnerBalanceCode struct {
 }
 
 type PartnerWalletEntry struct {
-	CustomerID *int64    `json:"customer_id"`
-	SourceID   *int64    `json:"source_id"`
-	Reason     string    `json:"reason"`
-	CodeID     *int64    `json:"code_id"`
-	ID         int64     `json:"id"`
-	Kind       string    `json:"kind"`
-	Amount     float64   `json:"amount"`
-	After      float64   `json:"balance_after"`
-	CreatedAt  time.Time `json:"created_at"`
+	PaymentOrderID *int64    `json:"payment_order_id"`
+	CustomerID     *int64    `json:"customer_id"`
+	SourceID       *int64    `json:"source_id"`
+	Reason         string    `json:"reason"`
+	CodeID         *int64    `json:"code_id"`
+	ID             int64     `json:"id"`
+	Kind           string    `json:"kind"`
+	Amount         float64   `json:"amount"`
+	After          float64   `json:"balance_after"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 func (s *PartnerService) IssueBalanceCodes(ctx context.Context, ownerID int64, count int, amount float64) ([]RedeemCode, error) {

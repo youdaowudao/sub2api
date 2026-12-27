@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	entsql "entgo.io/ent/dialect/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,6 +26,9 @@ import (
 func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest) (*CreateOrderResponse, error) {
 	if req.OrderType == "" {
 		req.OrderType = payment.OrderTypeBalance
+	}
+	if err := scopePartnerPayment(ctx, &req); err != nil {
+		return nil, err
 	}
 	if normalized := NormalizeVisibleMethod(req.PaymentType); normalized != "" {
 		req.PaymentType = normalized
@@ -54,6 +58,13 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 		s.notificationEmailService.RememberRecipientLocale(ctx, req.UserID, user.Email, req.Locale)
 	}
 	feeRate := cfg.RechargeFeeRate
+	if isPartnerOrder(req.OrderType) {
+		var err error
+		req.partnerSite, feeRate, err = partnerOrderBinding(ctx, s.entClient, req)
+		if err != nil {
+			return nil, err
+		}
+	}
 	methodCurrency := payment.DefaultPaymentCurrency
 	if s.configService != nil {
 		methodCurrency, err = s.configService.ValidateMethodCurrencyConsistency(ctx, req.PaymentType)
@@ -74,7 +85,11 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 		bonusAmount = quote.Bonus
 		orderAmount = quote.Credited
 	}
-	payAmountStr, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, methodCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+	gatewayRate := feeRate
+	if isPartnerOrder(req.OrderType) {
+		gatewayRate = 0
+	}
+	payAmountStr, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, gatewayRate, methodCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +105,13 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 		selectedCurrency = paymentProviderConfigCurrency(sel.ProviderKey, sel.Config)
 	}
 	if selectedCurrency != methodCurrency {
-		payAmountStr, payAmount, err = calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, selectedCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+		payAmountStr, payAmount, err = calculateCreateOrderPayAmountForOrderType(limitAmount, gatewayRate, selectedCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if isPartnerOrder(req.OrderType) {
+		orderAmount, err = partnerNetCredit(payAmount, feeRate, selectedCurrency)
 		if err != nil {
 			return nil, err
 		}
@@ -111,7 +132,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	}
 	resp, err := s.invokeProvider(ctx, order, req, cfg, limitAmount, payAmountStr, payAmount, plan, sel)
 	if err != nil {
-		_, _ = s.entClient.PaymentOrder.UpdateOneID(order.ID).
+		_, _ = s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(order.ID), paymentorder.StatusEQ(OrderStatusPending)).
 			SetStatus(OrderStatusFailed).
 			Save(ctx)
 		return nil, err
@@ -122,7 +143,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*dbent.SubscriptionPlan, error) {
 	// 订单类型必须走白名单：未知类型会跳过充值开关与倍率计算，履约时却仍按余额到账。
 	switch req.OrderType {
-	case payment.OrderTypeBalance:
+	case payment.OrderTypeBalance, PartnerStockOrder, PartnerCustomerOrder:
 		if cfg.BalanceDisabled {
 			return nil, infraerrors.Forbidden("BALANCE_PAYMENT_DISABLED", "balance recharge has been disabled")
 		}
@@ -133,6 +154,9 @@ func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrder
 	}
 	if math.IsNaN(req.Amount) || math.IsInf(req.Amount, 0) || req.Amount <= 0 {
 		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "amount must be a positive number")
+	}
+	if isPartnerOrder(req.OrderType) && !decimal.NewFromFloat(req.Amount).Equal(decimal.NewFromFloat(req.Amount).Round(2)) {
+		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "请输入符合支付金额精度的金额")
 	}
 	if (cfg.MinAmount > 0 && req.Amount < cfg.MinAmount) || (cfg.MaxAmount > 0 && req.Amount > cfg.MaxAmount) {
 		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "amount out of range").
@@ -213,6 +237,12 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	}
 	if selectedProviderKey != "" {
 		b.SetProviderKey(selectedProviderKey)
+	}
+	if isPartnerOrder(req.OrderType) {
+		if providerSnapshot == nil {
+			providerSnapshot = make(map[string]any)
+		}
+		providerSnapshot[partnerOrderSite] = strconv.FormatInt(req.partnerSite, 10)
 	}
 	if providerSnapshot != nil {
 		b.SetProviderSnapshot(providerSnapshot)
@@ -344,7 +374,7 @@ func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, user
 	}
 	var used float64
 	for _, o := range orders {
-		if o.OrderType == payment.OrderTypeBalance {
+		if o.OrderType == payment.OrderTypeBalance || isPartnerOrder(o.OrderType) {
 			used += o.PayAmount
 			continue
 		}
@@ -839,7 +869,7 @@ func (s *PaymentService) GetOrder(ctx context.Context, orderID, userID int64) (*
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
-	if o.UserID != userID {
+	if o.UserID != userID || !paymentSiteMatches(ctx, o) {
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
 	}
 	return o, nil
@@ -855,6 +885,13 @@ func (s *PaymentService) GetOrderByID(ctx context.Context, orderID int64) (*dben
 
 func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p OrderListParams) ([]*dbent.PaymentOrder, int, error) {
 	q := s.entClient.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID))
+	if PartnerFromContext(ctx) != nil {
+		q = q.Where(paymentorder.OrderTypeEQ(PartnerCustomerOrder), func(sel *entsql.Selector) {
+			sel.Where(entsql.P(func(b *entsql.Builder) {
+				b.Ident(sel.C(paymentorder.FieldProviderSnapshot)).WriteString("->>'partner_site_id' = ").Arg(strconv.FormatInt(PartnerSiteID(ctx), 10))
+			}))
+		})
+	}
 	if p.Status != "" {
 		q = q.Where(paymentorder.StatusEQ(p.Status))
 	}

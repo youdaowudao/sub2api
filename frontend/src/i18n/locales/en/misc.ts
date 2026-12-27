@@ -581,6 +581,8 @@ export default {
       orderDetail: 'Order Detail',
       orderType: 'Order Type',
       orders: 'Orders',
+      partner_stockOrder: 'Site stock',
+      partner_customerOrder: 'Site customer top-up',
       balanceOrder: 'Balance Top-Up',
       subscriptionOrder: 'Subscription',
       paidAt: 'Paid At',

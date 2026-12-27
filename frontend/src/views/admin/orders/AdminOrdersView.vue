@@ -45,11 +45,18 @@
               <Icon name="refresh" size="sm" />
               {{ t('payment.admin.retryRefund') }}
             </button>
+            <template v-else-if="row.status === 'REFUND_PENDING' && isManualRefund(row)">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-medium">{{ t('partner.online.due') }} {{ row.currency || 'CNY' }} {{ row.manual_refund_amount }}</span>
+                <button class="btn btn-primary btn-sm" :disabled="refundQueryingIds.has(row.id)" @click="settleManual(row, 'paid')">{{ t('partner.online.paid') }}</button>
+                <button class="btn btn-secondary btn-sm" :disabled="refundQueryingIds.has(row.id)" @click="settleManual(row, 'void')">{{ t('partner.online.void') }}</button>
+              </div>
+            </template>
             <button v-else-if="row.status === 'REFUND_PENDING'" :disabled="refundQueryingIds.has(row.id)" @click="handleQueryRefund(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-orange-600 hover:bg-orange-50 disabled:opacity-60 dark:text-orange-400 dark:hover:bg-orange-900/20">
               <Icon name="refresh" size="sm" :class="refundQueryingIds.has(row.id) ? 'animate-spin' : ''" />
               {{ t('payment.admin.queryRefundStatus') }}
             </button>
-            <button v-else-if="row.status === 'COMPLETED' || row.status === 'PARTIALLY_REFUNDED'" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20">
+            <button v-else-if="row.status === 'COMPLETED'" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20">
               <Icon name="dollar" size="sm" />
               {{ t('payment.admin.refund') }}
             </button>
@@ -212,6 +219,8 @@ const paymentTypeFilterOptions = computed(() => [
 const orderTypeFilterOptions = computed(() => [
   { value: '', label: t('payment.admin.allOrderTypes') },
   { value: 'balance', label: t('payment.admin.balanceOrder') },
+  { value: 'partner_stock', label: t('payment.admin.partner_stockOrder') },
+  { value: 'partner_customer', label: t('payment.admin.partner_customerOrder') },
   { value: 'subscription', label: t('payment.admin.subscriptionOrder') },
 ])
 
@@ -237,6 +246,33 @@ async function handleRetryOrder(order: PaymentOrder) {
   catch (err: unknown) { appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error'))) }
 }
 
+function isManualRefund(order: PaymentOrder) {
+  return order.order_type === 'partner_stock' || order.order_type === 'partner_customer'
+}
+
+async function settleManual(order: PaymentOrder, result: 'paid' | 'void') {
+  if (!order.updated_at || refundQueryingIds.value.has(order.id)) return
+  const detail = { ref: order.out_trade_no || String(order.id), amount: order.manual_refund_amount, currency: order.currency || 'CNY' }
+  if (!window.confirm(t(result === 'paid' ? 'partner.online.confirmPaid' : 'partner.online.confirmVoid', detail))) return
+  refundQueryingIds.value = new Set(refundQueryingIds.value).add(order.id)
+  try {
+    await adminPaymentAPI.refundOrder(order.id, {
+      manual_result: result,
+      reviewed_at: order.updated_at,
+      amount: order.refund_amount,
+      reason: order.refund_reason || '',
+    })
+    appStore.showSuccess(t(result === 'paid' ? 'partner.online.posted' : 'partner.online.restored'))
+    await loadOrders()
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  } finally {
+    const remaining = new Set(refundQueryingIds.value)
+    remaining.delete(order.id)
+    refundQueryingIds.value = remaining
+  }
+}
+
 function openRefundDialog(order: PaymentOrder) {
   selectedOrder.value = order
   refundRequireForce.value = false
@@ -257,9 +293,16 @@ function isRefundPendingWarning(warning: string | undefined): boolean {
 async function handleRefund(data: { amount: number; reason: string; deduct_balance: boolean; force: boolean }) {
   if (!selectedOrder.value) return
   refundSubmitting.value = true
+  const original = selectedOrder.value
   try {
     const res = await adminPaymentAPI.refundOrder(selectedOrder.value.id, { amount: data.amount, reason: data.reason, deduct_balance: data.deduct_balance, force: data.force })
     if (res.data.success) {
+      if (isManualRefund(original)) {
+        appStore.showSuccess(t('partner.online.reserved'))
+        closeRefundDialog()
+        await loadOrders()
+        return
+      }
       appStore.showSuccess(t('payment.admin.refundSuccess'))
       closeRefundDialog()
       loadOrders()

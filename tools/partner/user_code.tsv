@@ -119,6 +119,7 @@ migration	migrations/284_partner_account_scope.sql	-	80aba4e62dd4	系统	有效�
 migration	migrations/289_partner_wallet.sql	-	9dc2736b3668	只分站	站长账户外键和经营流水，客户余额沿用本站用户
 migration	migrations/290_partner_customer_moves.sql	-	deb9a7199f36	只分站	自收原记录关联本站客户，继承已核销客户编号
 migration	migrations/292_partner_usage_debt.sql	-	aca0d886192a	只分站	各站按客户和原消费小时记欠款，补齐时优先补主站进货成本
+migration	migrations/293_partner_payment.sql	-	6ef32eb24574	只分站	分站在线消费账户关联本分站付款人，个人钱包不入此表
 ref	internal/repository/affiliate_repo.go	affiliateRepository.GetAffiliateUserOverview	22189f921fec	只主站	主站邀请返利，邀请人和被邀请人都必须是主站用户
 ref	internal/repository/audit_ip_related_users.go	buildIPRelatedUsersQuery	16a94cc11f38	两边	拼“按 IP 找人”的查询，要求见上面两条 registeredIPUsers、usedIPUsers
 ref	internal/repository/partner_owner_transfer.go	partnerRepository.OwnerTransfer	87bdeae13369	只主站	阶段 3，登录主站站长只能从本人个人余额向自己分站一次转入；成功按账号唯一
@@ -162,7 +163,7 @@ sql	internal/repository/partner_management.go	partnerRepository.ListCustomers	e4
 sql	internal/repository/partner_management.go	partnerRepository.SetCustomerState	5c254c352c10	只分站	仅按授权站点和客户编号改变状态
 sql	internal/repository/partner_owner_transfer.go	(常量或变量) partnerOwnerFunds	941b2e887fdc	只主站	阶段 3，登录主站站长只能从本人个人余额向自己分站一次转入；成功按账号唯一
 sql	internal/repository/partner_owner_transfer.go	partnerRepository.TransferToWallet	e196aa6409b4	只主站	阶段 3，登录主站站长只能从本人个人余额向自己分站一次转入；成功按账号唯一
-sql	internal/repository/partner_repo.go	partnerRepository.FindSiteByHost	5c1dc1d04d19	只主站	按登记地址找分站及主站站长状态，公开资料只读取本站
+sql	internal/repository/partner_repo.go	partnerRepository.FindSiteByHost	968c427e355d	只主站	按登记地址找分站及主站站长状态，公开资料只读取本站
 sql	internal/repository/partner_repo.go	partnerRepository.OwnerSnapshot	83f00be725a4	只主站	主站认证账户核对开站资格，按主站账号定位站长
 sql	internal/repository/partner_user.go	checkPartnerOwnerEmail	a6a794f56580	两边	只核对当前站的主站站长身份，锁定后再检查客户邮箱
 sql	internal/repository/partner_user.go	createPartnerCustomer	63a7551ea902	只分站	注册时直接写入当前站号和独立账号，同时记注册记录
@@ -200,4 +201,7 @@ sql	internal/repository/video_relay_tracker.go	(常量或变量) videoRelayTrack
 sql	internal/repository/video_relay_tracker.go	lockVideoRelayBillingSources	27ed387302cd	两边	视频任务扣费和退款；任务里要写明站号和价格
 sql	internal/repository/video_relay_tracker.go	refundDeletedVideoRelayUser	f5fc3ed6d2b1	两边	视频任务扣费和退款；任务里要写明站号和价格
 sql	internal/repository/video_relay_tracker.go	videoRelayRepository.ListAdmin	1c59e1e90086	两边	管理后台看全部，要显示是哪个站的
+sql	internal/service/partner_payment.go	applyPartnerPayment	9be5017252ba	两边	分站进货核对主站站长与原站钱包，客户充值核对原站与原付款人
+sql	internal/service/partner_payment.go	partnerOrderBinding	9231fe9c8e1a	两边	分站进货核对主站站长与原站钱包，客户充值核对原站与原付款人
+sql	internal/service/partner_payment_refund.go	PaymentService.canRefundPartner	acd25985b626	两边	分站进货核对主站站长与原站钱包，客户充值核对原站与原付款人
 sql	internal/setup/setup.go	bootstrapAdminUser	327fa3470d45	系统	只处理管理员账号

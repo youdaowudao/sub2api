@@ -228,6 +228,8 @@ const paymentTypeFilterOptions = computed(() => [
 const orderTypeFilterOptions = computed(() => [
   { value: '', label: t('payment.admin.allOrderTypes') },
   { value: 'balance', label: t('payment.admin.balanceOrder') },
+  { value: 'partner_stock', label: t('payment.admin.partner_stockOrder') },
+  { value: 'partner_customer', label: t('payment.admin.partner_customerOrder') },
   { value: 'subscription', label: t('payment.admin.subscriptionOrder') },
 ])
 

@@ -9,6 +9,8 @@ import (
 )
 
 type PartnerHost struct {
+	OnlinePayment      bool           `json:"-"`
+	CollectionRate     float64        `json:"-"`
 	GroupOffers        map[int64]bool `json:"-"`
 	PriceRevision      int64
 	verificationCipher SecretEncryptor
@@ -71,6 +73,7 @@ func (site *PartnerHost) PublicSettings() *PublicSettings {
 	}
 	return &PublicSettings{
 		PartnerCustomer:       true,
+		PaymentEnabled:        site.OnlinePayment && site.Enabled,
 		RedeemPageEnabled:     true,
 		HelperScript:          site.HelperScript,
 		DocURL:                guide,
