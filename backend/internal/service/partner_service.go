@@ -47,6 +47,7 @@ func (tools *ToolDownloads) ScriptURL() string {
 }
 
 type PartnerPolicy struct {
+	DomainSuffix      string         `json:"domain_suffix,omitempty"`
 	VerifiedSites     []VerifiedSite `json:"verified_sites,omitempty"`
 	SettlementHours   *int           `json:"settlement_hours,omitempty"`
 	CollectionEnabled bool           `json:"collection_enabled"`
@@ -59,6 +60,11 @@ type PartnerPolicy struct {
 }
 
 func (p PartnerPolicy) Validate() error {
+	if p.DomainSuffix != "" {
+		if ToolHostname(p.DomainSuffix) != p.DomainSuffix || len(p.DomainSuffix) > 251 {
+			return errors.New("partner_policy: 请填写可用于分站的域名后缀")
+		}
+	}
 	if p.SettlementHours != nil && *p.SettlementHours < 0 {
 		return errors.New("partner_policy: 结算等待小时数不能小于零")
 	}
@@ -72,6 +78,15 @@ func (p PartnerPolicy) Validate() error {
 	}
 	if _, err := buildSiteDirectory(p.VerifiedSites, "", ""); err != nil {
 		return err
+	}
+	if p.DomainSuffix != "" {
+		for _, site := range p.VerifiedSites {
+			for _, addr := range append(append([]string{}, site.Web...), site.API...) {
+				if site.SiteID != "main" && platformAddress(strings.TrimPrefix(addr, "https://"), p.DomainSuffix) {
+					return errors.New("partner_policy: 平台分配的网址由建站系统登记")
+				}
+			}
+		}
 	}
 	for id := range p.GroupOffers {
 		if id < 1 {
@@ -109,6 +124,9 @@ type PartnerSite struct {
 	ID            int64          `json:"id"`
 	Name          string         `json:"name"`
 	Logo          string         `json:"logo"`
+	Temporary     string         `json:"temporary,omitempty"`
+	Proof         string         `json:"domain_proof,omitempty"`
+	Published     *SiteAddresses `json:"published,omitempty"`
 	Host          string         `json:"host"`
 	State         string         `json:"state"`
 	Brand         *SiteBrand     `json:"site_brand"`
@@ -122,14 +140,16 @@ type PartnerWorkspace struct {
 	Policy   *PartnerPolicy `json:"policy"`
 	Recharge float64        `json:"recharge"`
 	AgeDays  int            `json:"age_days"`
+	Ready    bool           `json:"ready"`
 	Eligible bool           `json:"eligible"`
 }
 
 type PartnerSnapshot struct {
-	Site         *PartnerSite
-	RegisteredAt time.Time
-	AsOf         time.Time
-	Settings     map[string]string
+	Site              *PartnerSite
+	UserName, Mailbox string
+	RegisteredAt      time.Time
+	AsOf              time.Time
+	Settings          map[string]string
 }
 
 type PartnerRepository interface {
@@ -157,12 +177,13 @@ type PartnerRepository interface {
 	UpdateRegistration(ctx context.Context, ownerID int64, settings map[string]string) error
 	FindSiteByHost(ctx context.Context, host string) (*PartnerHost, error)
 	OwnerSnapshot(ctx context.Context, ownerID int64, lock bool) (*PartnerSnapshot, error)
-	CreateSite(ctx context.Context, ownerID int64, reason string, defaults map[string]string) (*PartnerSite, error)
+	CreateSite(ctx context.Context, ownerID int64, reason string, defaults map[string]string, allocation ...PartnerAllocation) (*PartnerSite, error)
 	UpdateBrand(ctx context.Context, ownerID int64, name, logo string, brand *SiteBrand, online *bool, requested *SiteAddresses) (*PartnerSite, error)
 	InTransaction(ctx context.Context, fn func(context.Context) error) error
 }
 
 type PartnerService struct {
+	onDomainChange     func(context.Context)
 	ToolDirectory      SiteDirectoryCache
 	financeAuth        *TotpService
 	verificationCipher SecretEncryptor
@@ -186,6 +207,7 @@ func NewPartnerService(sites PartnerRepository, codes RedeemCodeRepository) *Par
 // Re-evaluate on submission, irrespective of what the browser last displayed.
 func (s *PartnerService) Workspace(ctx context.Context, ownerID int64, create bool) (*PartnerWorkspace, error) {
 	var result *PartnerWorkspace
+	allocated := false
 	load := func(ctx context.Context) error {
 		snapshot, err := s.sites.OwnerSnapshot(ctx, ownerID, create)
 		if err != nil {
@@ -194,7 +216,11 @@ func (s *PartnerService) Workspace(ctx context.Context, ownerID int64, create bo
 		result = &PartnerWorkspace{Site: snapshot.Site, Policy: ParsePartnerPolicy(snapshot.Settings[SettingKeyPartnerPolicy])}
 		// A list of private groups is only for the platform administrator.
 		result.Policy.GroupOffers = nil
-		if snapshot.Site != nil {
+		result.Ready = result.Policy.DomainReady()
+		if dir := s.ToolDirectory.Load(); dir != nil {
+			result.Ready = result.Ready && dir.Strict && !dir.Failed && dir.ByID["main"] != nil
+		}
+		if snapshot.Site != nil && snapshot.Site.Published == nil {
 			for _, v := range result.Policy.VerifiedSites {
 				if v.SiteID == strconv.FormatInt(snapshot.Site.ID, 10) {
 					snapshot.Site.Addresses = &v.SiteAddresses
@@ -202,11 +228,24 @@ func (s *PartnerService) Workspace(ctx context.Context, ownerID int64, create bo
 				}
 			}
 		}
-		result.Policy.VerifiedSites = nil
+		defer func() { result.Policy.VerifiedSites = nil }()
 		if snapshot.Site != nil && snapshot.Site.Addresses != nil && len(snapshot.Site.Addresses.Web) > 0 {
 			snapshot.Site.Host = strings.TrimPrefix(snapshot.Site.Addresses.Web[0], "https://")
 		}
 		if snapshot.Site != nil {
+			if create && result.Ready && result.Policy.Enabled && snapshot.Site.Published == nil && snapshot.Site.Addresses == nil {
+				if store, ok := s.sites.(interface {
+					AllocatePreview(context.Context, int64, PartnerAllocation) (string, error)
+				}); ok {
+					host, e := store.AllocatePreview(ctx, snapshot.Site.ID, result.Policy.Allocate(snapshot.UserName, snapshot.Mailbox))
+					if e != nil {
+						return e
+					}
+					allocated = true
+					snapshot.Site.Host = host
+					snapshot.Site.Published = &SiteAddresses{}
+				}
+			}
 			return nil
 		}
 		if !result.Policy.Enabled {
@@ -228,10 +267,14 @@ func (s *PartnerService) Workspace(ctx context.Context, ownerID int64, create bo
 		if !result.Eligible {
 			return infraerrors.Forbidden("PARTNER_NOT_ELIGIBLE", "Neither partner site requirement is met")
 		}
+		if !result.Ready {
+			return infraerrors.BadRequest("PARTNER_DOMAIN_UNCONFIGURED", "平台尚未配置好分站入口")
+		}
 		// Only registration choices are copied. Blacklists, bonuses, brand, and credentials start empty.
 		delete(snapshot.Settings, SettingKeyPartnerPolicy)
 		snapshotEmailSignupConcurrency(snapshot.Settings)
-		result.Site, err = s.sites.CreateSite(ctx, ownerID, reason, snapshot.Settings)
+		result.Site, err = s.sites.CreateSite(ctx, ownerID, reason, snapshot.Settings, result.Policy.Allocate(snapshot.UserName, snapshot.Mailbox))
+		allocated = err == nil && result.Site != nil && result.Site.Published != nil
 		return err
 	}
 	var err error
@@ -242,6 +285,12 @@ func (s *PartnerService) Workspace(ctx context.Context, ownerID int64, create bo
 	}
 	if err != nil {
 		return nil, err
+	}
+	if result.Site != nil {
+		result.Site.SetDomainView()
+		if allocated {
+			s.domainChanged(ctx)
+		}
 	}
 	if result.Site == nil {
 		result.Policy.Tools = nil
@@ -284,8 +333,10 @@ func (s *PartnerService) SaveBrand(ctx context.Context, ownerID int64, name, log
 	if !validBrandURL(logo, true) {
 		return nil, infraerrors.BadRequest("INVALID_SITE_LOGO", "Invalid logo URL")
 	}
-	if requested != nil && requested.Normalize() != nil {
-		return nil, InvalidPartnerSetting("requested_addresses")
+
+	saved, err := s.sites.UpdateBrand(ctx, ownerID, strings.TrimSpace(name), logo, b, online, requested)
+	if err == nil && saved != nil {
+		saved.SetDomainView()
 	}
-	return s.sites.UpdateBrand(ctx, ownerID, strings.TrimSpace(name), logo, b, online, requested)
+	return saved, err
 }

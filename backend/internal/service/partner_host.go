@@ -9,6 +9,8 @@ import (
 )
 
 type PartnerHost struct {
+	Temporary          bool             `json:"-"`
+	Managed            bool             `json:"-"`
 	OnlinePayment      bool             `json:"-"`
 	CollectionRate     float64          `json:"-"`
 	PreviewOrigin      string           `json:"-"`
@@ -85,7 +87,7 @@ func (site *PartnerHost) ResetOrigin() string {
 		return ""
 	}
 	if p := site.ToolProfile; p != nil {
-		if p.ServesPage(site.Host) {
+		if !site.Temporary && p.ServesPage(site.Host) {
 			return "https://" + site.Host
 		}
 		return p.WebOrigin
@@ -103,7 +105,11 @@ func (site *PartnerHost) PublicSettings() *PublicSettings {
 	settings := site.Registration
 	name := site.Name
 	if name == "" {
-		name = site.Host
+		if site.Temporary && site.ToolProfile != nil {
+			name = strings.TrimPrefix(site.ToolProfile.WebOrigin, "https://")
+		} else {
+			name = site.Host
+		}
 	}
 	var policy *CaptchaScenePolicy
 	var invalid bool
@@ -115,7 +121,7 @@ func (site *PartnerHost) PublicSettings() *PublicSettings {
 		guide = site.Brand.GuideURL
 	}
 	var api, toolID, aliases string
-	if site.ToolProfile != nil && site.ToolProfile.BoundTo(site.Host) {
+	if site.ToolProfile != nil && site.ToolProfile.APIOrigin != "" && site.ToolProfile.BoundTo(site.Host) {
 		api = site.ToolProfile.APIOrigin
 		aliases = extraAPIEndpoints(site.ToolProfile.APIOrigins)
 		toolID = strconv.FormatInt(site.ID, 10)
@@ -126,6 +132,7 @@ func (site *PartnerHost) PublicSettings() *PublicSettings {
 		ToolSiteID:              toolID,
 		QuickImportImageGroupID: site.AssistantGroups["image"],
 		PartnerCustomer:         true,
+		PartnerPreviewOnly:      site.Temporary,
 		PaymentEnabled:          site.OnlinePayment && site.Enabled,
 		RedeemPageEnabled:       true,
 		HelperScript:            site.HelperScript,

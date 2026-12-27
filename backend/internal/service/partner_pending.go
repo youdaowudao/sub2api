@@ -77,7 +77,9 @@ func notifyPartnerState(site int64, active bool) {
 func notifyPartnerPolicy(p *PartnerPolicy) {
 	updatePartnerTurns(func(t *PartnerTurns) {
 		t.platform = p.Enabled
-		t.addressOnline = partnerAddressOnline(t.host, p)
+		if !t.host.Managed {
+			t.addressOnline = partnerAddressOnline(t.host, p)
+		}
 		t.host.GroupOffers = p.GroupOffers
 	})
 }

@@ -106,7 +106,7 @@ func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context
 		if siteID <= 0 || s.partnerSites == nil || len(s.collectBalanceNotifyRecipients(user)) == 0 {
 			return
 		}
-		site, err := s.partnerSites.ResolveSite(ctx, fmt.Sprintf("partner-%d.localhost", siteID))
+		site, err := s.partnerSites.ResolveSite(ctx, fmt.Sprintf("site:%d", siteID))
 		if err != nil || site == nil || site.ID != siteID {
 			return
 		}

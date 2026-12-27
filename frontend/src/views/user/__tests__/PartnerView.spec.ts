@@ -1,7 +1,7 @@
 import { describe, it, vi, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import PartnerView from '../PartnerView.vue'
-import { getOwnerTransfer, postOwnerTransfer, issueBalanceCodes, listBalanceCodes, exportBalanceCodes, redeemPartnerStock, listWalletEntries, getWorkspace, saveBrand, listInvitations, exportInvitations, issueInvitations, voidInvitations } from '@/api/partner'
+import { enableDomains, getOwnerTransfer, postOwnerTransfer, issueBalanceCodes, listBalanceCodes, exportBalanceCodes, redeemPartnerStock, listWalletEntries, getWorkspace, saveBrand, listInvitations, exportInvitations, issueInvitations, voidInvitations } from '@/api/partner'
 import type { PartnerSite, PartnerWorkspace } from '@/api/partner'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -10,7 +10,7 @@ vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showS
 const applyBalance = vi.fn()
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ applyBalance }) }))
 vi.mock('@/api/totp', () => ({ sendVerifyCode: vi.fn() }))
-vi.mock('@/api/partner', () => ({ postOwnerTransfer: vi.fn(), getOwnerTransfer: vi.fn().mockResolvedValue({ site_id: 3, available: 0, enabled: true }), getWorkspace: vi.fn(), issueBalanceCodes: vi.fn(), listBalanceCodes: vi.fn(), exportBalanceCodes: vi.fn(), listWalletEntries: vi.fn().mockResolvedValue({ items: [], pages: 1 }), redeemPartnerStock: vi.fn(), saveBrand: vi.fn(), listInvitations: vi.fn(), exportInvitations: vi.fn(), issueInvitations: vi.fn(), voidInvitations: vi.fn() }))
+vi.mock('@/api/partner', () => ({ enableDomains: vi.fn(), postOwnerTransfer: vi.fn(), getOwnerTransfer: vi.fn().mockResolvedValue({ site_id: 3, available: 0, enabled: true }), getWorkspace: vi.fn(), issueBalanceCodes: vi.fn(), listBalanceCodes: vi.fn(), exportBalanceCodes: vi.fn(), listWalletEntries: vi.fn().mockResolvedValue({ items: [], pages: 1 }), redeemPartnerStock: vi.fn(), saveBrand: vi.fn(), listInvitations: vi.fn(), exportInvitations: vi.fn(), issueInvitations: vi.fn(), voidInvitations: vi.fn() }))
 vi.mock('@/features/partner/components/PartnerRecords.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/features/partner/components/PartnerRegistrationEditor.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/utils/apiError', () => ({ extractApiErrorMessage: (err: Error) => err.message }))
@@ -30,6 +30,73 @@ const site: PartnerSite = { id: 3, name: 'A', host: 'partner-3.localhost', logo:
 beforeEach(() => { vi.clearAllMocks() })
 
 describe('partner workspace', () => {
+  it('keeps the backup available across failed verification, activation and refresh', async () => {
+    const backup = 'https://ming.shops.example'
+    const requested = { web: ['https://store.example:443/'], api: [] }
+    const draft = { ...site, temporary: backup, host: 'ming.shops.example', published: { web: [], api: [] },
+      addresses: { web: [], api: [] }, requested_addresses: requested, domain_proof: 'draft-a' }
+    const active = { web: ['https://store.example'], api: [] }
+    const live = { ...draft, published: active, addresses: active, host: 'store.example' }
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, ready: true, site: draft })
+      .mockResolvedValueOnce({ ...progress, ready: true, site: live })
+    vi.mocked(enableDomains).mockRejectedValueOnce(new Error('TXT pending')).mockResolvedValueOnce(live)
+    const wrapper = mount(PartnerView, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.findAll('a').filter(a => a.attributes('href') === backup)).toHaveLength(1)
+    const tab = (key: string) => wrapper.findAll('nav button').find(b => b.text() === 'partner.' + key)!.trigger('click')
+    await tab('guide')
+    expect(wrapper.find('a[href="' + backup + '"]').isVisible()).toBe(false)
+    await tab('settings')
+    expect(wrapper.text()).toContain('_sub2api.store.example')
+    expect(wrapper.text()).not.toContain('_sub2api.store.example:443')
+    expect(wrapper.text()).toContain('sub2api=draft-a')
+    const verify = () => wrapper.findAll('button').find(b => b.text() === 'partner.checkAndEnable')!.trigger('click')
+    await verify()
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toContain('TXT pending')
+    expect(wrapper.find('a[href="https://store.example"]').exists()).toBe(false)
+    await verify()
+    await flushPromises()
+    expect(enableDomains).toHaveBeenCalledWith('draft-a')
+    await tab('home')
+    expect(wrapper.get('a[href="' + backup + '"]').isVisible()).toBe(true)
+    expect(wrapper.get('a[href="https://store.example"]').isVisible()).toBe(true)
+    wrapper.unmount()
+    const restored = mount(PartnerView, { attachTo: document.body })
+    await flushPromises()
+    expect(restored.get('a[href="' + backup + '"]').isVisible()).toBe(true)
+    expect(restored.get('a[href="https://store.example"]').isVisible()).toBe(true)
+    restored.unmount()
+  })
+
+  it('keeps the temporary site in the owner workspace after binding and out of sharing', async () => {
+    const backup = 'https://ming2.shops.example'
+    const custom = 'https://www.example.org'
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, ready: true,
+      site: { ...site, temporary: backup, host: 'www.example.org', addresses: { web: [custom], api: [] } } })
+    const wrapper = mount(PartnerView)
+    await flushPromises()
+    expect(wrapper.get('a[href="' + backup + '"]').text()).toBe('partner.inspect')
+    expect(wrapper.text()).toContain('partner.backupHint')
+    expect(wrapper.get('a[href="' + custom + '"]').text()).toBe('partner.openSite')
+    await wrapper.findAll('button').find(button => button.text() === 'partner.guide')!.trigger('click')
+    expect(wrapper.find('a[href="' + backup + '"]').isVisible()).toBe(false)
+    expect(wrapper.text()).toContain('partner.guide')
+    wrapper.unmount()
+  })
+
+  it('keeps the progress visible and waits for the main domain before opening', async () => {
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, eligible: true, ready: false })
+    const wrapper = mount(PartnerView)
+    await flushPromises()
+    const open = wrapper.findAll('button').find(button => button.text() === 'partner.create')!
+    expect(wrapper.text()).toContain('partner.entryPending')
+    expect(open.attributes('disabled')).toBeDefined()
+    await open.trigger('click')
+    expect(getWorkspace).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
   it('refreshes eligibility and prevents duplicate submissions', async () => {
     let finish!: (value: PartnerWorkspace) => void
     vi.mocked(getWorkspace)

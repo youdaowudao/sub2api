@@ -776,6 +776,15 @@ describe('user KeysView column settings', () => {
     }
   )
 
+  it('does not offer a customer configuration on a backup-only hostname', async () => {
+    getPublicSettings.mockResolvedValue({ partner_customer: true, partner_preview_only: true })
+    listKeys.mockResolvedValueOnce({ items: [antigravityKey()], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-testid="codex-import"]').exists()).toBe(false)
+    expect(wrapper.find('[data-tour="key-use"]').exists()).toBe(false)
+    expect(wrapper.find('[data-tour="key-ccs"]').exists()).toBe(false)
+  })
+
   it('keeps local configuration available without passing partner credentials to the old helper', async () => {
     getPublicSettings.mockResolvedValue({ partner_customer: true })
     listKeys.mockResolvedValueOnce({ items: [antigravityKey()], total: 1, page: 1, page_size: 20, pages: 1 })

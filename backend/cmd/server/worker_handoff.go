@@ -16,6 +16,7 @@ func newWorkerHandoff(settings *service.SettingService, blocks *service.UserAcco
 		// unrelated policy reads. Each successful step is removed from retries.
 		reloadHandoff(ctx, []func(context.Context) error{
 			images.ReloadAfterPredecessors,
+			settings.ReloadPartnerDomains,
 			settings.ReloadAfterPredecessors,
 			blocks.ReloadAfterPredecessors,
 		})

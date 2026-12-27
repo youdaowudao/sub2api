@@ -427,6 +427,7 @@
                 />
               </div>
                 <button
+                  v-if="!publicSettings?.partner_preview_only && !appStore.cachedPublicSettings?.partner_preview_only"
                   data-tour="key-use"
                   :title="publicSettings?.partner_customer && !publicSettings.tool_site_id ? t('keys.partnerImportUnavailable') : undefined"
                   @click="openUseKeyModal(row)"

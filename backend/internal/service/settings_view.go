@@ -401,6 +401,7 @@ type PublicSettings struct {
 	CodexScripts                        string
 	ToolSiteID                          string
 	PartnerCustomer                     bool
+	PartnerPreviewOnly                  bool
 	PartnerEnabled                      bool
 	DocURL                              string
 	HomeContent                         string

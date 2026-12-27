@@ -14,7 +14,7 @@ func (r *partnerRepository) Directory(ctx context.Context, q service.PartnerDire
  SELECT s.id,s.owner_id,u.email,s.name,s.state,s.pause_reason,s.created_at,s.requested_addresses,d.hostname AS host,
  (SELECT count(*) FROM users c WHERE c.partner_site_id=s.id AND c.deleted_at IS NULL) AS customers
  FROM partner_sites s JOIN users u ON u.id=s.owner_id AND u.partner_site_id IS NULL
- LEFT JOIN partner_domains d ON d.site_id=s.id AND d.active
+ LEFT JOIN partner_domains d ON d.site_id=s.id AND d.platform AND d.active
  WHERE $1='' OR strpos(lower(s.name),lower($1))>0 OR strpos(lower(u.email),lower($1))>0
  OR strpos(lower(d.hostname),lower($1))>0 OR s.id::text=$1
  ), page AS (SELECT * FROM matches ORDER BY id DESC LIMIT $2 OFFSET $3)

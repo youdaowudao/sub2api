@@ -239,7 +239,7 @@ const keys = ref<ApiKey[]>([])
 const brand = computed(() => appStore.cachedPublicSettings?.site_brand)
 const { contact, copyNumber } = useSiteContact(() => brand.value)
 const guide = computed(() => siteGuide(appStore.cachedPublicSettings))
-const helperCommand = computed(() => helperInstallCommand(appStore.cachedPublicSettings?.helper_script))
+const helperCommand = computed(() => appStore.cachedPublicSettings?.partner_preview_only ? null : helperInstallCommand(appStore.cachedPublicSettings?.helper_script))
 const tip = computed(() => {
   const tips = appStore.cachedPublicSettings?.partner_customer
     ? quickStartTips.filter(item => !('to' in item))

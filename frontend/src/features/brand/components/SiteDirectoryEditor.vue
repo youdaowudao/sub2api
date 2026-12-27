@@ -13,10 +13,10 @@
     </article>
     <div class="flex flex-wrap gap-2">
       <button v-if="!sites.length" type="button" class="btn btn-secondary btn-sm" @click="add">{{ t('partner.bindMain') }}</button>
-      <a v-else class="btn btn-secondary btn-sm" href="/admin/partners">{{ t('partner.addSite') }}</a>
+      <a v-else-if="!selfService" class="btn btn-secondary btn-sm" href="/admin/partners">{{ t('partner.addSite') }}</a>
     </div>
-    <p v-if="pending" class="break-all text-sm">{{ pending.name }} · #{{ pending.id }} · {{ t('partner.registrationPending') }}</p>
-    <button v-if="pending && sites.length" type="button" class="btn btn-secondary btn-sm" @click="importOwner">
+    <p v-if="pending && !selfService" class="break-all text-sm">{{ pending.name }} · #{{ pending.id }} · {{ t('partner.registrationPending') }}</p>
+    <button v-if="pending && sites.length && !selfService" type="button" class="btn btn-secondary btn-sm" @click="importOwner">
       {{ t('partner.fillRequest') }}
     </button>
   </fieldset>
@@ -29,7 +29,7 @@ import type { VerifiedSite, SiteOrigins } from '@/types'
 import SiteAddressFields from './SiteAddressFields.vue'
 
 const { t } = useI18n()
-const props = defineProps<{ website: string; endpoint: string }>()
+const props = defineProps<{ website: string; endpoint: string; selfService?: boolean }>()
 const sites = defineModel<VerifiedSite[]>({ default: () => [] })
 function change(index: number, value: SiteOrigins) {
   sites.value = sites.value.map((site, i) => i === index ? { ...value, site_id: site.site_id } : site)

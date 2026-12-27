@@ -2,6 +2,9 @@ import { apiClient } from './client'
 import type { PartnerPolicy, SiteBrand, SiteOrigins } from '@/types'
 
 export interface PartnerSite {
+  temporary?: string
+  domain_proof?: string
+  published?: SiteOrigins
   online_payment?: boolean
   addresses?: SiteOrigins
   requested_addresses?: SiteOrigins
@@ -23,6 +26,7 @@ export interface PartnerWorkspace {
   recharge: number
   age_days: number
   eligible: boolean
+  ready?: boolean
 }
 
 export async function getWorkspace(create = false) {
@@ -30,6 +34,11 @@ export async function getWorkspace(create = false) {
     method: create ? 'POST' : 'GET',
     url: '/user/partner'
   })
+  return data
+}
+
+export async function enableDomains(proof: string) {
+  const { data } = await apiClient.post<PartnerSite>('/user/partner/domains/enable', { proof }, { timeout: 90000 })
   return data
 }
 

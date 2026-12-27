@@ -435,6 +435,7 @@ type PublicSettings struct {
 	CodexScripts                        string                      `json:"codex_scripts,omitempty"`
 	ToolSiteID                          string                      `json:"tool_site_id,omitempty"`
 	PartnerCustomer                     bool                        `json:"partner_customer"`
+	PartnerPreviewOnly                  bool                        `json:"partner_preview_only"`
 	PartnerEnabled                      bool                        `json:"partner_enabled"`
 	DocURL                              string                      `json:"doc_url"`
 	HomeContent                         string                      `json:"home_content"`

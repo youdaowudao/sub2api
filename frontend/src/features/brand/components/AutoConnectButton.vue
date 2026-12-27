@@ -1,5 +1,5 @@
 <template>
-  <button v-bind="$attrs" type="button" data-testid="auto-connect-entry"
+  <button v-if="!appStore.cachedPublicSettings?.partner_preview_only" v-bind="$attrs" type="button" data-testid="auto-connect-entry"
     class="auto-connect-entry" :class="{ 'auto-connect-tight': compact, 'auto-connect-link': inline }" @click="open">
     <Icon name="bolt" size="sm" />
     {{ t('dashboard.autoConnect.entry') }}
@@ -23,6 +23,7 @@ const appStore = useAppStore()
 const auth = useAuthStore()
 const hint = ref<InstanceType<typeof ConnectHint>>()
 function open() {
+  if (appStore.cachedPublicSettings?.partner_preview_only) return
   const site = appStore.cachedPublicSettings?.tool_site_id
   if (site) startBatch(site, auth.user?.id)
   hint.value?.open(site ? launchIntent(site) : '')

@@ -82,6 +82,7 @@ function retry() {
   if (link) window.location.href = link
 }
 function open(url: string, single = false) {
+  if (appStore.cachedPublicSettings?.partner_preview_only) return
   dismissCurrent?.()
   dismissCurrent = close
   copiedNow.value = false

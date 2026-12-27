@@ -6637,7 +6637,12 @@
                 </p>
               </div>
 
-              <SiteDirectoryEditor v-if="form.partner_policy" v-model="form.partner_policy.verified_sites"
+              <label v-if="form.partner_policy" class="mb-4 block">
+                <span class="input-label">{{ t('partner.domainSuffix') }}</span>
+                <input v-model.trim="form.partner_policy.domain_suffix" class="input" placeholder="sites.example.net" autocapitalize="off" />
+                <span class="mt-1 block text-sm text-gray-500">{{ t('partner.domainSetup') }}</span>
+              </label>
+              <SiteDirectoryEditor v-if="form.partner_policy" v-model="form.partner_policy.verified_sites" :self-service="!!form.partner_policy.domain_suffix"
                 :website="form.frontend_url" :endpoint="form.api_base_url" />
 
               <!-- API Base URL -->

@@ -59,9 +59,12 @@ func SetupRouter(
 		}
 		cachedFrameOrigins.Store(&origins)
 	}
+	handlers.User.WatchSiteDirectory(redisClient)
 	refreshFrameOrigins() // 启动时初始化
 
 	// 应用中间件
+	r.GET(service.PartnerAskPath, handlers.User.AllowPartnerCertificate)
+	r.GET(service.PartnerProbePath, handlers.User.ConfirmPartnerRoute)
 	r.Use(handlers.User.ResolvePartner)
 	r.Use(middleware2.GlobalAccessIPBlacklist(opsService))
 	r.Use(drain.TrackWebSocketSessions())

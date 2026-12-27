@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,7 +45,8 @@ func TestPartnerCreationIsAtomicAndIsolated(t *testing.T) {
 		_, err := integrationDB.ExecContext(ctx, "DELETE FROM settings WHERE key=$1", key)
 		require.NoError(t, err)
 	})
-	require.NoError(t, settings.Set(ctx, key, `{"enabled":true,"min_days":15,"min_recharge":100}`))
+	const fullPolicy = `{"enabled":true,"domain_suffix":"shops.example","verified_sites":[{"site_id":"main","web":["https://shop.example"]}],"min_days":15,"min_recharge":100}`
+	require.NoError(t, settings.Set(ctx, key, fullPolicy))
 	now := time.Now()
 	for i, kind := range []string{"balance", "admin_balance"} {
 		code := &service.RedeemCode{Code: fmt.Sprintf("site-%d-%d", a.ID, i), Type: kind, Value: 50, Status: "used", UsedBy: &a.ID, UsedAt: &now}
@@ -88,7 +90,8 @@ func TestPartnerCreationIsAtomicAndIsolated(t *testing.T) {
 			hostname = site.Host
 		}
 		require.Equal(t, id, site.ID)
-		require.Equal(t, fmt.Sprintf("partner-%d.localhost", id), site.Host)
+		require.True(t, strings.HasSuffix(site.Host, ".shops.example"))
+		require.Equal(t, "https://"+site.Host, site.Temporary)
 		require.Equal(t, "recharge", site.OpenedBy)
 	}
 	host, err := app.ResolveSite(ctx, hostname)
@@ -108,7 +111,7 @@ func TestPartnerCreationIsAtomicAndIsolated(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, updated.OnlinePayment)
 	require.Equal(t, addresses, updated.Requested)
-	require.Nil(t, updated.Addresses)
+	require.Empty(t, updated.Addresses.Web)
 	host, err = app.ResolveSite(ctx, hostname)
 	require.NoError(t, err)
 	require.Equal(t, "Site A", host.PublicSettings().SiteName)
@@ -116,13 +119,61 @@ func TestPartnerCreationIsAtomicAndIsolated(t *testing.T) {
 	var events int
 	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT count(*) FROM partner_events WHERE site_id=$1", id).Scan(&events))
 	require.Equal(t, 2, events)
-	require.NoError(t, settings.Set(ctx, key, `{"enabled":false}`))
+	require.NoError(t, settings.Set(ctx, key, strings.Replace(fullPolicy, `"enabled":true`, `"enabled":false`, 1)))
 	host, err = app.ResolveSite(ctx, hostname)
 	require.NoError(t, err)
 	require.False(t, host.Enabled)
-	require.NoError(t, settings.Set(ctx, key, `{"enabled":true}`))
+	require.NoError(t, settings.Set(ctx, key, fullPolicy))
 	host, err = app.ResolveSite(ctx, hostname)
 	require.NoError(t, err)
 	require.True(t, host.Enabled)
 	require.Equal(t, "Site A", host.Name)
+
+	// This uses the actual owner snapshot, drafted settings, unique claim and
+	// serving query. The public routing check itself is covered with fake DNS.
+	workspace, err := app.Workspace(ctx, a.ID, false)
+	require.NoError(t, err)
+	store := sites.(*partnerRepository)
+	proof := workspace.Site.Proof
+	_, err = store.PreparePartnerDomains(ctx, a.ID, *addresses, proof)
+	require.NoError(t, err)
+	require.NoError(t, store.PublishPartnerDomains(ctx, a.ID, *addresses, proof))
+	for _, host := range []string{hostname, "www.a.example", "api.a.example"} {
+		actual, e := app.ResolveSite(ctx, host)
+		require.NoError(t, e)
+		require.Equal(t, id, actual.ID)
+		require.Equal(t, hostname == host, actual.Temporary)
+		require.Equal(t, addresses.Web[0], actual.ResetOrigin())
+		require.Equal(t, addresses.API[0], actual.PublicSettings().APIBaseURL)
+	}
+	profile, err := app.Workspace(ctx, a.ID, false)
+	require.NoError(t, err)
+	require.Equal(t, "https://"+hostname, profile.Site.Temporary)
+	require.Equal(t, "www.a.example", profile.Site.Host)
+	require.Len(t, profile.Site.Addresses.Web, 1)
+	// Changing a draft in another tab invalidates the old approval. The online
+	// custom host and the backup still refer to the original customer accounts.
+	_, err = app.SaveBrand(ctx, a.ID, "Site A", "", brand, nil, &service.SiteAddresses{Web: []string{"abc"}})
+	require.NoError(t, err)
+	require.ErrorIs(t, store.PublishPartnerDomains(ctx, a.ID, *addresses, proof), service.ErrPartnerDomainChanged)
+	for _, origin := range []string{hostname, "www.a.example"} {
+		live, e := app.ResolveSite(ctx, origin)
+		require.NoError(t, e)
+		require.Equal(t, id, live.ID)
+	}
+
+	// A stale settings tab cannot move the permanent backup to the main site,
+	// and a main-site save cannot be raced through the TXT claim path.
+	require.Error(t, settings.Set(ctx, key, fmt.Sprintf(`{"enabled":true,"verified_sites":[{"site_id":"main","web":["https://%s/"]}]}`, hostname)))
+	var domain string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT hostname FROM partner_domains WHERE site_id=$1 AND platform", id).Scan(&domain))
+	require.Equal(t, hostname, domain)
+	_, err = integrationDB.ExecContext(ctx, "INSERT INTO partner_domains(hostname,site_id,active) VALUES ('shop.example',$1,false)", id)
+	require.Error(t, err)
+	// Both active names remain after an administrator collision.
+	for _, domain := range []string{hostname, "www.a.example"} {
+		original, e := app.ResolveSite(ctx, domain)
+		require.NoError(t, e)
+		require.Equal(t, a.ID, original.OwnerID)
+	}
 }

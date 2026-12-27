@@ -23,8 +23,9 @@
             </div>
           </div>
           <p class="text-sm text-gray-500">{{ t('partner.rechargeHint') }}</p>
-          <p v-if="workspace.eligible" class="text-sm text-emerald-600">{{ t('partner.qualified') }}</p>
-          <button type="button" class="btn btn-primary" :disabled="!workspace.eligible || busy" @click="load(true)">{{ t('partner.create') }}</button>
+          <p v-if="workspace.eligible && workspace.ready !== false" class="text-sm text-emerald-600">{{ t('partner.qualified') }}</p>
+          <p v-if="workspace.ready === false" class="text-sm text-amber-700 dark:text-amber-300">{{ t('partner.entryPending') }}</p>
+          <button type="button" class="btn btn-primary" :disabled="!workspace.eligible || workspace.ready === false || busy" @click="load(true)">{{ t('partner.create') }}</button>
         </template>
         <p v-else>{{ t('partner.closed') }}</p>
         <button type="button" class="btn btn-secondary ml-2" :disabled="busy" @click="load(false)">{{ t('partner.refresh') }}</button>
@@ -35,11 +36,21 @@
             :aria-pressed="tab === current" @click="current = tab">{{ tab === 'home' || tab === 'settings' || tab === 'wallet' || tab === 'guide' ? t('partner.' + tab) : t('partner.admin.' + tab) }}</button>
         </nav>
         <div v-show="current === 'home'" class="card space-y-4 p-6">
-          <h2 class="break-words text-xl font-semibold">{{ workspace.site.name || workspace.site.host }}</h2>
-          <p>{{ t('partner.address') }} · {{ workspace.site.host }}</p>
+          <h2 class="break-words text-xl font-semibold">{{ workspace.site.name || (workspace.site.temporary ? t('partner.home') : workspace.site.host) }}</h2>
+          <p v-if="workspace.site.addresses?.web?.length || !workspace.site.temporary">{{ t('partner.address') }} · {{ workspace.site.host }}</p>
+          <button v-if="workspace.ready && workspace.policy.enabled && !workspace.site.published && !workspace.site.addresses && workspace.site.host.endsWith('.localhost')"
+            type="button" :disabled="busy" class="btn btn-secondary" @click="load(true)">{{ t('partner.assignBackup') }}</button>
+          <div v-if="workspace.site.temporary" class="rounded-lg border border-gray-200 p-4 dark:border-dark-700">
+            <p class="font-medium">{{ t('partner.backup') }}</p>
+            <p class="mt-1 text-sm text-gray-500">{{ t('partner.backupHint') }}</p>
+            <div class="mt-2 flex flex-wrap items-center gap-3">
+              <span class="min-w-0 select-all break-all">{{ workspace.site.temporary }}</span>
+              <a :href="workspace.site.temporary" class="btn btn-secondary btn-sm" target="_blank" rel="noopener noreferrer">{{ t('partner.inspect') }}</a>
+            </div>
+          </div>
           <div class="flex flex-wrap items-center justify-between gap-3 border-y border-gray-200 py-4 dark:border-dark-600">
             <div>
-              <p class="font-medium">{{ t('partner.topUp.balance') }} · {{ workspace.site.name || workspace.site.host }}</p>
+              <p class="font-medium">{{ t('partner.topUp.balance') }} · {{ workspace.site.name || (workspace.site.temporary ? t('partner.home') : workspace.site.host) }}</p>
               <p class="text-sm text-gray-500">¥{{ workspace.site.wallet_balance ?? 0 }}</p>
             </div>
             <button type="button" class="btn btn-primary" data-testid="wallet-shortcut" @click="current = 'wallet'">
@@ -50,7 +61,7 @@
           <p v-else>{{ t(workspace.site.state === 'active' ? 'partner.active' : 'partner.paused') }}</p>
           <p v-if="workspace.site.pause_reason" class="break-all text-gray-500">{{ workspace.site.pause_reason }}</p>
           <div class="flex flex-wrap gap-2">
-            <a v-if="previewURL" :href="previewURL" target="_blank" rel="noopener noreferrer" class="btn btn-primary">{{ t('partner.openSite') }}</a>
+            <a v-if="previewURL && previewURL !== workspace.site.temporary" :href="previewURL" target="_blank" rel="noopener noreferrer" class="btn btn-primary">{{ t('partner.openSite') }}</a>
             <button type="button" class="btn btn-secondary" @click="current = 'settings'">{{ t('partner.settings') }}</button>
             <button type="button" class="btn btn-secondary" @click="current = 'guide'">{{ t('partner.guide') }}</button>
           </div>
@@ -75,7 +86,23 @@
             <input v-if="!form.logo?.startsWith('data:image/')" id="partner-logo" v-model="form.logo" class="input" />
           </div>
           <SiteAddressFields v-model="form.requested_addresses" />
-          <p class="text-sm text-gray-500">{{ t('partner.addressReview', { id: workspace.site.id }) }}</p>
+          <p class="text-sm text-gray-500">{{ t('partner.saveDraft') }}</p>
+          <div v-if="workspace.site.published && workspace.site.domain_proof && (requestedNames.length || liveNames.size) && draftSaved" class="space-y-3">
+            <p class="text-sm">{{ t(requestedNames.length ? 'partner.verifyHelp' : 'partner.retainBackup') }}</p>
+            <div v-for="origin in requestedNames" :key="origin" class="rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-800">
+              <p class="break-all font-medium">{{ origin }}</p>
+              <template v-if="!liveNames.has(origin)">
+                <p class="mt-1 select-all break-all">TXT · _sub2api.{{ origin }}</p>
+                <p class="select-all break-all">sub2api={{ workspace.site.domain_proof }}</p>
+                <p class="mt-1 select-all break-all">{{ t('partner.pointAt') }} {{ workspace.policy.domain_suffix }}</p>
+              </template>
+              <span v-else class="text-emerald-600">{{ t('partner.addressLive') }}</span>
+            </div>
+            <button type="button" :disabled="busy || !draftSaved" class="btn btn-secondary" @click="activateDomains">
+              {{ t(verifying ? 'partner.verifying' : requestedNames.length ? 'partner.checkAndEnable' : 'partner.retireCustom') }}
+            </button>
+            <p v-if="addressMessage" role="status" class="text-sm">{{ addressMessage }}</p>
+          </div>
           <div v-if="workspace.site.addresses && (workspace.site.addresses.web?.length || workspace.site.addresses.api?.length)" class="space-y-1 text-sm">
             <p class="font-medium text-emerald-700 dark:text-emerald-400">{{ t('partner.activeAddresses') }}</p>
             <p v-if="workspace.site.addresses.web?.length" class="break-words [overflow-wrap:anywhere]">{{ t('partner.webAddresses') }} · {{ workspace.site.addresses.web.join(' · ') }}</p>
@@ -107,7 +134,7 @@ import ImageUpload from '@/components/common/ImageUpload.vue'
 import PartnerGuide from '@/features/partner/components/PartnerGuide.vue'
 import SiteAddressFields from '@/features/brand/components/SiteAddressFields.vue'
 import SiteBrandEditor from '@/features/brand/components/SiteBrandEditor.vue'
-import { getWorkspace, saveBrand, type PartnerSite, type PartnerWorkspace } from '@/api/partner'
+import { getWorkspace, enableDomains, saveBrand, type PartnerSite, type PartnerWorkspace } from '@/api/partner'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
@@ -121,11 +148,36 @@ const operating = computed(() => !!workspace.value?.policy.enabled && workspace.
 const visibleTabs = computed(() => tabs.filter(tab => tab !== 'groups' || operating.value))
 const current = ref<typeof tabs[number]>('home')
 const form = ref<Pick<PartnerSite, 'name' | 'logo' | 'site_brand' | 'requested_addresses' | 'online_payment'>>({ name: '', logo: '', site_brand: {} })
+const verifying = ref(false)
+const addressMessage = ref('')
+const draftSaved = computed(() => {
+  const saved = workspace.value?.site?.requested_addresses
+  return JSON.stringify(structuredCloneForAddresses(saved)) === JSON.stringify(form.value.requested_addresses)
+})
+const hostNames = (values?: { web?: string[]; api?: string[] }) => {
+  const all = [...(values?.web ?? []), ...(values?.api ?? [])]
+  const hostnames = all.map(value => {
+    const raw = value.trim()
+    if (!raw) return ''
+    try {
+      const address = new URL(raw.includes('://') ? raw : 'https://' + raw)
+      return address.hostname.replace(/\.$/, '')
+    } catch {
+      // Invalid drafts can still be saved along with the site's brand.
+      return ''
+    }
+  })
+  return [...new Set(hostnames.filter(Boolean))]
+}
+const requestedNames = computed(() => hostNames(workspace.value?.site?.requested_addresses))
+const liveNames = computed(() => new Set(hostNames(workspace.value?.site?.addresses)))
+
 const previewURL = computed(() => {
   const w = workspace.value
   if (!w?.policy.enabled || w.site?.state !== 'active' || !w.site.host) return ''
-  if (w.site.addresses?.api?.length && !w.site.addresses.web?.length) return ''
+  if (w.site.addresses?.api?.length && !w.site.addresses.web?.length) return w.site.temporary || ''
   if (w.site.addresses?.web?.[0]) return w.site.addresses.web[0]
+  if (w.site.temporary) return w.site.temporary
   const url = new URL(window.location.origin)
   url.hostname = w.site.host
   return url.origin
@@ -133,6 +185,7 @@ const previewURL = computed(() => {
 // Preview aliases are local to the owner's computer. Never distribute
 // them as a customer installation hint outside a local preview.
 const shareURL = computed(() => {
+  if (workspace.value?.site?.temporary) return workspace.value.site.addresses?.web?.length ? previewURL.value : ''
   if (workspace.value?.site?.addresses?.web?.length) return previewURL.value
   return /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? previewURL.value : ''
 })
@@ -146,8 +199,29 @@ const progress = computed(() => {
   ]
 })
 
+function structuredCloneForAddresses(value?: PartnerSite['addresses']) {
+  return value ? { web: [...(value.web || [])], api: [...(value.api || [])] } : undefined
+}
+
+async function activateDomains() {
+  const site = workspace.value?.site
+  if (busy.value || !site?.domain_proof || !workspace.value) return
+  busy.value = verifying.value = true
+  addressMessage.value = ''
+  try {
+    const updated = await enableDomains(site.domain_proof)
+    workspace.value.site = { ...updated, wallet_balance: site.wallet_balance }
+    showSite(updated)
+    addressMessage.value = t('partner.addressLive')
+  } catch (error) {
+    addressMessage.value = extractApiErrorMessage(error, t('partner.verifyAgain'))
+  } finally {
+    busy.value = verifying.value = false
+  }
+}
+
 function showSite(site: PartnerSite) {
-  form.value = { requested_addresses: site.requested_addresses ?? site.addresses, online_payment: site.online_payment, name: site.name, logo: site.logo, site_brand: site.site_brand ?? {} }
+  form.value = { requested_addresses: structuredCloneForAddresses(site.requested_addresses ?? site.addresses), online_payment: site.online_payment, name: site.name, logo: site.logo, site_brand: site.site_brand ?? {} }
 }
 
 async function load(create: boolean) {
@@ -169,8 +243,9 @@ async function save() {
   if (busy.value || !workspace.value?.site) return
   busy.value = true
   try {
+    addressMessage.value = ''
     const site = await saveBrand({ ...form.value, site_brand: form.value.site_brand || {} })
-    workspace.value.site = { ...site, addresses: workspace.value.site.addresses, host: workspace.value.site.host, wallet_balance: workspace.value.site.wallet_balance }
+    workspace.value.site = { ...site, temporary: site.temporary ?? workspace.value.site.temporary, addresses: workspace.value.site.addresses, host: workspace.value.site.host, wallet_balance: workspace.value.site.wallet_balance }
     showSite(site)
     appStore.showSuccess(t('partner.saved'))
   } catch (error) {

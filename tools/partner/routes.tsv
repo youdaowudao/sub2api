@@ -726,6 +726,7 @@ http	POST	/api/v1/user/partner	handler.(*UserHandler).CreatePartner-fm	主站	�
 http	POST	/api/v1/user/partner/codes	handler.(*UserHandler).IssueBalanceCodes-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	POST	/api/v1/user/partner/codes/void	handler.(*UserHandler).VoidBalanceCodes-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	POST	/api/v1/user/partner/customers/:customerID/balance	handler.(*UserHandler).TransferPartnerCustomerBalance-fm	主站	阶段 3，站长按本站客户及自收原单加款与收回
+http	POST	/api/v1/user/partner/domains/enable	handler.(*UserHandler).EnablePartnerAddresses-fm	主站	站长核验自己站点的域名，通过后自动启用
 http	POST	/api/v1/user/partner/finance	handler.(*UserHandler).ChangePartnerFinance-fm	主站	阶段 3，站长按主站个人登录身份查询和办理经营收益
 http	POST	/api/v1/user/partner/invitations	handler.(*UserHandler).IssuePartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	POST	/api/v1/user/partner/registration/test-email	handler.(*UserHandler).CheckPartnerSender-fm	主站	阶段4，站长在主站测试自己的发信设置
@@ -1392,6 +1393,7 @@ mcp	POST	/api/v1/user/partner	handler.(*UserHandler).CreatePartner-fm	主站	分
 mcp	POST	/api/v1/user/partner/codes	handler.(*UserHandler).IssueBalanceCodes-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/codes/void	handler.(*UserHandler).VoidBalanceCodes-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/customers/:customerID/balance	handler.(*UserHandler).TransferPartnerCustomerBalance-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/partner/domains/enable	handler.(*UserHandler).EnablePartnerAddresses-fm	主站	分站不开 MCP；同站长网页操作
 mcp	POST	/api/v1/user/partner/finance	handler.(*UserHandler).ChangePartnerFinance-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/invitations	handler.(*UserHandler).IssuePartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/invitations/void	handler.(*UserHandler).VoidPartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口

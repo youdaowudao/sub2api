@@ -108,7 +108,9 @@ func (h *UserHandler) ResolvePartner(c *gin.Context) {
 			c.AbortWithStatus(http.StatusNotFound)
 			return
 		}
-		host = "partner-" + profile.SiteID + ".localhost"
+		if !profile.Managed {
+			host = "partner-" + profile.SiteID + ".localhost"
+		}
 	}
 	path := c.Request.URL.Path
 	if (strings.HasPrefix(path, "/assets/") || path == "/logo.svg" || path == "/brand/qq-penguin.png") && c.FullPath() == "" {
@@ -138,7 +140,7 @@ func (h *UserHandler) ResolvePartner(c *gin.Context) {
 		}
 		site.Host, _ = service.PartnerPreviewHost(c.Request.Host)
 		site.RequestHost = site.Host
-		if !site.ToolProfile.ServesPage(site.Host) {
+		if !site.ToolProfile.ServesPage(site.Host) && site.ToolProfile.WebOrigin != "" {
 			site.Host = strings.TrimPrefix(site.ToolProfile.WebOrigin, "https://")
 		}
 	}

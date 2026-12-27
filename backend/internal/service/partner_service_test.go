@@ -31,7 +31,7 @@ func (p *partnerTestSites) OwnerSnapshot(_ context.Context, _ int64, lock bool) 
 	return &p.snapshot, nil
 }
 
-func (p *partnerTestSites) CreateSite(_ context.Context, ownerID int64, reason string, defaults map[string]string) (*PartnerSite, error) {
+func (p *partnerTestSites) CreateSite(_ context.Context, ownerID int64, reason string, defaults map[string]string, allocation ...PartnerAllocation) (*PartnerSite, error) {
 	if !p.creating || ownerID != 9 {
 		return nil, errors.New("wrong transaction or owner")
 	}
@@ -88,7 +88,7 @@ func TestPartnerEligibilityChecksCurrentPolicyAndOwner(t *testing.T) {
 		{100, 15 * 24 * time.Hour, "both"},
 	} {
 		snapshot := PartnerSnapshot{RegisteredAt: now.Add(-tc.age), AsOf: now, Settings: map[string]string{
-			SettingKeyPartnerPolicy: `{"enabled":true}`, SettingKeyDefaultConcurrency: "7", SettingKeyRegistrationEnabled: "true",
+			SettingKeyPartnerPolicy: `{"enabled":true,"domain_suffix":"shops.example","verified_sites":[{"site_id":"main","web":["https://shop.example"]}]}`, SettingKeyDefaultConcurrency: "7", SettingKeyRegistrationEnabled: "true",
 		}}
 		sites := &partnerTestSites{snapshot: snapshot}
 		codes := &partnerTestCodes{amount: tc.amount}

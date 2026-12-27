@@ -15,7 +15,7 @@ const { list, create, getKeyById, getPublicSettings, getAvailable, showSuccess, 
   showSuccess: vi.fn(),
   showError: vi.fn(),
   copyToClipboard: vi.fn().mockResolvedValue(true),
-  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; doc_url?: string; helper_script?: string; site_brand?: import('@/types').SiteBrand; redeem_page_enabled?: boolean } | null }
+  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; doc_url?: string; helper_script?: string; partner_preview_only?: boolean; tool_site_id?: string; site_brand?: import('@/types').SiteBrand; redeem_page_enabled?: boolean } | null }
 }))
 
 vi.mock('@/api/keys', () => ({ keysAPI: { list, create, getById: getKeyById } }))
@@ -79,6 +79,15 @@ beforeEach(() => {
 })
 
 describe('quick start panel', () => {
+  it.each(['', '12'])('never distributes the backup address via assistant or helper scripts (site %s)', async (scope) => {
+    settings.value = { ...settings.value!, partner_preview_only: true, tool_site_id: scope }
+    const w = await panel()
+    expect(w.find('[data-testid="auto-connect-entry"]').exists()).toBe(false)
+    expect(w.find('[data-testid="quick-start-helper-help"]').exists()).toBe(false)
+    expect(w.text()).not.toContain(window.location.origin)
+    w.unmount()
+  })
+
   it('shows three steps for newcomers and retains the manual collapse control', async () => {
     const w = await panel()
     expect([1, 2, 3].map(step => done(w, step))).toEqual([false, false, false])

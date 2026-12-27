@@ -2,7 +2,7 @@
   <div class="min-w-0 space-y-4" data-testid="site-guide">
     <section class="card space-y-3 p-5">
       <h2 class="text-lg font-semibold">{{ t('partner.guide') }}</h2>
-      <p class="break-all text-sm text-gray-500 dark:text-dark-300">{{ site.name }} · {{ site.host }}</p>
+      <p v-if="!site.temporary || site.addresses?.web?.length" class="break-all text-sm text-gray-500 dark:text-dark-300">{{ site.name }} · {{ site.host }}</p>
       <template v-if="origin">
         <div v-for="link in links" :key="link.url + link.label" class="flex min-w-0 items-center justify-between gap-3 border-b py-2 dark:border-dark-700">
           <div class="min-w-0">
@@ -50,6 +50,6 @@ const links = computed(() => [
 ])
 const sections = ['Connect', 'Image', 'Money', 'Codes', 'Income'] as const
 const message = computed(() => t('partner.shareText', {
-  name: props.site.name || props.site.host, address: props.origin
+  name: props.site.name || (props.site.temporary ? t('partner.home') : props.site.host), address: props.origin
 }))
 </script>

@@ -33,6 +33,7 @@ func RegisterUserRoutes(
 			user.GET("/partner", h.User.GetPartner)
 			user.POST("/partner", h.User.CreatePartner)
 			user.PUT("/partner/brand", h.User.SavePartnerBrand)
+			user.POST("/partner/domains/enable", h.User.EnablePartnerAddresses)
 			user.GET("/partner/registration", h.User.PartnerRegistration)
 			user.GET("/partner/groups", h.User.PartnerGroups)
 			user.PUT("/partner/registration", h.User.UpdatePartnerRegistration)

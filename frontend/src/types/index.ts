@@ -249,6 +249,7 @@ export interface VerifiedSite extends SiteOrigins {
 
 export interface PartnerPolicy {
   verified_sites?: VerifiedSite[]
+  domain_suffix?: string
   collection_enabled?: boolean
   collection_rate?: number
   settlement_hours?: number
@@ -264,6 +265,7 @@ export interface PublicSettings {
   codex_scripts?: string
   tool_site_id?: string
   partner_customer?: boolean
+  partner_preview_only?: boolean
   partner_enabled?: boolean
   site_brand?: SiteBrand | null
   captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy

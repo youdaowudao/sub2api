@@ -8,14 +8,14 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/idna"
 )
 
-// Addresses are submitted by owners but only the main administrator can attest
-// ownership and enable an exact binding. A pending name never receives traffic.
+// Keep the unvalidated draft separate from exact, verified HTTPS origins.
 type SiteAddresses struct {
 	Web []string `json:"web"`
 	API []string `json:"api"`
@@ -25,6 +25,8 @@ type VerifiedSite struct {
 	SiteAddresses
 }
 type ToolSite struct {
+	backupHost string
+	Managed    bool     `json:"-"`
 	Version    int      `json:"v"`
 	SiteID     string   `json:"site_id"`
 	SiteName   string   `json:"site_name"`
@@ -35,16 +37,20 @@ type ToolSite struct {
 	APIOrigins []string `json:"api_origins"`
 }
 type SiteDirectory struct {
-	ByHost map[string]*ToolSite
-	ByID   map[string]*ToolSite
-	Strict bool
-	Failed bool
+	pendingTLS map[string]bool
+	ByHost     map[string]*ToolSite
+	ByID       map[string]*ToolSite
+	Strict     bool
+	Failed     bool
 }
 
 type SiteDirectoryCache struct {
-	snapshot    atomic.Pointer[SiteDirectory]
-	refresh     atomic.Pointer[SettingService]
-	nextAttempt atomic.Int64
+	mu            sync.Mutex
+	changes       sync.Once
+	failedRefresh atomic.Bool
+	snapshot      atomic.Pointer[SiteDirectory]
+	refresh       atomic.Pointer[SettingService]
+	nextAttempt   atomic.Int64
 }
 
 func (c *SiteDirectoryCache) Load() *SiteDirectory   { return c.snapshot.Load() }
@@ -173,7 +179,7 @@ func (d *SiteDirectory) Lookup(host, id string) (*ToolSite, error) {
 		host = ToolHostname(host)
 		current = d.ByHost[host]
 	}
-	if current == nil {
+	if current == nil || (host != "" && current.backupHost == host) {
 		return nil, ErrPartnerSiteNotFound
 	}
 	cp := *current
@@ -237,7 +243,17 @@ func (s *PartnerService) LookupToolSite(ctx context.Context, d *SiteDirectory, h
 	}
 	// The directory may predate an address edit. Only this requested name
 	// must still belong to this site; use fresh defaults and aliases in the reply.
-	site, err := s.ResolveSite(ctx, "partner-"+row.SiteID+".localhost")
+	lookup := "partner-" + row.SiteID + ".localhost"
+	if row.Managed {
+		lookup = strings.TrimPrefix(row.WebOrigin, "https://")
+		if host != "" {
+			lookup = ToolHostname(host)
+		}
+		if lookup == "" || !row.BoundTo(lookup) {
+			return nil, ErrPartnerSiteNotFound
+		}
+	}
+	site, err := s.ResolveSite(ctx, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +266,7 @@ func (s *PartnerService) LookupToolSite(ctx context.Context, d *SiteDirectory, h
 	}
 	if host != "" {
 		target := ToolHostname(host)
-		if !row.BoundTo(target) {
+		if site.Temporary || !row.BoundTo(target) {
 			return nil, ErrPartnerSiteNotFound
 		}
 		if row.ServesPage(target) {
@@ -276,7 +292,7 @@ func (h *PartnerHost) AcceptsAddress(cached *ToolSite, authority, path string) b
 // per cooldown across simultaneous requests, only while the directory is down.
 func (c *SiteDirectoryCache) Recover(ctx context.Context) *SiteDirectory {
 	before := c.Load()
-	if before == nil || !before.Failed {
+	if before == nil || (!before.Failed && !c.failedRefresh.Load()) {
 		return before
 	}
 	src := c.refresh.Load()
@@ -287,6 +303,10 @@ func (c *SiteDirectoryCache) Recover(ctx context.Context) *SiteDirectory {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if sites := src.partnerSites.Load(); sites != nil {
+		_ = sites.ReloadDomains(ctx)
+		return c.Load()
+	}
 	if d, err := src.ReadSiteDirectory(ctx); err == nil && d != nil {
 		// A settings save can finish while the recovery read is in flight.
 		c.snapshot.CompareAndSwap(before, d)
@@ -297,10 +317,15 @@ func (c *SiteDirectoryCache) Recover(ctx context.Context) *SiteDirectory {
 // Pass the same service used by the router's existing startup snapshot.
 func (s *PartnerService) DirectorySource(settings *SettingService) {
 	s.ToolDirectory.refresh.Store(settings)
+	settings.partnerSites.Store(s)
 }
 
 func (s *PartnerService) InstallDirectory(d *SiteDirectory, err error) {
 	if err != nil || d == nil {
+		if old := s.ToolDirectory.Load(); old != nil && !old.Failed {
+			s.ToolDirectory.failedRefresh.Store(true)
+			return
+		}
 		d = &SiteDirectory{Failed: true}
 	}
 	s.ToolDirectory.Store(d)
@@ -323,6 +348,9 @@ func (d *SiteDirectory) MatchHTTP(authority string) (*ToolSite, bool) {
 }
 
 func (row *ToolSite) ServesPage(host string) bool {
+	if host != "" && host == row.backupHost {
+		return true
+	}
 	for _, origin := range row.WebOrigins {
 		if strings.TrimPrefix(origin, "https://") == host {
 			return true

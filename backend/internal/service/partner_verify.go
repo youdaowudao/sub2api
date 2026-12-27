@@ -285,7 +285,11 @@ func checkPartnerSMTPDestination(_ string, addr string, _ syscall.RawConn) error
 	if err != nil {
 		return errPartnerSMTPDestination
 	}
-	ip := endpoint.Addr().Unmap()
+	return requirePublicIP(endpoint.Addr())
+}
+
+func requirePublicIP(addr netip.Addr) error {
+	ip := addr.Unmap()
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 		return errPartnerSMTPDestination
 	}

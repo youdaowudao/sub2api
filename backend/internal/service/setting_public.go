@@ -161,6 +161,10 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 // Only the router's startup and post-save refresh publish a directory. Normal
 // user responses never publish tenant data or replace a newer registration.
 func (s *SettingService) readPublicSettings(ctx context.Context, sites *PartnerService) (*PublicSettings, error) {
+	if sites != nil {
+		sites.ToolDirectory.mu.Lock()
+		defer sites.ToolDirectory.mu.Unlock()
+	}
 	if site := PartnerFromContext(ctx); site != nil {
 		if !site.Enabled {
 			return nil, ErrPartnerSiteNotFound
@@ -320,7 +324,9 @@ func (s *SettingService) readPublicSettings(ctx context.Context, sites *PartnerS
 
 	policy, policyInvalid := captchaScenePolicyFromSettings(settings)
 	if sites != nil {
-		sites.InstallDirectory(directoryFromSettings(settings))
+		if err := sites.loadInitial(ctx, settings); err != nil {
+			return nil, err
+		}
 	}
 	partnerPolicy := ParsePartnerPolicy(settings[SettingKeyPartnerPolicy])
 	var codexScripts string
@@ -648,6 +654,7 @@ type PublicSettingsInjectionPayload struct {
 	CodexScripts                        string                   `json:"codex_scripts,omitempty"`
 	ToolSiteID                          string                   `json:"tool_site_id,omitempty"`
 	PartnerCustomer                     bool                     `json:"partner_customer"`
+	PartnerPreviewOnly                  bool                     `json:"partner_preview_only"`
 	PartnerEnabled                      bool                     `json:"partner_enabled"`
 	DocURL                              string                   `json:"doc_url"`
 	HomeContent                         string                   `json:"home_content"`
@@ -754,6 +761,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		ContactInfo:                         settings.ContactInfo,
 		SiteBrand:                           settings.SiteBrand,
 		PartnerCustomer:                     settings.PartnerCustomer,
+		PartnerPreviewOnly:                  settings.PartnerPreviewOnly,
 		HelperScript:                        settings.HelperScript,
 		CodexScripts:                        settings.CodexScripts,
 		PartnerEnabled:                      settings.PartnerEnabled,
