@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -33,6 +34,320 @@ func plazaPricedChannel(id int64, name string, groupIDs []int64, platform string
 			OutputPrice: testPtrFloat64(1.5e-5),
 		}},
 	}
+}
+
+type plazaCatalogRepo struct {
+	*stubGroupRepoForAvailable
+	accounts map[int64][]Account
+	routes   map[int64][]CompositeModelRoute
+	reads    [][]int64
+	err      error
+}
+
+func (r *plazaCatalogRepo) ListActiveForPlaza(ctx context.Context) ([]Group, error) {
+	return r.ListActive(ctx)
+}
+
+func (r *plazaCatalogRepo) ListPlazaModels(_ context.Context, ids []int64) (map[int64][]Account, map[int64][]CompositeModelRoute, error) {
+	r.reads = append(r.reads, ids)
+	return r.accounts, r.routes, r.err
+}
+
+func TestPlazaDefaultCatalogAndAllowlist(t *testing.T) {
+	group := Group{ID: 10, Platform: PlatformAnthropic, RateMultiplier: 1,
+		ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"claude-sonnet"}}}
+	catalog := newStubPricingServiceFromMap(map[string]*LiteLLMModelPricing{
+		"claude-sonnet": {Mode: "chat", InputCostPerToken: 3e-6, OutputCostPerToken: 15e-6},
+	})
+	svc := newPlazaServiceWithBilling(nil, []Group{group}, nil, catalog)
+	reader := &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: []Group{group}},
+		accounts: map[int64][]Account{10: {{Platform: PlatformAnthropic, Type: AccountTypeAPIKey}}}}
+	svc.groupRepo = reader
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Len(t, out[0].Models, 1)
+	m := out[0].Models[0]
+	require.Equal(t, "claude-sonnet", m.Name)
+	require.NotNil(t, m.Pricing)
+	require.NotNil(t, m.Pricing.InputPrice)
+	require.InDelta(t, 3e-6, *m.Pricing.InputPrice, 1e-12)
+
+	ch := plazaPricedChannel(1, "ch", []int64{10}, PlatformAnthropic, "private-only", "claude-sonnet")
+	svc = newPlazaService([]Channel{ch}, []Group{group}, nil)
+	svc.groupRepo = reader
+	out, err = svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Len(t, out[0].Models, 1)
+	require.Equal(t, "claude-sonnet", out[0].Models[0].Name)
+}
+
+func TestPlazaPublicAliasAndMappedPrice(t *testing.T) {
+	const groupID = 10
+	group := Group{ID: groupID, Platform: PlatformAnthropic, RateMultiplier: 1}
+	account := Account{Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"model_mapping": map[string]any{"billing-key": "internal-model"}}}
+	ch := plazaPricedChannel(1, "ch", []int64{groupID}, PlatformAnthropic, "billing-key", "internal-model")
+	ch.ModelMapping = map[string]map[string]string{PlatformAnthropic: {"public-sonnet": "billing-key"}}
+	ch.BillingModelSource = BillingModelSourceUpstream
+	ch.RestrictModels = true
+	ch.ModelPricing[0].Models = []string{"internal-model"}
+	svc := newPlazaServiceWithBilling([]Channel{ch}, []Group{group}, map[int64]string{groupID: PlatformAnthropic}, newStubPricingServiceFromMap(nil))
+	repo := &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: []Group{group}}, accounts: map[int64][]Account{groupID: {account}}}
+	svc.groupRepo = repo
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Len(t, out[0].Models, 1)
+	m := out[0].Models[0]
+	require.Equal(t, "public-sonnet", m.Name)
+	require.NotNil(t, m.Pricing)
+	require.NotNil(t, m.Pricing.InputPrice)
+	require.InDelta(t, 3e-6, *m.Pricing.InputPrice, 1e-12)
+	require.Equal(t, "internal-model", repo.accounts[groupID][0].GetMappedModel("billing-key"))
+}
+
+func TestPlazaPublicChannelChain(t *testing.T) {
+	g := Group{ID: 10, Platform: PlatformAnthropic, RateMultiplier: 1}
+	ch := plazaPricedChannel(1, "ch", []int64{10}, g.Platform, "middle", "last")
+	ch.ModelMapping = map[string]map[string]string{g.Platform: {"first": "middle", "middle": "last"}}
+	a := Account{Platform: g.Platform, Type: AccountTypeAPIKey, Credentials: map[string]any{"model_mapping": map[string]any{"middle": "middle", "last": "last"}}}
+	svc := newPlazaServiceWithBilling([]Channel{ch}, []Group{g}, map[int64]string{10: g.Platform}, newStubPricingServiceFromMap(nil))
+	svc.groupRepo = &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: []Group{g}}, accounts: map[int64][]Account{10: {a}}}
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	rows := plazaModelsByName(out[0].Models)
+	require.Len(t, rows, 2)
+	require.NotNil(t, rows["first"].Pricing)
+	require.NotNil(t, rows["middle"].Pricing)
+	require.NotContains(t, rows, "last")
+}
+
+func TestPlazaAccountPriceAgreement(t *testing.T) {
+	g := Group{ID: 10, Platform: PlatformOpenAI, RateMultiplier: 1}
+	account := func(dest string) Account {
+		return Account{Type: AccountTypeAPIKey, Platform: g.Platform, Credentials: map[string]any{"model_mapping": map[string]any{"gpt-5.4": dest}}}
+	}
+	svc := newPlazaServiceWithBilling(nil, []Group{g}, nil, newStubPricingServiceFromMap(map[string]*LiteLLMModelPricing{
+		"gpt-5.4": {Mode: "chat", InputCostPerToken: 2.5e-6, OutputCostPerToken: 15e-6},
+		"gpt-5.5": {Mode: "chat", InputCostPerToken: 5e-6, OutputCostPerToken: 30e-6},
+		"gpt-5.6": {Mode: "chat", InputCostPerToken: 5e-6, OutputCostPerToken: 30e-6},
+	}))
+	r := &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: []Group{g}}}
+	svc.groupRepo = r
+	quote := func(accounts ...Account) *ChannelModelPricing {
+		r.accounts = map[int64][]Account{10: accounts}
+		out, err := svc.ListGroups(context.Background())
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		require.Len(t, out[0].Models, 1)
+		require.Equal(t, "gpt-5.4", out[0].Models[0].Name)
+		return out[0].Models[0].Pricing
+	}
+	for _, p := range []*ChannelModelPricing{quote(account("gpt-5.5")), quote(account("gpt-5.5"), account("gpt-5.6"))} {
+		require.NotNil(t, p)
+		require.NotNil(t, p.InputPrice)
+		require.InDelta(t, 5e-6, *p.InputPrice, 1e-12)
+	}
+	require.Nil(t, quote(account("gpt-5.5"), account("gpt-5.4")))
+}
+
+func TestPlazaMixedClaudeAndTypeSafeDefaults(t *testing.T) {
+	groups := []Group{{ID: 10, Platform: PlatformAnthropic}, {ID: 11, Platform: PlatformTypeSafe}}
+	r := &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: groups},
+		accounts: map[int64][]Account{10: {{Platform: PlatformAntigravity, Type: AccountTypeOAuth, Extra: map[string]any{"mixed_scheduling": true},
+			Credentials: map[string]any{"model_mapping": map[string]any{"claude-sonnet-4-5": "claude-sonnet-4-5"}}}},
+			11: {{Platform: PlatformTypeSafe, Type: AccountTypeAPIKey}}}}
+	svc := newPlazaService(nil, groups, nil)
+	svc.groupRepo = r
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+	require.Contains(t, plazaModelsByName(out[0].Models), "claude-sonnet-4-5")
+	require.Contains(t, plazaModelsByName(out[1].Models), "jev-latest")
+}
+
+func TestPlazaGeminiImagePermissionAndPricing(t *testing.T) {
+	const name = "gemini-nano-banana-3"
+	group := Group{ID: 10, Platform: PlatformGemini, RateMultiplier: 1, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{name}}}
+	svc := newPlazaServiceWithBilling(nil, []Group{group}, nil, newStubPricingServiceFromMap(nil))
+	repo := &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: []Group{group}}, accounts: map[int64][]Account{10: {{Platform: PlatformGemini, Type: AccountTypeAPIKey}}}}
+	svc.groupRepo = repo
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Empty(t, out[0].Models)
+	repo.activeGroups[0].AllowImageGeneration = true
+	out, err = svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Len(t, out[0].Models, 1)
+	m := out[0].Models[0]
+	require.Equal(t, name, m.Name)
+	require.NotNil(t, m.Pricing)
+	require.Equal(t, BillingModeImage, m.Pricing.BillingMode)
+	for _, tier := range []string{"1K", "2K", "4K"} {
+		price := m.Pricing.GetTierByLabel(tier)
+		require.NotNil(t, price, tier)
+		require.NotNil(t, price.PerRequestPrice)
+		require.InDelta(t, svc.billingService.getDefaultImagePrice(name, tier), *price.PerRequestPrice, 1e-12)
+	}
+}
+
+func TestPlazaDomesticAliasFollowsBilledModel(t *testing.T) {
+	const id, upstream = "claude-sonnet-4-5", "kimi-k2-0905-preview"
+	g := Group{ID: 10, Platform: PlatformKimi, RateMultiplier: 1}
+	a := Account{Type: AccountTypeAPIKey, Platform: PlatformKimi, Credentials: map[string]any{"model_mapping": map[string]any{id: upstream}}}
+	prices := newStubPricingServiceFromMap(map[string]*LiteLLMModelPricing{
+		id:       {Mode: "chat", InputCostPerToken: 3e-6, OutputCostPerToken: 15e-6},
+		upstream: {Mode: "chat", InputCostPerToken: 0.6e-6, OutputCostPerToken: 2.5e-6},
+	})
+	repo := &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: []Group{g}}, accounts: map[int64][]Account{10: {a}}}
+	check := func(public string, price float64, channels ...Channel) {
+		svc := newPlazaServiceWithBilling(channels, []Group{g}, map[int64]string{10: g.Platform}, prices)
+		svc.groupRepo = repo
+		repo.accounts[10][0].Credentials = map[string]any{"model_mapping": map[string]any{public: upstream}}
+		t.Helper()
+		out, err := svc.ListGroups(context.Background())
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		require.Len(t, out[0].Models, 1)
+		m := out[0].Models[0]
+		require.Equal(t, public, m.Name)
+		require.NotNil(t, m.Pricing)
+		require.NotNil(t, m.Pricing.InputPrice)
+		require.InDelta(t, price, *m.Pricing.InputPrice, 1e-12)
+	}
+	check(id, 0.6e-6)
+	repo.activeGroups[0].ModelPricing = []ChannelModelPricing{{Platform: g.Platform, Models: []string{id}, BillingMode: BillingModeToken, InputPrice: testPtrFloat64(1.2e-6)}}
+	check(id, 0.6e-6) // Account mapping wins by default, even if the request name has a group price.
+	ch := plazaPricedChannel(1, "domestic", []int64{10}, g.Platform, id)
+	ch.BillingModelSource = BillingModelSourceRequested
+	ch.ModelPricing[0].InputPrice = testPtrFloat64(1.8e-6)
+	check(id, 1.2e-6, ch)
+	repo.activeGroups[0].ModelPricing = nil
+	check(id+":latest", 1.8e-6, ch)
+}
+
+func TestPlazaGrokAliasAgreesAcrossChatAndResponses(t *testing.T) {
+	const alias, target = "grok-4.5-latest", "grok-4.5"
+	g := Group{ID: 10, Platform: PlatformGrok, RateMultiplier: 1,
+		ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{alias}},
+		ModelPricing: []ChannelModelPricing{
+			{Platform: PlatformGrok, Models: []string{alias}, BillingMode: BillingModeToken, InputPrice: testPtrFloat64(1e-6), OutputPrice: testPtrFloat64(4e-6)},
+			{Platform: PlatformGrok, Models: []string{target}, BillingMode: BillingModeToken, InputPrice: testPtrFloat64(2e-6), OutputPrice: testPtrFloat64(8e-6)},
+		}}
+	a := Account{Type: AccountTypeAPIKey, Platform: g.Platform}
+	require.Equal(t, target, a.GetMappedModel(alias))
+	svc := newPlazaServiceWithBilling(nil, []Group{g}, nil, newStubPricingServiceFromMap(nil))
+	repo := &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: []Group{g}}, accounts: map[int64][]Account{10: {a}}}
+	svc.groupRepo = repo
+	quote := func() *ChannelModelPricing {
+		t.Helper()
+		out, err := svc.ListGroups(context.Background())
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		require.Len(t, out[0].Models, 1)
+		m := out[0].Models[0]
+		require.Equal(t, alias, m.Name)
+		return m.Pricing
+	}
+	// Responses is priced at 1, raw Chat at 2. Never promise either as a common price.
+	require.Nil(t, quote())
+	repo.activeGroups[0].ModelPricing[1].InputPrice = testPtrFloat64(1e-6)
+	repo.activeGroups[0].ModelPricing[1].OutputPrice = testPtrFloat64(4e-6)
+	p := quote()
+	require.NotNil(t, p)
+	require.NotNil(t, p.InputPrice)
+	require.InDelta(t, 1e-6, *p.InputPrice, 1e-12)
+}
+
+func TestPlazaVisibleGroupsBatchAndFailure(t *testing.T) {
+	groups := []Group{{ID: 3, Platform: PlatformGrok}, {ID: 9, Platform: PlatformAnthropic, IsExclusive: true}, {ID: 16, Platform: PlatformAntigravity}}
+	repo := &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: groups},
+		accounts: map[int64][]Account{3: {{Platform: PlatformGrok, Type: AccountTypeAPIKey}}, 16: {{Platform: PlatformAntigravity, Type: AccountTypeAPIKey}}}}
+	svc := newPlazaService(nil, groups, nil)
+	svc.groupRepo = repo
+	ctx := context.Background()
+	visible := func(id int64, exclusive bool) bool { return !exclusive }
+	out, err := svc.ListGroupsForViewer(ctx, visible, nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]int64{{3, 16}}, repo.reads)
+	require.Len(t, out, 2)
+	for _, g := range out {
+		require.NotEmpty(t, g.Models)
+		allowed := defaultModelsListCandidateIDs(g.Platform)
+		for _, m := range g.Models {
+			require.Contains(t, allowed, m.Name)
+			require.NotContains(t, m.Name, "*")
+		}
+	}
+	repo.accounts = nil
+	out, err = svc.ListGroupsForViewer(ctx, visible, nil)
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+	require.Empty(t, out[0].Models)
+	repo.err = errors.New("unavailable")
+	out, err = svc.ListGroupsForViewer(ctx, visible, nil)
+	require.ErrorIs(t, err, repo.err)
+	require.Empty(t, out)
+}
+
+func TestPlazaAccountAliasDoesNotExposeBillingTarget(t *testing.T) {
+	group := Group{ID: 3, Platform: PlatformAnthropic, RateMultiplier: 1}
+	group.ModelPricing = []ChannelModelPricing{{Models: []string{"only-public"}, Platform: group.Platform, BillingMode: BillingModePerRequest, PerRequestPrice: testPtrFloat64(0.4)}}
+	account := Account{Type: AccountTypeAPIKey, Platform: group.Platform,
+		Credentials: map[string]any{"model_mapping": map[string]any{"only-public": "internal-only"}}}
+	repo := &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: []Group{group}}, accounts: map[int64][]Account{3: {account}}}
+	svc := newPlazaService(nil, []Group{group}, nil)
+	svc.groupRepo = repo
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Len(t, out[0].Models, 1)
+	m := out[0].Models[0]
+	require.Equal(t, "only-public", m.Name)
+	require.NotNil(t, m.Pricing)
+	require.NotNil(t, m.Pricing.PerRequestPrice)
+	require.InDelta(t, 0.4, *m.Pricing.PerRequestPrice, 1e-12)
+}
+
+func TestPlazaGrokDefaultMediaUnits(t *testing.T) {
+	group := Group{ID: 8, Platform: PlatformGrok, RateMultiplier: 1, AllowImageGeneration: true}
+	svc := newPlazaServiceWithBilling(nil, []Group{group}, nil, newStubPricingServiceFromMap(nil))
+	svc.groupRepo = &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: []Group{group}}, accounts: map[int64][]Account{8: {{Platform: PlatformGrok, Type: AccountTypeAPIKey}}}}
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	byName := plazaModelsByName(out[0].Models)
+	for _, tc := range []struct {
+		name, tier string
+		mode       BillingMode
+		price      float64
+	}{
+		{"grok-imagine-image", "1K", BillingModeImage, svc.billingService.getDefaultImagePrice("grok-imagine-image", "1K")},
+		{"grok-imagine-video", "720p", BillingModeVideo, svc.billingService.getDefaultVideoPrice("grok-imagine-video", "720p")},
+	} {
+		p := byName[tc.name].Pricing
+		require.NotNil(t, p, tc.name)
+		require.Equal(t, tc.mode, p.BillingMode)
+		tier := p.GetTierByLabel(tc.tier)
+		require.NotNil(t, tier)
+		require.NotNil(t, tier.PerRequestPrice)
+		require.InDelta(t, tc.price, *tier.PerRequestPrice, 1e-12)
+	}
+	group.AllowImageGeneration = false
+	svc.groupRepo.(*plazaCatalogRepo).activeGroups[0] = group
+	out, err = svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.NotEmpty(t, out[0].Models)
+	for _, m := range out[0].Models {
+		require.False(t, strings.HasPrefix(m.Name, "grok-imagine"), m.Name)
+	}
+
 }
 
 func TestListPlazaGroups_GroupCentricAggregation(t *testing.T) {

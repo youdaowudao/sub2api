@@ -116,6 +116,7 @@ describe('PlazaGroupSection 前台图标与分类', () => {
       display_icon: 'kimi',
       display_category: 'domestic'
     }))
+    expect(wrapper.getComponent(PlazaModelPricingTable).props('domestic')).toBe(true)
     const badge = wrapper.getComponent(GroupBadge)
     const table = wrapper.getComponent(PlazaModelPricingTable)
 
