@@ -84,6 +84,13 @@ func (r *partnerRepository) ListInvitations(ctx context.Context, ownerID int64, 
 // Keep issued codes for audit. A submission with a foreign ID cannot cancel
 // any local code. Concurrent registration and expiration compete on the same row.
 func (r *partnerRepository) VoidInvitations(ctx context.Context, ownerID int64, ids []int64) (int64, error) {
+	return r.voidPartnerCodes(ctx, ownerID, ids, service.RedeemTypeInvitation, "void_invitations")
+}
+
+func (r *partnerRepository) VoidBalanceCodes(ctx context.Context, ownerID int64, ids []int64) (int64, error) {
+	return r.voidPartnerCodes(ctx, ownerID, ids, service.RedeemTypePartnerCredit, "void_balance_codes")
+}
+func (r *partnerRepository) voidPartnerCodes(ctx context.Context, ownerID int64, ids []int64, kind, action string) (int64, error) {
 	payload, err := json.Marshal(ids)
 	if err != nil {
 		return 0, err
@@ -101,10 +108,10 @@ func (r *partnerRepository) VoidInvitations(ctx context.Context, ownerID int64, 
  RETURNING c.partner_site_id,c.id
  ), event AS (
  INSERT INTO partner_events(site_id,actor_id,action,after_data,client_ip)
- SELECT partner_site_id,$1,'void_invitations',jsonb_build_object('ids',jsonb_agg(id),'count',count(*)),NULLIF($6,'')::inet FROM changed GROUP BY partner_site_id
+ SELECT partner_site_id,$1,$7,jsonb_build_object('ids',jsonb_agg(id),'count',count(*)),NULLIF($6,'')::inet FROM changed GROUP BY partner_site_id
  ) SELECT count(*) FROM changed HAVING (SELECT count(*) FROM requested)=(SELECT count(*) FROM matching)`
 	var count int64
-	err = scanSingleRow(ctx, r.client, query, []any{ownerID, string(payload), service.RedeemTypeInvitation, service.StatusUnused, service.StatusExpired, service.PartnerClientIP(ctx)}, &count)
+	err = scanSingleRow(ctx, r.client, query, []any{ownerID, string(payload), kind, service.StatusUnused, service.StatusExpired, service.PartnerClientIP(ctx), action}, &count)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, service.ErrRedeemCodeNotFound
 	}

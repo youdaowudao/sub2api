@@ -53,7 +53,7 @@ func (r *partnerRepository) OwnerSnapshot(ctx context.Context, ownerID int64, lo
 	}
 	const query = `SELECT u.created_at,now(),
  COALESCE((SELECT jsonb_object_agg(key,value) FROM settings WHERE key IN (SELECT jsonb_array_elements_text($2::jsonb))), '{}'::jsonb),
- COALESCE((to_jsonb(s)-'registration'-'owner_id'-'brand') || jsonb_build_object('site_brand',s.brand,'host',COALESCE(d.hostname,'')),'null'::jsonb)
+ COALESCE((to_jsonb(s)-'registration'-'owner_id'-'brand') || jsonb_build_object('wallet_balance',COALESCE((SELECT balance FROM partner_wallets WHERE site_id=s.id),0),'site_brand',s.brand,'host',COALESCE(d.hostname,'')),'null'::jsonb)
  FROM users u LEFT JOIN partner_sites s ON s.owner_id=u.id
  LEFT JOIN partner_domains d ON d.site_id=s.id AND d.active
  WHERE u.id=$1 AND u.partner_site_id IS NULL AND u.deleted_at IS NULL AND u.status='active'`
@@ -110,6 +110,8 @@ func (r *partnerRepository) CreateSite(ctx context.Context, ownerID int64, reaso
  SELECT id,$1,$2,$3::jsonb FROM candidate
  ON CONFLICT(owner_id) DO UPDATE SET owner_id=EXCLUDED.owner_id
  RETURNING *
+ ), account AS (
+ INSERT INTO partner_wallets(site_id) SELECT id FROM site JOIN candidate USING(id)
  ), address AS (
  INSERT INTO partner_domains(hostname,site_id)
  SELECT 'partner-'||site.id||'.localhost',site.id FROM site JOIN candidate USING(id)

@@ -34,6 +34,7 @@ type redeemRateLimitPolicy uint8
 const (
 	enforceRedeemRateLimit redeemRateLimitPolicy = iota
 	bypassRedeemRateLimit
+	redeemIntoPartnerWallet
 )
 
 type ctxKeySkipRedeemAffiliate struct{}
@@ -224,7 +225,7 @@ func (s *RedeemService) GenerateCodes(ctx context.Context, req GenerateCodesRequ
 	}
 
 	generate := s.GenerateRandomCode
-	if PartnerIssuer(ctx) > 0 && codeType == RedeemTypeInvitation {
+	if PartnerIssuer(ctx) > 0 && (codeType == RedeemTypeInvitation || codeType == RedeemTypePartnerCredit) {
 		// Keep the same entropy in the original 32-character database column.
 		generate = GenerateRedeemCode
 	}
@@ -417,7 +418,7 @@ func (s *RedeemService) RedeemForAdminFulfillment(ctx context.Context, userID in
 }
 
 func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, rateLimitPolicy redeemRateLimitPolicy) (*RedeemCode, error) {
-	if rateLimitPolicy == enforceRedeemRateLimit {
+	if rateLimitPolicy != bypassRedeemRateLimit {
 		if err := s.checkRedeemRateLimit(ctx, userID); err != nil {
 			return nil, err
 		}
@@ -433,7 +434,7 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	redeemCode, err := s.redeemRepo.GetByCode(ctx, code)
 	if err != nil {
 		if errors.Is(err, ErrRedeemCodeNotFound) {
-			if rateLimitPolicy == enforceRedeemRateLimit {
+			if rateLimitPolicy != bypassRedeemRateLimit {
 				s.incrementRedeemErrorCount(ctx, userID)
 			}
 			return nil, ErrRedeemCodeNotFound
@@ -442,14 +443,20 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	}
 
 	// 检查兑换码状态和码本身的过期时间
+	if !partnerRedemptionAllowed(ctx, redeemCode.Type, rateLimitPolicy) {
+		if rateLimitPolicy != bypassRedeemRateLimit {
+			s.incrementRedeemErrorCount(ctx, userID)
+		}
+		return nil, ErrRedeemCodeNotFound
+	}
 	if redeemCode.IsExpired() {
-		if rateLimitPolicy == enforceRedeemRateLimit {
+		if rateLimitPolicy != bypassRedeemRateLimit {
 			s.incrementRedeemErrorCount(ctx, userID)
 		}
 		return nil, ErrRedeemCodeExpired
 	}
 	if !redeemCode.CanUse() {
-		if rateLimitPolicy == enforceRedeemRateLimit {
+		if rateLimitPolicy != bypassRedeemRateLimit {
 			s.incrementRedeemErrorCount(ctx, userID)
 		}
 		return nil, ErrRedeemCodeUsed
@@ -457,6 +464,10 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 
 	// 验证兑换码类型的前置条件。邀请码属于注册流程，不能通过普通兑换接口使用。
 	switch redeemCode.Type {
+	case RedeemTypePartnerCredit, RedeemTypePartnerStock:
+		if !validPartnerFaceValue(redeemCode.Value) {
+			return nil, ErrInvalidPartnerFaceValue
+		}
 	case RedeemTypeBalance, RedeemTypeConcurrency:
 	case RedeemTypeSubscription:
 		if redeemCode.GroupID == nil {
@@ -484,6 +495,22 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 
 	// 【关键】先标记兑换码为已使用，确保并发安全
 	// 利用数据库乐观锁（WHERE status = 'unused'）保证原子性
+	if redeemCode.Type == RedeemTypePartnerCredit || redeemCode.Type == RedeemTypePartnerStock {
+		settler, ok := s.redeemRepo.(partnerCodeSettler)
+		if !ok {
+			return nil, errors.New("missing partner code repository")
+		}
+		if err := settler.ApplyPartnerCode(txCtx, redeemCode, userID); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit partner redemption: %w", err)
+		}
+		if redeemCode.Type == RedeemTypePartnerCredit {
+			s.invalidateRedeemCaches(ctx, userID, redeemCode)
+		}
+		return redeemCode, nil
+	}
 	if err := s.redeemRepo.Use(txCtx, redeemCode.ID, userID); err != nil {
 		if errors.Is(err, ErrRedeemCodeNotFound) || errors.Is(err, ErrRedeemCodeUsed) {
 			return nil, ErrRedeemCodeUsed
@@ -571,7 +598,7 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 // invalidateRedeemCaches 失效兑换相关的缓存
 func (s *RedeemService) invalidateRedeemCaches(ctx context.Context, userID int64, redeemCode *RedeemCode) {
 	switch redeemCode.Type {
-	case RedeemTypeBalance:
+	case RedeemTypeBalance, RedeemTypePartnerCredit:
 		if s.authCacheInvalidator != nil {
 			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
 		}

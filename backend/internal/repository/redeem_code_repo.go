@@ -48,6 +48,9 @@ func (r *redeemCodeRepository) CreateBatch(ctx context.Context, codes []service.
 	}
 
 	if ownerID := service.PartnerIssuer(ctx); ownerID != 0 {
+		if codes[0].Type == service.RedeemTypePartnerCredit {
+			return r.issueBalanceCodes(ctx, ownerID, codes)
+		}
 		return r.createPartnerInvitations(ctx, ownerID, codes)
 	}
 
@@ -98,7 +101,10 @@ func (r *redeemCodeRepository) GetByCode(ctx context.Context, code string) (*ser
 }
 
 func (r *redeemCodeRepository) Delete(ctx context.Context, id int64) error {
-	_, err := r.client.RedeemCode.Delete().Where(redeemSiteScope(ctx), redeemcode.IDEQ(id)).Exec(ctx)
+	affected, err := r.client.RedeemCode.Delete().Where(redeemSiteScope(ctx), redeemcode.IDEQ(id), redeemcode.Or(redeemcode.TypeNEQ(service.RedeemTypePartnerStock), redeemcode.StatusNEQ(service.StatusUsed))).Exec(ctx)
+	if err == nil && affected == 0 {
+		return service.ErrRedeemCodeNotFound
+	}
 	return err
 }
 
@@ -206,7 +212,7 @@ func redeemCodeListOrder(params pagination.PaginationParams) []func(*entsql.Sele
 }
 
 func (r *redeemCodeRepository) Update(ctx context.Context, code *service.RedeemCode) error {
-	up := r.client.RedeemCode.UpdateOneID(code.ID).Where(redeemSiteScope(ctx)).
+	up := r.client.RedeemCode.UpdateOneID(code.ID).Where(redeemSiteScope(ctx), redeemcode.Or(redeemcode.TypeNEQ(service.RedeemTypePartnerStock), redeemcode.StatusNEQ(service.StatusUsed))).
 		SetCode(code.Code).
 		SetType(code.Type).
 		SetValue(code.Value).
@@ -291,6 +297,11 @@ func (r *redeemCodeRepository) batchUpdate(ctx context.Context, client *dbent.Cl
 	if len(existing) != len(ids) {
 		return 0, service.ErrRedeemCodeNotFound
 	}
+	for _, code := range existing {
+		if code.Type == service.RedeemTypePartnerStock && (fields.Type != nil || fields.Value != nil || fields.Status != nil && code.Status == service.StatusUsed) {
+			return 0, service.ErrRedeemCodeUsed
+		}
+	}
 	if fields.TouchesUsedSensitiveFields() {
 		for _, code := range existing {
 			if code.Status == service.StatusUsed {
@@ -300,6 +311,9 @@ func (r *redeemCodeRepository) batchUpdate(ctx context.Context, client *dbent.Cl
 	}
 
 	up := client.RedeemCode.Update().Where(redeemSiteScope(ctx), redeemcode.IDIn(ids...))
+	if fields.Status != nil || fields.Type != nil || fields.Value != nil {
+		up = up.Where(redeemcode.Or(redeemcode.TypeNEQ(service.RedeemTypePartnerStock), redeemcode.StatusNEQ(service.StatusUsed)))
+	}
 	if fields.Status != nil {
 		up.SetStatus(*fields.Status)
 	}
@@ -355,7 +369,7 @@ func (r *redeemCodeRepository) ListByUser(ctx context.Context, userID int64, lim
 	}
 
 	codes, err := r.client.RedeemCode.Query().
-		Where(redeemcode.UsedByEQ(userID)).
+		Where(redeemcode.UsedByEQ(userID), redeemcode.TypeNEQ(service.RedeemTypePartnerStock)).
 		WithGroup().
 		Order(dbent.Desc(redeemcode.FieldUsedAt), dbent.Desc(redeemcode.FieldID)).
 		Limit(limit).
@@ -371,7 +385,7 @@ func (r *redeemCodeRepository) ListByUser(ctx context.Context, userID int64, lim
 // Supports optional type filter (e.g. "balance", "admin_balance", "concurrency", "admin_concurrency", "subscription").
 func (r *redeemCodeRepository) ListByUserPaginated(ctx context.Context, userID int64, params pagination.PaginationParams, codeType string) ([]service.RedeemCode, *pagination.PaginationResult, error) {
 	q := r.client.RedeemCode.Query().
-		Where(redeemcode.UsedByEQ(userID))
+		Where(redeemcode.UsedByEQ(userID), redeemcode.TypeNEQ(service.RedeemTypePartnerStock))
 
 	// Optional type filter
 	if codeType != "" {

@@ -40,7 +40,7 @@
           <div class="flex flex-wrap items-center justify-between gap-3 border-y border-gray-200 py-4 dark:border-dark-600">
             <div>
               <p class="font-medium">{{ t('partner.topUp.balance') }} · {{ workspace.site.name || workspace.site.host }}</p>
-              <p class="text-sm text-gray-500">{{ t('partner.topUp.preview') }}</p>
+              <p class="text-sm text-gray-500">¥{{ workspace.site.wallet_balance ?? 0 }}</p>
             </div>
             <button type="button" class="btn btn-primary" data-testid="wallet-shortcut" @click="current = 'wallet'">
               {{ t('partner.topUp.shortcut') }}
@@ -53,36 +53,8 @@
           <button type="button" class="btn btn-secondary" @click="current = 'settings'">{{ t('partner.settings') }}</button>
         </div>
         <ToolDistribution v-if="current === 'home'" :model-value="workspace.policy.tools" :host="workspace.site.host" />
-        <section v-if="current === 'wallet'" class="card space-y-5 p-5" data-testid="site-wallet">
-          <div class="flex flex-wrap items-baseline justify-between gap-3">
-            <h2 class="break-all text-lg font-semibold">
-              {{ t('partner.topUp.target', { site: workspace.site.name || workspace.site.host }) }}
-            </h2>
-            <span class="text-sm">{{ t('partner.topUp.balance') }} · —</span>
-          </div>
-          <p class="text-sm text-gray-500">{{ t('partner.topUp.preview') }}</p>
-          <div class="grid gap-6 md:grid-cols-2">
-            <div class="space-y-2">
-              <h3 class="font-medium">{{ t('partner.topUp.buy') }}</h3>
-              <p class="text-sm">{{ t('partner.topUp.store') }}</p>
-            </div>
-            <fieldset disabled class="space-y-3">
-              <label class="block">
-                <span class="input-label">{{ t('partner.topUp.code') }}</span>
-                <input class="input" type="text" :placeholder="t('partner.topUp.paste')" autocomplete="off" />
-              </label>
-              <button type="button" class="btn btn-primary" disabled>{{ t('partner.topUp.submit') }}</button>
-            </fieldset>
-          </div>
-          <div class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600">
-            <h3 class="font-medium">{{ t('partner.topUp.history') }}</h3>
-            <div class="grid grid-cols-3 gap-3 text-sm text-gray-500">
-              <div v-for="key in ['when', 'amount', 'after']" :key="key">
-                {{ t('partner.topUp.' + key) }}<div class="py-2">—</div>
-              </div>
-            </div>
-          </div>
-        </section>
+        <PartnerWallet v-if="current === 'wallet'" :site="workspace.site" @balance="workspace.site.wallet_balance = $event" />
+        <PartnerInvitations v-if="current === 'codes'" :key="'codes'" balance-codes />
         <form v-show="current === 'settings'" class="card space-y-5 p-5" @submit.prevent="save">
           <label class="block"><span class="input-label">{{ t('partner.name') }}</span>
             <input v-model="form.name" class="input" />
@@ -96,7 +68,7 @@
           <SiteBrandEditor partner v-model="form.site_brand" />
           <button type="submit" class="btn btn-primary" :disabled="busy">{{ t('partner.save') }}</button>
         </form>
-        <PartnerInvitations v-if="current === 'invitations'" />
+        <PartnerInvitations v-if="current === 'invitations'" key="invitations" />
         <PartnerRegistrationEditor v-if="current === 'registration'" />
         <PartnerGroups v-if="canEditGroups && current === 'groups'" />
         <PartnerRecords v-if="current === 'customers' || current === 'events'" :key="current" :mode="current" />
@@ -106,6 +78,7 @@
 </template>
 
 <script setup lang="ts">
+import PartnerWallet from '@/features/partner/components/PartnerWallet.vue'
 import PartnerInvitations from '@/features/partner/components/PartnerInvitations.vue'
 import PartnerRegistrationEditor from '@/features/partner/components/PartnerRegistrationEditor.vue'
 import PartnerGroups from '@/features/partner/components/PartnerGroups.vue'
@@ -125,7 +98,7 @@ const appStore = useAppStore()
 const workspace = ref<PartnerWorkspace>()
 const busy = ref(false)
 const failure = ref('')
-const tabs = ['home', 'settings', 'wallet', 'groups', 'registration', 'invitations', 'customers', 'events'] as const
+const tabs = ['home', 'settings', 'wallet', 'codes', 'groups', 'registration', 'invitations', 'customers', 'events'] as const
 const canEditGroups = computed(() => !!workspace.value?.policy.enabled && workspace.value.site?.state === 'active')
 const visibleTabs = computed(() => tabs.filter(tab => tab !== 'groups' || canEditGroups.value))
 const current = ref<typeof tabs[number]>('home')
@@ -170,7 +143,7 @@ async function save() {
   busy.value = true
   try {
     const site = await saveBrand({ ...form.value, site_brand: form.value.site_brand || {} })
-    workspace.value.site = site
+    workspace.value.site = { ...site, wallet_balance: workspace.value.site.wallet_balance }
     showSite(site)
     appStore.showSuccess(t('partner.saved'))
   } catch (error) {

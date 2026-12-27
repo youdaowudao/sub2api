@@ -2,6 +2,7 @@ import { apiClient } from './client'
 import type { PartnerPolicy, SiteBrand } from '@/types'
 
 export interface PartnerSite {
+  wallet_balance?: number
   id: number
   name: string
   logo: string
@@ -186,4 +187,44 @@ export async function savePartnerGroups(ownerFee: string, groups: PartnerGroupEd
   return (await apiClient.put<PartnerGroupRow[]>('/user/partner/groups', {
     owner_fee: ownerFee, groups
   })).data
+}
+
+export interface PartnerBalanceCode extends PartnerInvitation {
+  value: number
+  batch_id: number
+}
+
+export interface PartnerWalletEntry {
+  code_id: number | null
+  id: number
+  kind: string
+  amount: number
+  balance_after: number
+  created_at: string
+}
+
+export async function redeemPartnerStock(code: string) {
+  return (await apiClient.post<{ amount: number; balance: number }>('/user/partner/wallet/redeem', { code })).data
+}
+
+export async function listWalletEntries(page: number) {
+  return (await apiClient.get<{ items: PartnerWalletEntry[]; pages: number }>('/user/partner/wallet/history', { params: { page } })).data
+}
+
+const balanceCodeURL = '/user/partner/codes'
+
+export async function listBalanceCodes(page: number) {
+  return (await apiClient.get<{ items: PartnerBalanceCode[]; pages: number }>(balanceCodeURL, { params: { page } })).data
+}
+
+export async function exportBalanceCodes(batch?: number) {
+  return (await apiClient.get<PartnerBalanceCode[]>(balanceCodeURL, { params: { export: true, batch_id: batch } })).data
+}
+
+export async function issueBalanceCodes(count: number, value: number) {
+  return (await apiClient.post<PartnerBalanceCode[]>(balanceCodeURL, { count, value })).data
+}
+
+export async function voidBalanceCodes(ids: number[]) {
+  return (await apiClient.post<{ count: number }>(balanceCodeURL + '/void', { ids })).data
 }

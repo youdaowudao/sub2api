@@ -71,6 +71,7 @@ func (site *PartnerHost) PublicSettings() *PublicSettings {
 	}
 	return &PublicSettings{
 		PartnerCustomer:       true,
+		RedeemPageEnabled:     true,
 		HelperScript:          site.HelperScript,
 		DocURL:                guide,
 		TurnstileEnabled:      settings[SettingKeyTurnstileEnabled] == "true",

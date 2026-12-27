@@ -1,16 +1,20 @@
 <template>
   <section class="card space-y-4 p-5">
+    <p v-if="balanceCodes" class="text-sm text-gray-500">{{ t('partner.codes.hint') }}</p>
     <form class="flex flex-wrap items-end gap-3" @submit.prevent="issue">
+      <label v-if="balanceCodes">{{ t('partner.codes.value') }}
+        <input v-model.number="value" class="input mt-1" type="number" inputmode="decimal" required step="0.00000001" min="0.00000001" />
+      </label>
       <label>{{ t('partner.invitations.quantity') }}
         <input v-model.number="count" class="input mt-1" type="number" required min="1" max="1000" />
       </label>
       <button class="btn btn-primary" :disabled="busy">{{ t('partner.invitations.issue') }}</button>
-      <button class="btn btn-secondary" type="button" :disabled="busy" @click="download">{{ t('partner.invitations.export') }}</button>
+      <button class="btn btn-secondary" type="button" :disabled="busy" @click="download()">{{ t('partner.invitations.export') }}</button>
       <button class="btn btn-secondary" type="button" :disabled="busy || !selected.length" @click="cancel">{{ t('partner.invitations.cancel') }}</button>
     </form>
     <p v-if="error" class="text-red-600" role="alert">{{ error }}</p>
     <div v-if="batch" class="space-y-2">
-      <textarea class="input font-mono" rows="4" :value="batch" readonly :aria-label="t('partner.admin.invitations')" />
+      <textarea class="input font-mono" rows="4" :value="batch" readonly :aria-label="t(balanceCodes ? 'partner.admin.codes' : 'partner.admin.invitations')" />
       <button type="button" class="btn btn-secondary" @click="copy">{{ t('partner.invitations.copy') }}</button>
     </div>
     <p v-if="busy">{{ t('common.loading') }}</p>
@@ -20,6 +24,13 @@
           <input v-if="row.status === 'unused'" v-model="selected" type="checkbox" :value="row.id" />
           <code class="select-all break-all">{{ row.code }}</code>
         </label>
+        <div v-if="'batch_id' in row" class="flex flex-wrap items-center gap-2 text-sm tabular-nums">
+          <span>#{{ row.id }} · {{ t('partner.codes.batch', { id: row.batch_id }) }} · ¥{{ row.value }}</span>
+          <button type="button" class="text-primary-600" :disabled="busy" @click="download(row.batch_id)">
+            {{ t('partner.codes.exportBatch') }}
+          </button>
+        </div>
+        <time v-if="balanceCodes && row.used_at" :datetime="row.used_at" class="text-sm">{{ new Date(row.used_at).toLocaleString() }}</time>
         <span>{{ row.used_by ? t('partner.invitations.used', { id: row.used_by })
           : t(row.status === 'unused' ? 'partner.invitations.unused' : 'partner.invitations.void') }}</span>
       </li>
@@ -36,13 +47,16 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { exportInvitations, issueInvitations, listInvitations, voidInvitations, type PartnerInvitation } from '@/api/partner'
+import { exportInvitations, issueInvitations, listInvitations, voidInvitations, type PartnerInvitation,
+  exportBalanceCodes, issueBalanceCodes, listBalanceCodes, voidBalanceCodes, type PartnerBalanceCode } from '@/api/partner'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { useAppStore } from '@/stores/app'
 
 const { t } = useI18n()
 const app = useAppStore()
-const rows = ref<PartnerInvitation[]>([])
+const props = defineProps<{ balanceCodes?: boolean }>()
+const value = ref(10)
+const rows = ref<(PartnerInvitation | PartnerBalanceCode)[]>([])
 const selected = ref<number[]>([])
 const count = ref(1)
 const batch = ref('')
@@ -65,7 +79,7 @@ async function run(action: () => Promise<void>) {
 }
 
 async function fetchPage(target: number) {
-  const data = await listInvitations(target)
+  const data = props.balanceCodes ? await listBalanceCodes(target) : await listInvitations(target)
   rows.value = data.items || []
   selected.value = []
   page.value = target
@@ -78,19 +92,19 @@ function load(target: number) {
 
 function issue() {
   return run(async () => {
-    const created = await issueInvitations(count.value)
+    const created = props.balanceCodes ? await issueBalanceCodes(count.value, value.value) : await issueInvitations(count.value)
     batch.value = created.map(row => row.code).join('\n')
-    app.showSuccess(t('partner.invitations.issued', { count: created.length }))
+    app.showSuccess(t(props.balanceCodes ? 'partner.codes.issued' : 'partner.invitations.issued', { count: created.length }))
     await fetchPage(1)
   })
 }
 
 function cancel() {
-  if (!window.confirm(t('partner.invitations.confirm', { count: selected.value.length }))) return
+  if (!window.confirm(t(props.balanceCodes ? 'partner.codes.confirm' : 'partner.invitations.confirm', { count: selected.value.length }))) return
   return run(async () => {
-    const result = await voidInvitations(selected.value)
+    const result = props.balanceCodes ? await voidBalanceCodes(selected.value) : await voidInvitations(selected.value)
     batch.value = ''
-    app.showSuccess(t('partner.invitations.canceled', result))
+    app.showSuccess(t(props.balanceCodes ? 'partner.codes.canceled' : 'partner.invitations.canceled', result))
     rows.value = []
     await fetchPage(page.value)
   })
@@ -105,13 +119,17 @@ async function copy() {
   }
 }
 
-function download() {
+function download(batchId?: number) {
   return run(async () => {
-    const data = await exportInvitations()
-    const file = new Blob([(data || []).map(row => row.code + '\t' + row.status).join('\n')], { type: 'text/plain' })
+    const data = props.balanceCodes ? await exportBalanceCodes(batchId) : await exportInvitations()
+    if (batchId && !data?.length) {
+      app.showWarning(t('partner.codes.batchEmpty'))
+      return
+    }
+    const file = new Blob([(data || []).map(row => batchId ? row.code : 'batch_id' in row ? [row.code, row.value, row.status, row.batch_id, row.used_by, row.used_at].join('\t') : row.code + '\t' + row.status).join('\n')], { type: 'text/plain' })
     const link = document.createElement('a')
     link.href = URL.createObjectURL(file)
-    link.download = 'invitations.tsv'
+    link.download = batchId ? 'batch-' + batchId + '.txt' : props.balanceCodes ? 'balance-codes.tsv' : 'invitations.tsv'
     link.click()
     URL.revokeObjectURL(link.href)
   })

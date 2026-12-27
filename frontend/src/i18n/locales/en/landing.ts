@@ -35,6 +35,7 @@ export default {
     },
     admin: {
       groups: 'Group pricing',
+      codes: 'Balance codes',
       invitations: 'Invitation codes',
       directory: 'Manage sites',
       search: 'Search name, address, site ID or email',
@@ -80,10 +81,16 @@ export default {
     },
     wallet: 'Top up',
     topUp: {
+      reference: 'Code ID',
       shortcut: 'Quick top-up',
       balance: 'Site wallet balance',
       target: 'Top up the wallet for {site}',
-      preview: 'Preview. You can buy and redeem site wallet codes here once billing is connected.',
+      hint: 'Stock codes fund your site wallet. Use the personal Redeem page for personal balance codes.',
+      received: 'Added ¥{amount} to your site wallet. Balance: ¥{balance}.',
+      empty: 'No wallet transactions yet',
+      kind: 'Type',
+      partner_stock: 'Inventory top-up',
+      partner_credit: 'Customer redemption',
       buy: 'Buy a code',
       store: 'Site store address pending',
       code: 'Site wallet code',
@@ -142,6 +149,16 @@ export default {
       default_user_rpm_limit: 'Default requests per minute',
       captcha_scene_policy: 'Captcha'
     },
+    codes: {
+      exportBatch: 'Export unused batch',
+      batchEmpty: 'No unused codes remain in this batch.',
+      hint: 'Your site wallet is debited when a customer redeems a code here. If funds run short, restock and retry with the same code.',
+      value: 'Face value',
+      batch: 'Batch #{id}',
+      issued: 'Issued {count} balance codes',
+      confirm: 'Void the {count} selected balance codes?',
+      canceled: 'Voided {count} balance codes',
+    },
     invitations: {
       quantity: 'Quantity',
       issue: 'Generate codes',
@@ -160,6 +177,8 @@ export default {
     },
     actions: {
       groups: 'Changed groups and prices',
+      issue_balance_codes: 'Issued balance codes',
+      void_balance_codes: 'Voided balance codes',
       issue_invitations: 'Issued invitations',
       void_invitations: 'Voided invitations',
       create: 'Created site',

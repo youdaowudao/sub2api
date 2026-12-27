@@ -80,15 +80,16 @@ func ParsePartnerPolicy(raw string) *PartnerPolicy {
 }
 
 type PartnerSite struct {
-	ID          int64      `json:"id"`
-	Name        string     `json:"name"`
-	Logo        string     `json:"logo"`
-	Host        string     `json:"host"`
-	State       string     `json:"state"`
-	Brand       *SiteBrand `json:"site_brand"`
-	OpenedBy    string     `json:"opened_by"`
-	PauseReason string     `json:"pause_reason"`
-	CreatedAt   time.Time  `json:"created_at"`
+	WalletBalance float64    `json:"wallet_balance"`
+	ID            int64      `json:"id"`
+	Name          string     `json:"name"`
+	Logo          string     `json:"logo"`
+	Host          string     `json:"host"`
+	State         string     `json:"state"`
+	Brand         *SiteBrand `json:"site_brand"`
+	OpenedBy      string     `json:"opened_by"`
+	PauseReason   string     `json:"pause_reason"`
+	CreatedAt     time.Time  `json:"created_at"`
 }
 
 type PartnerWorkspace struct {
@@ -109,6 +110,9 @@ type PartnerSnapshot struct {
 type PartnerRepository interface {
 	PartnerGroupCatalog(ctx context.Context, ownerID int64) (*PartnerGroupCatalog, error)
 	StorePartnerGroups(ctx context.Context, ownerID int64, rows []PartnerGroupRow) error
+	ListBalanceCodes(ctx context.Context, ownerID int64, batchID int64, offset, limit int) ([]PartnerBalanceCode, int64, error)
+	VoidBalanceCodes(ctx context.Context, ownerID int64, ids []int64) (int64, error)
+	ListWalletEntries(ctx context.Context, ownerID int64, offset, limit int) ([]PartnerWalletEntry, int64, error)
 	ListInvitations(ctx context.Context, ownerID int64, offset, limit int) ([]PartnerInvitation, int64, error)
 	VoidInvitations(ctx context.Context, ownerID int64, ids []int64) (int64, error)
 	Directory(ctx context.Context, query PartnerDirectoryQuery) (*PartnerDirectory, error)

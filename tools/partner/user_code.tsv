@@ -153,8 +153,8 @@ sql	internal/repository/ops_repo_error_records.go	buildOpsErrorRecordsQuery	d665
 sql	internal/repository/partner_management.go	partnerRepository.Directory	cbf48f2af0cd	两边	主站管理员看主站站长及各站客户数
 sql	internal/repository/partner_management.go	partnerRepository.ListCustomers	e40bd2053cb2	只分站	按站号和站长归属查询客户，主管理员可指定站号
 sql	internal/repository/partner_management.go	partnerRepository.SetCustomerState	5c254c352c10	只分站	仅按授权站点和客户编号改变状态
-sql	internal/repository/partner_repo.go	partnerRepository.FindSiteByHost	7cfe0dc827af	只主站	按登记地址找分站及主站站长状态，公开资料只读取本站
-sql	internal/repository/partner_repo.go	partnerRepository.OwnerSnapshot	f6388cb2b468	只主站	主站认证账户核对开站资格，按主站账号定位站长
+sql	internal/repository/partner_repo.go	partnerRepository.FindSiteByHost	5c1dc1d04d19	只主站	按登记地址找分站及主站站长状态，公开资料只读取本站
+sql	internal/repository/partner_repo.go	partnerRepository.OwnerSnapshot	83f00be725a4	只主站	主站认证账户核对开站资格，按主站账号定位站长
 sql	internal/repository/partner_user.go	checkPartnerOwnerEmail	a6a794f56580	两边	只核对当前站的主站站长身份，锁定后再检查客户邮箱
 sql	internal/repository/partner_user.go	createPartnerCustomer	63a7551ea902	只分站	注册时直接写入当前站号和独立账号，同时记注册记录
 sql	internal/repository/plugin_user_creation_repo.go	pluginUserCreationRepository.List	330a3a5d2093	只主站	插件只能看到主站新用户
@@ -190,3 +190,5 @@ sql	internal/repository/video_relay_tracker.go	lockVideoRelayBillingSources	27ed
 sql	internal/repository/video_relay_tracker.go	refundDeletedVideoRelayUser	f5fc3ed6d2b1	两边	视频任务扣费和退款；任务里要写明站号和价格
 sql	internal/repository/video_relay_tracker.go	videoRelayRepository.ListAdmin	1c59e1e90086	两边	管理后台看全部，要显示是哪个站的
 sql	internal/setup/setup.go	bootstrapAdminUser	327fa3470d45	系统	只处理管理员账号
+migration	migrations/289_partner_wallet.sql	-	9dc2736b3668	只分站	站长账户外键和经营流水，客户余额沿用本站用户
+sql	internal/repository/partner_wallet.go	redeemCodeRepository.ApplyPartnerCode	99d81dea654d	只分站	阶段 3，核对站长与经营钱包，核销时同时核对站点、码用途和客户归属

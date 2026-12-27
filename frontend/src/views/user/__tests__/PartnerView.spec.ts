@@ -1,13 +1,13 @@
 import { describe, it, vi, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import PartnerView from '../PartnerView.vue'
-import { getWorkspace, saveBrand, listInvitations, issueInvitations, voidInvitations } from '@/api/partner'
+import { issueBalanceCodes, listBalanceCodes, exportBalanceCodes, redeemPartnerStock, listWalletEntries, getWorkspace, saveBrand, listInvitations, issueInvitations, voidInvitations } from '@/api/partner'
 import type { PartnerSite, PartnerWorkspace } from '@/api/partner'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copied: false, copyToClipboard: vi.fn() }) }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
-vi.mock('@/api/partner', () => ({ getWorkspace: vi.fn(), saveBrand: vi.fn(), listInvitations: vi.fn(), issueInvitations: vi.fn(), voidInvitations: vi.fn() }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn(), showWarning: vi.fn() }) }))
+vi.mock('@/api/partner', () => ({ getWorkspace: vi.fn(), issueBalanceCodes: vi.fn(), listBalanceCodes: vi.fn(), exportBalanceCodes: vi.fn(), listWalletEntries: vi.fn().mockResolvedValue({ items: [], pages: 1 }), redeemPartnerStock: vi.fn(), saveBrand: vi.fn(), listInvitations: vi.fn(), issueInvitations: vi.fn(), voidInvitations: vi.fn() }))
 vi.mock('@/features/partner/components/PartnerRecords.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/features/partner/components/PartnerRegistrationEditor.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/utils/apiError', () => ({ extractApiErrorMessage: (err: Error) => err.message }))
@@ -49,7 +49,7 @@ describe('partner workspace', () => {
     finish({ ...progress, site })
     await flushPromises()
     expect(wrapper.get('a[target="_blank"]').attributes('href')).toContain('partner-3.localhost')
-    expect(wrapper.findAll('nav button').map(b => b.text())).toEqual(['partner.home', 'partner.settings', 'partner.wallet', 'partner.admin.groups', 'partner.admin.registration', 'partner.admin.invitations', 'partner.admin.customers', 'partner.admin.events'])
+    expect(wrapper.findAll('nav button').map(b => b.text())).toEqual(['partner.home', 'partner.settings', 'partner.wallet', 'partner.admin.codes', 'partner.admin.groups', 'partner.admin.registration', 'partner.admin.invitations', 'partner.admin.customers', 'partner.admin.events'])
     expect(wrapper.find('a[href="/purchase"]').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -125,7 +125,7 @@ describe('partner workspace', () => {
     }
   })
 
-  it('opens the same named wallet from either entry and never submits a personal code in preview', async () => {
+  it('opens the same operating wallet from both entries without navigating to personal redemption', async () => {
     vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site })
     const page = mount(PartnerView)
     await flushPromises()
@@ -133,15 +133,72 @@ describe('partner workspace', () => {
     const tab = page.findAll('nav button').find(b => b.text() === 'partner.wallet')!
     expect(tab.attributes('aria-pressed')).toBe('true')
     const preview = page.get('[data-testid="site-wallet"]')
-    expect(preview.find('fieldset[disabled]').exists()).toBe(true)
+    await flushPromises()
+    expect(preview.find('form input').exists()).toBe(true)
     expect(preview.find('a[href="/redeem"]').exists()).toBe(false)
     const result = preview.html()
     await page.get('nav button').trigger('click')
     expect(page.find('[data-testid="site-wallet"]').exists()).toBe(false)
     await tab.trigger('click')
+    await flushPromises()
     expect(page.get('[data-testid="site-wallet"]').html()).toEqual(result)
     expect(getWorkspace).toHaveBeenCalledTimes(1)
     page.unmount()
+  })
+
+  it('issues a batch with the selected amount and exports just that batch from its row', async () => {
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site: { ...site } })
+    const code = {
+      id: 31, batch_id: 17, code: 'test-batch-credit', value: 25, status: 'unused',
+      created_at: '2026-12-27T01:00:00Z', used_by: null, used_at: null
+    }
+    vi.mocked(listBalanceCodes).mockResolvedValueOnce({ items: [], pages: 1 })
+      .mockResolvedValueOnce({ items: [code], pages: 1 })
+    vi.mocked(issueBalanceCodes).mockResolvedValueOnce([code])
+    vi.mocked(exportBalanceCodes).mockResolvedValueOnce([])
+    const w = mount(PartnerView)
+    await flushPromises()
+    await w.findAll('nav button').find(btn => btn.text() === 'partner.admin.codes')!.trigger('click')
+    await flushPromises()
+    const inputs = w.findAll('input[type=number]')
+    await inputs[0].setValue('25')
+    await inputs[1].setValue('1')
+    await w.get('section form').trigger('submit')
+    await flushPromises()
+    expect(issueBalanceCodes).toHaveBeenCalledWith(1, 25)
+    expect(w.get('textarea').element.value).toBe('test-batch-credit')
+    await w.get('li button').trigger('click')
+    await flushPromises()
+    expect(exportBalanceCodes).toHaveBeenCalledWith(17)
+    w.unmount()
+  })
+
+  it('credits the site wallet and reads back the transaction while keeping the personal user untouched', async () => {
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site: { ...site, wallet_balance: 5 } })
+    const w = mount(PartnerView)
+    await flushPromises()
+    await w.get('[data-testid="wallet-shortcut"]').trigger('click')
+    await flushPromises()
+    vi.mocked(redeemPartnerStock).mockRejectedValueOnce(new Error('Wrong wallet'))
+    await w.get('[data-testid="site-wallet"] input').setValue('synthetic-personal-code')
+    await w.get('[data-testid="site-wallet"] form').trigger('submit')
+    await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain('Wrong wallet')
+    expect(w.get('[data-testid="site-wallet"]').text()).toContain('¥5')
+    vi.mocked(redeemPartnerStock).mockResolvedValueOnce({ amount: 100, balance: 105 })
+    vi.mocked(listWalletEntries).mockResolvedValueOnce({ items: [{
+      id: 1, code_id: 92, kind: 'partner_stock', created_at: '2026-12-27T02:00:00Z', amount: 100, balance_after: 105
+    }], pages: 1 })
+    await w.get('[data-testid="site-wallet"] input').setValue('synthetic-stock-code')
+    await w.get('[data-testid="site-wallet"] form').trigger('submit')
+    await flushPromises()
+    expect(redeemPartnerStock).toHaveBeenLastCalledWith('synthetic-stock-code')
+    expect(w.get('tbody tr').text()).toContain('#92')
+    expect(w.get('tbody tr').text()).toContain('+100')
+    expect(w.get('tbody tr').text()).toContain('105')
+    await w.get('nav button').trigger('click')
+    expect(w.text()).toContain('¥105')
+    w.unmount()
   })
 
   it('keeps site creation off when the switch is disabled', async () => {
