@@ -279,7 +279,7 @@ func (s *ModelPlazaService) plazaBillingNames(ctx context.Context, g *Group, a *
 	// account-mapped BillingModel. One row must agree across both APIs.
 	if a.IsGrok() && xai.IsGrokTextResponsesModelID(upstream) && bill == mapping.MappedModel &&
 		mapping.BillingModelSource != BillingModelSourceRequested &&
-		!(mapping.BillingModelSource == BillingModelSourceChannelMapped && mapping.MappedModel != id) {
+		(mapping.BillingModelSource != BillingModelSourceChannelMapped || mapping.MappedModel == id) {
 		return []string{bill, upstream}
 	}
 	return []string{bill}

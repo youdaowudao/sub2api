@@ -131,13 +131,15 @@ func TestPlazaAccountPriceAgreement(t *testing.T) {
 		return Account{Type: AccountTypeAPIKey, Platform: g.Platform, Credentials: map[string]any{"model_mapping": map[string]any{"gpt-5.4": dest}}}
 	}
 	svc := newPlazaServiceWithBilling(nil, []Group{g}, nil, newStubPricingServiceFromMap(map[string]*LiteLLMModelPricing{
-		"gpt-5.4": {Mode: "chat", InputCostPerToken: 2.5e-6, OutputCostPerToken: 15e-6},
-		"gpt-5.5": {Mode: "chat", InputCostPerToken: 5e-6, OutputCostPerToken: 30e-6},
-		"gpt-5.6": {Mode: "chat", InputCostPerToken: 5e-6, OutputCostPerToken: 30e-6},
+		"gpt-5.4":       {Mode: "chat", InputCostPerToken: 2.5e-6, OutputCostPerToken: 15e-6},
+		"gpt-5.5":       {Mode: "chat", InputCostPerToken: 5e-6, OutputCostPerToken: 30e-6},
+		"gpt-5.5-codex": {Mode: "chat", InputCostPerToken: 5e-6, OutputCostPerToken: 30e-6},
+		"gpt-5.6":       {Mode: "chat", InputCostPerToken: 5e-6, OutputCostPerToken: 30e-6},
 	}))
 	r := &plazaCatalogRepo{stubGroupRepoForAvailable: &stubGroupRepoForAvailable{activeGroups: []Group{g}}}
 	svc.groupRepo = r
 	quote := func(accounts ...Account) *ChannelModelPricing {
+		t.Helper()
 		r.accounts = map[int64][]Account{10: accounts}
 		out, err := svc.ListGroups(context.Background())
 		require.NoError(t, err)
@@ -146,11 +148,17 @@ func TestPlazaAccountPriceAgreement(t *testing.T) {
 		require.Equal(t, "gpt-5.4", out[0].Models[0].Name)
 		return out[0].Models[0].Pricing
 	}
-	for _, p := range []*ChannelModelPricing{quote(account("gpt-5.5")), quote(account("gpt-5.5"), account("gpt-5.6"))} {
+	for _, p := range []*ChannelModelPricing{quote(account("gpt-5.5")), quote(account("gpt-5.5"), account("gpt-5.5-codex"))} {
 		require.NotNil(t, p)
 		require.NotNil(t, p.InputPrice)
 		require.InDelta(t, 5e-6, *p.InputPrice, 1e-12)
 	}
+	// GPT-5.6 has the same input and output rates here, but its cache writes cost more.
+	gpt56 := quote(account("gpt-5.6"))
+	require.NotNil(t, gpt56)
+	require.NotNil(t, gpt56.CacheWritePrice)
+	require.InDelta(t, 6.25e-6, *gpt56.CacheWritePrice, 1e-12)
+	require.Nil(t, quote(account("gpt-5.5"), account("gpt-5.6")))
 	require.Nil(t, quote(account("gpt-5.5"), account("gpt-5.4")))
 }
 

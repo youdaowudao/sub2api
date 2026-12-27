@@ -41,7 +41,7 @@ func (r *groupRepository) ListPlazaModels(ctx context.Context, ids []int64) (map
 	if err != nil {
 		return nil, nil, fmt.Errorf("read plaza model settings: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var gid int64
 		var a service.Account
