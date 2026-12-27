@@ -224,11 +224,12 @@ type APIKeyAuthCacheInvalidator interface {
 
 // CreateAPIKeyRequest 创建API Key请求
 type CreateAPIKeyRequest struct {
-	Name        string   `json:"name"`
-	GroupID     *int64   `json:"group_id"`
-	CustomKey   *string  `json:"custom_key"`   // 可选的自定义key
-	IPWhitelist []string `json:"ip_whitelist"` // IP 白名单
-	IPBlacklist []string `json:"ip_blacklist"` // IP 黑名单
+	AssistantApp string   `json:"assistant_app,omitempty"`
+	Name         string   `json:"name"`
+	GroupID      *int64   `json:"group_id"`
+	CustomKey    *string  `json:"custom_key"`   // 可选的自定义key
+	IPWhitelist  []string `json:"ip_whitelist"` // IP 白名单
+	IPBlacklist  []string `json:"ip_blacklist"` // IP 黑名单
 
 	// Quota fields
 	Quota         float64 `json:"quota"`           // Quota limit in USD (0 = unlimited)
@@ -533,6 +534,9 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		// These sites sell per-group tariffs. An unbound key has no site quote.
 		return nil, ErrGroupNotAllowed
 	}
+	if req.AssistantApp != "" && (req.GroupID == nil || (req.AssistantApp != "codex" && req.AssistantApp != "image")) {
+		return nil, ErrGroupNotAllowed
+	}
 	var chosen *Group
 	if req.GroupID != nil {
 		group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
@@ -541,7 +545,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		}
 
 		// 检查用户是否可以绑定该分组
-		if !s.canUserBindGroup(ctx, user, group) {
+		if !s.canUserBindGroup(ctx, user, group) || (req.AssistantApp != "" && (!group.IsActive() || !canConnectApp(req.AssistantApp, group))) {
 			return nil, ErrGroupNotAllowed
 		}
 		if PartnerSiteID(ctx) != 0 {
@@ -595,18 +599,19 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 
 	// 创建API Key记录
 	apiKey := &APIKey{
-		UserID:      userID,
-		Key:         key,
-		Name:        html.EscapeString(req.Name),
-		GroupID:     req.GroupID,
-		Status:      StatusActive,
-		IPWhitelist: req.IPWhitelist,
-		IPBlacklist: req.IPBlacklist,
-		Quota:       req.Quota,
-		QuotaUsed:   0,
-		RateLimit5h: req.RateLimit5h,
-		RateLimit1d: req.RateLimit1d,
-		RateLimit7d: req.RateLimit7d,
+		AssistantApp: req.AssistantApp,
+		UserID:       userID,
+		Key:          key,
+		Name:         html.EscapeString(req.Name),
+		GroupID:      req.GroupID,
+		Status:       StatusActive,
+		IPWhitelist:  req.IPWhitelist,
+		IPBlacklist:  req.IPBlacklist,
+		Quota:        req.Quota,
+		QuotaUsed:    0,
+		RateLimit5h:  req.RateLimit5h,
+		RateLimit1d:  req.RateLimit1d,
+		RateLimit7d:  req.RateLimit7d,
 	}
 
 	// Set expiration time if specified
@@ -1128,6 +1133,23 @@ func (s *APIKeyService) GetBillingGroupInfo(ctx context.Context, groupID int64, 
 // - 标准类型分组：公开的（非专属）或用户被明确允许的
 // - 订阅类型分组：用户有有效订阅的
 func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([]Group, error) {
+	return s.availableGroups(ctx, userID, s.groupRepo.ListActive)
+}
+
+// Keep availability checks identical to the normal binding menu. Only a
+// repository that supports this customer projection can replace its loader.
+func (s *APIKeyService) GetAssistantGroups(ctx context.Context, userID int64) ([]Group, error) {
+	if reader, ok := s.groupRepo.(interface {
+		ListActiveForAssistant(context.Context, int64) ([]Group, error)
+	}); ok {
+		return s.availableGroups(ctx, userID, func(ctx context.Context) ([]Group, error) {
+			return reader.ListActiveForAssistant(ctx, userID)
+		})
+	}
+	return s.GetAvailableGroups(ctx, userID)
+}
+
+func (s *APIKeyService) availableGroups(ctx context.Context, userID int64, load func(context.Context) ([]Group, error)) ([]Group, error) {
 	// 获取用户信息
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
@@ -1135,7 +1157,7 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 	}
 
 	// 获取所有活跃分组
-	allGroups, err := s.groupRepo.ListActive(ctx)
+	allGroups, err := load(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}

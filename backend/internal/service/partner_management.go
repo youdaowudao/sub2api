@@ -20,15 +20,16 @@ type PartnerDirectory struct {
 }
 
 type PartnerSummary struct {
-	ID          int64     `json:"id"`
-	OwnerID     int64     `json:"owner_id"`
-	Email       string    `json:"email"`
-	Host        string    `json:"host"`
-	Name        string    `json:"name"`
-	State       string    `json:"state"`
-	PauseReason string    `json:"pause_reason"`
-	Customers   int64     `json:"customers"`
-	CreatedAt   time.Time `json:"created_at"`
+	Requested   *SiteAddresses `json:"requested_addresses,omitempty"`
+	ID          int64          `json:"id"`
+	OwnerID     int64          `json:"owner_id"`
+	Email       string         `json:"email"`
+	Host        string         `json:"host"`
+	Name        string         `json:"name"`
+	State       string         `json:"state"`
+	PauseReason string         `json:"pause_reason"`
+	Customers   int64          `json:"customers"`
+	CreatedAt   time.Time      `json:"created_at"`
 }
 
 // Handlers derive this scope from the authenticated user and the route group.

@@ -23,7 +23,8 @@ export function toolAddress(template?: string, host = window.location.hostname) 
 }
 
 // The shell receives one literal argument. Site settings never supply executable text.
-export function helperInstallCommand(template?: string, host?: string) {
+export function helperInstallCommand(template?: string, host?: string, unix = false) {
   const address = toolAddress(template, host)
+  if (unix && address) return "curl -fsS '" + address.replace(/'/g, "'\\''") + "' | bash"
   return address ? "irm '" + address.replace(/'/g, "''") + "' | iex" : ''
 }

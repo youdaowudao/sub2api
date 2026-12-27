@@ -15,6 +15,12 @@
               <div class="min-w-0 space-y-1 break-words">
                 <p class="font-medium">#{{ item.id }} · {{ item.name || item.host }}</p>
                 <p class="text-sm text-gray-500">{{ item.host }} · {{ t('partner.admin.owner') }} #{{ item.owner_id }} · {{ item.email }}</p>
+                <p v-if="item.requested_addresses?.web?.length" class="break-all text-sm">
+                  {{ t('partner.requested') }} #{{ item.id }} · {{ item.requested_addresses.web.join(' · ') }}
+                  <span v-if="item.requested_addresses.api?.length"> · API {{ item.requested_addresses.api.join(' · ') }}</span>
+
+                  <button type="button" class="btn btn-secondary btn-sm" @click="review(item)">{{ t('partner.reviewRequest') }}</button>
+                </p>
                 <p class="text-sm">{{ t(item.state === 'active' ? 'partner.active' : 'partner.paused') }} · {{ t('partner.admin.customerCount') }} {{ item.customers }}</p>
                 <p v-if="item.pause_reason" class="max-w-xl break-all text-sm">{{ item.pause_reason }}</p>
               </div>
@@ -54,6 +60,18 @@ import { getPartnerDirectory, setPartnerState, type PartnerDirectory, type Partn
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
+function review(item: PartnerSummary) {
+  const addresses = item.requested_addresses
+  if (!addresses?.web?.length) return
+  try {
+    sessionStorage.setItem('partner-review', JSON.stringify({
+      id: String(item.id), name: item.name || item.host, web: addresses.web, api: addresses.api ?? []
+    }))
+    window.location.assign('/admin/settings#tool-directory')
+  } catch {
+    appStore.showError(t('partner.loadFailed'))
+  }
+}
 const appStore = useAppStore()
 const modes = ['customers', 'finance', 'events'] as const
 const site = ref<PartnerSummary>()

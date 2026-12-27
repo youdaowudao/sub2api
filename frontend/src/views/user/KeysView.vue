@@ -406,9 +406,13 @@
             <!-- 一行操作：一键导入（双行字，强调色）+ 手动配置 + 导入到 CC Switch + 编辑 + 删除 -->
             <div data-tour="key-actions" class="flex items-stretch">
               <!-- 没有可导入目标的行保留同宽空位，各行按钮对齐 -->
-              <div class="mr-0.5 flex w-[4.75rem] flex-none items-center">
+              <div :class="appStore.cachedPublicSettings?.tool_site_id ? 'w-[6.25rem]' : 'w-[4.75rem]'" class="mr-0.5 flex flex-none items-center">
+                <div v-if="canImportKey(row) && appStore.cachedPublicSettings?.tool_site_id" class="grid w-full grid-cols-1 gap-1">
+                  <CodexImportButton v-for="target in siteImportApps(row.group)" :key="target"
+                    :api-key="row" :app="target" stacked data-tour="key-codex" />
+                </div>
                 <CodexImportButton
-                  v-if="canImportKey(row)"
+                  v-else-if="canImportKey(row)"
                   :api-key="row"
                   :app="importAppForGroup(row.group, publicSettings?.quick_import_image_group_id) ?? undefined"
                   stacked
@@ -417,7 +421,7 @@
               </div>
                 <button
                   data-tour="key-use"
-                  :title="publicSettings?.partner_customer ? t('keys.partnerImportUnavailable') : undefined"
+                  :title="publicSettings?.partner_customer && !publicSettings.tool_site_id ? t('keys.partnerImportUnavailable') : undefined"
                   @click="openUseKeyModal(row)"
                   class="key-action hover:bg-green-50 hover:text-green-600 dark:hover:bg-green-900/20 dark:hover:text-green-400"
                 >
@@ -1328,7 +1332,7 @@ import {
   type CcSwitchClientType
 } from '@/utils/ccswitchImport'
 import CodexImportButton from '@/features/brand/components/CodexImportButton.vue'
-import { canQuickImport, importAppForGroup } from '@/features/brand/config'
+import { canQuickImport, importAppForGroup, siteImportApps } from '@/features/brand/config'
 
 // Helper to format date for datetime-local input
 const formatDateTimeLocal = (isoDate: string): string => {
@@ -1457,6 +1461,7 @@ const hasUsedImport = useQuickImportUsage(accountId, computed(() => hasUsedQuick
 const importReminder = computed(() => `${t('keys.importDesktopOnly')} ${t('keys.importOpenAssistantFirst')}`)
 
 function canImportKey(key: ApiKey) {
+  if (appStore.cachedPublicSettings?.tool_site_id) return siteImportApps(key.group).length > 0 && isImportableKey(key)
   if (appStore.cachedPublicSettings?.partner_customer || publicSettings.value?.partner_customer) return false
   return canQuickImport(key.group, publicSettings.value?.quick_import_image_group_id) && isImportableKey(key)
 }

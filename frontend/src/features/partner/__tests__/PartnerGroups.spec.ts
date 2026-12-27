@@ -107,3 +107,75 @@ it('shows the tracked manual rate and lets the owner restore the original number
     wrapper.unmount()
   }
 })
+
+it('shows the sole fallback without editing the stored choice, then lets the owner assign both purposes', async () => {
+  vi.mocked(getPartnerGroups).mockResolvedValueOnce({
+    groups: [
+      { ...row, platform: 'openai', allow_image_generation: true },
+      { ...row, platform: 'openai', group_id: 7, display_name: 'Retired', enabled: false }
+    ], assistant_groups: { codex: 7 }
+  })
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.get('[data-testid="effective-codex"]').text()).toContain('Basic')
+  expect(wrapper.get('[data-testid="effective-image"]').text()).toContain('Basic')
+  expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeDefined()
+  await wrapper.get('[data-testid="assign-codex"]').setValue('5')
+  await wrapper.get('[data-testid="assign-image"]').setValue('5')
+  expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeUndefined()
+  expect(savePartnerGroups).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it('uses the independent image price and previews a replacement even when only visibility changes', async () => {
+  const dual = { ...row, platform: 'openai', allow_image_generation: true,
+    image_rate_independent: true, image_rate_multiplier: 2 }
+  vi.mocked(getPartnerGroups).mockResolvedValueOnce({
+    groups: [dual, { ...dual, group_id: 7, display_name: 'Second', image_rate_multiplier: 1 }],
+    assistant_groups: { codex: 5 }
+  })
+  const view = render()
+  try {
+    await flushPromises()
+    expect(view.get('[data-testid="assign-image"]').text()).toContain('Basic · ×2.4')
+    expect(view.get('[data-testid="effective-image"]').text()).toContain('Basic ×2.4')
+    await view.get('article input[type="number"]').setValue('2')
+    await view.get('[data-testid="assign-codex"]').setValue('0')
+    expect(view.get('[data-testid="effective-codex"]').text()).toContain('Second')
+    await view.get('[data-testid="assign-codex"]').setValue('5')
+    view.findAllComponents({ name: 'Toggle' })[0].vm.$emit('update:modelValue', false)
+    await view.get('form').trigger('submit')
+    const items = view.findAll('[role=dialog] li').map(item => item.text())
+    expect(items.some(item => item.includes('Codex') && item.includes('Basic') && item.includes('Second'))).toBe(true)
+    expect(items.some(item => item.includes('Basic ×2.4') && item.includes('Second ×1.2'))).toBe(true)
+  } finally {
+    view.unmount()
+  }
+})
+
+it('retains unchanged rows in the next preview after saving targets alone', async () => {
+  const base = { ...row, platform: 'openai', allow_image_generation: true }
+  vi.mocked(getPartnerGroups).mockResolvedValueOnce({
+    groups: [base, { ...base, group_id: 7, display_name: 'Reserve', position: 2 }],
+    assistant_groups: {}
+  })
+  vi.mocked(savePartnerGroups).mockResolvedValueOnce([])
+  const view = render()
+  try {
+    await flushPromises()
+    await view.get('[data-testid="assign-codex"]').setValue('5')
+    await view.get('form').trigger('submit')
+    await view.get('[role=dialog] footer button:last-child').trigger('click')
+    await flushPromises()
+    expect(savePartnerGroups).toHaveBeenCalledWith([], expect.objectContaining({ next: expect.objectContaining({ codex: 5 }) }))
+    await view.get('[data-testid="assign-image"]').setValue('7')
+    await view.get('form').trigger('submit')
+    const changes = view.findAll('[role=dialog] li')
+    expect(changes).toHaveLength(1)
+    expect(changes[0].text()).toContain('Basic')
+    expect(changes[0].text()).toContain('Reserve')
+    expect(changes[0].text()).not.toContain('Codex')
+  } finally {
+    view.unmount()
+  }
+})

@@ -53,7 +53,7 @@ func (r *partnerRepository) OwnerSnapshot(ctx context.Context, ownerID int64, lo
 	}
 	const query = `SELECT u.created_at,now(),
  COALESCE((SELECT jsonb_object_agg(key,value) FROM settings WHERE key IN (SELECT jsonb_array_elements_text($2::jsonb))), '{}'::jsonb),
- COALESCE((to_jsonb(s)-'registration'-'owner_id'-'brand') || jsonb_build_object('wallet_balance',COALESCE((SELECT balance FROM partner_wallets WHERE site_id=s.id),0),'site_brand',s.brand,'host',COALESCE(d.hostname,'')),'null'::jsonb)
+ COALESCE((to_jsonb(s)-'registration'-'owner_id'-'brand'-'assistant_groups') || jsonb_build_object('wallet_balance',COALESCE((SELECT balance FROM partner_wallets WHERE site_id=s.id),0),'site_brand',s.brand,'host',COALESCE(d.hostname,'')),'null'::jsonb)
  FROM users u LEFT JOIN partner_sites s ON s.owner_id=u.id
  LEFT JOIN partner_domains d ON d.site_id=s.id AND d.active
  WHERE u.id=$1 AND u.partner_site_id IS NULL AND u.deleted_at IS NULL AND u.status='active'`
@@ -120,36 +120,40 @@ func (r *partnerRepository) CreateSite(ctx context.Context, ownerID int64, reaso
  INSERT INTO partner_events(site_id,actor_id,action,after_data,client_ip)
  SELECT site.id,$1,'create',jsonb_build_object('opened_by',site.opened_by),NULLIF($4,'')::inet FROM site JOIN candidate USING(id)
  )
- SELECT (to_jsonb(site)-'owner_id'-'registration'-'brand') ||
+ SELECT (to_jsonb(site)-'owner_id'-'registration'-'brand'-'assistant_groups') ||
  jsonb_build_object('host',COALESCE((SELECT hostname FROM address),'partner-'||site.id||'.localhost'),'site_brand',site.brand)
  FROM site`
 	return readPartnerSite(ctx, clientFromContext(ctx, r.client), query, ownerID, reason, string(metadata), service.PartnerClientIP(ctx))
 }
 
-func (r *partnerRepository) UpdateBrand(ctx context.Context, ownerID int64, name, logo string, brand *service.SiteBrand, online *bool) (*service.PartnerSite, error) {
+func (r *partnerRepository) UpdateBrand(ctx context.Context, ownerID int64, name, logo string, brand *service.SiteBrand, online *bool, requested *service.SiteAddresses) (*service.PartnerSite, error) {
+	pending, err := json.Marshal(requested)
+	if err != nil {
+		return nil, err
+	}
 	data, err := json.Marshal(brand)
 	if err != nil {
 		return nil, err
 	}
 	const query = `WITH previous AS (
- SELECT id,name,logo,brand,online_payment FROM partner_sites WHERE owner_id=$1 FOR UPDATE
+ SELECT id,name,logo,brand,online_payment,requested_addresses FROM partner_sites WHERE owner_id=$1 FOR UPDATE
  ), site AS (
- UPDATE partner_sites s SET name=$2,logo=$3,brand=$4::jsonb,online_payment=COALESCE($6::boolean,s.online_payment), updated_at=now()
+ UPDATE partner_sites s SET name=$2,logo=$3,brand=$4::jsonb, online_payment=COALESCE($7::boolean,s.online_payment), requested_addresses=COALESCE(NULLIF($6::jsonb,'null'::jsonb),s.requested_addresses), updated_at=now()
  FROM previous p WHERE s.id=p.id
- RETURNING s.*,jsonb_build_object('name',p.name,'logo',p.logo,'brand',p.brand,'online_payment',p.online_payment) AS old
+ RETURNING s.*,jsonb_build_object('name',p.name,'logo',p.logo,'brand',p.brand,'online_payment',p.online_payment,'addresses',p.requested_addresses) AS old
  ), event AS (
  INSERT INTO partner_events(site_id,actor_id,action,before_data,after_data,client_ip)
- SELECT id,$1,'brand',old,jsonb_build_object('name',name,'logo',logo,'brand',brand,'online_payment',online_payment),NULLIF($5,'')::inet FROM site
- WHERE old IS DISTINCT FROM jsonb_build_object('name',name,'logo',logo,'brand',brand,'online_payment',online_payment)
+ SELECT id,$1,'brand',old,jsonb_build_object('name',name,'logo',logo,'brand',brand,'online_payment',online_payment,'addresses',requested_addresses),NULLIF($5,'')::inet FROM site
+ WHERE old IS DISTINCT FROM jsonb_build_object('name',name,'logo',logo,'brand',brand,'online_payment',online_payment,'addresses',requested_addresses)
  )
- SELECT (to_jsonb(site)-'owner_id'-'registration'-'brand'-'old') ||
+ SELECT (to_jsonb(site)-'owner_id'-'registration'-'brand'-'assistant_groups'-'old') ||
  jsonb_build_object('host',COALESCE(d.hostname,''),'site_brand',site.brand)
  FROM site LEFT JOIN partner_domains d ON d.site_id=site.id AND d.active`
-	return readPartnerSite(ctx, r.client, query, ownerID, name, logo, string(data), service.PartnerClientIP(ctx), online)
+	return readPartnerSite(ctx, r.client, query, ownerID, name, logo, string(data), service.PartnerClientIP(ctx), string(pending), online)
 }
 
 func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*service.PartnerHost, error) {
-	const query = `SELECT s.id,s.owner_id,u.email, s.name,s.logo,d.hostname,s.brand,s.registration,
+	const query = `SELECT s.id,s.owner_id,u.email, s.name,s.logo,d.hostname,s.brand,s.registration,s.assistant_groups,
     s.online_payment,
         s.state='active' AND d.active AND u.status='active' AND u.partner_site_id IS NULL AND u.deleted_at IS NULL,
         COALESCE((SELECT id FROM partner_events WHERE site_id=s.id AND action='groups' ORDER BY id DESC LIMIT 1),0),
@@ -159,10 +163,10 @@ func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*s
         JOIN users u ON u.id=s.owner_id
         WHERE d.hostname=$1`
 	var site service.PartnerHost
-	var brand, registration []byte
+	var brand, registration, assistant []byte
 	var policy string
 	var allowed bool
-	err := scanSingleRow(ctx, r.client, query, []any{host, service.SettingKeyPartnerPolicy}, &site.ID, &site.OwnerID, &site.OwnerEmail, &site.Name, &site.Logo, &site.Host, &brand, &registration, &site.OnlinePayment, &allowed, &site.PriceRevision, &policy)
+	err := scanSingleRow(ctx, r.client, query, []any{host, service.SettingKeyPartnerPolicy}, &site.ID, &site.OwnerID, &site.OwnerEmail, &site.Name, &site.Logo, &site.Host, &brand, &registration, &assistant, &site.OnlinePayment, &allowed, &site.PriceRevision, &policy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrPartnerSiteNotFound
 	}
@@ -170,6 +174,19 @@ func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*s
 		return nil, err
 	}
 	policyValue := service.ParsePartnerPolicy(policy)
+	if err = json.Unmarshal(assistant, &site.AssistantGroups); err != nil {
+		return nil, err
+	}
+	for _, d := range policyValue.VerifiedSites {
+		if d.SiteID == strconv.FormatInt(site.ID, 10) && len(d.Web) > 0 {
+			site.ToolProfile = &service.ToolSite{SiteID: d.SiteID, WebOrigin: d.Web[0], WebOrigins: d.Web, APIOrigins: d.API}
+			if len(d.API) == 0 {
+				site.ToolProfile.APIOrigins = []string{d.Web[0]}
+			}
+			site.ToolProfile.APIOrigin = site.ToolProfile.APIOrigins[0]
+			break
+		}
+	}
 	site.GroupOffers = policyValue.GroupOffers
 	site.Enabled = allowed && policyValue.Enabled
 	site.OnlinePayment = site.OnlinePayment && policyValue.CollectionEnabled

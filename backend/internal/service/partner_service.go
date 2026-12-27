@@ -28,6 +28,9 @@ func PartnerClientIP(ctx context.Context) string {
 
 // ToolDownloads belongs to the platform. Only the script URL is used on customer pages.
 type ToolDownloads struct {
+	HelperUnix   string `json:"helper_unix,omitempty"`
+	ImageScript  string `json:"image_script,omitempty"`
+	ImageUnix    string `json:"image_unix,omitempty"`
 	Windows      string `json:"windows,omitempty"`
 	Mac          string `json:"mac,omitempty"`
 	ImageWindows string `json:"image_windows,omitempty"`
@@ -44,6 +47,7 @@ func (tools *ToolDownloads) ScriptURL() string {
 }
 
 type PartnerPolicy struct {
+	VerifiedSites     []VerifiedSite `json:"verified_sites,omitempty"`
 	SettlementHours   *int           `json:"settlement_hours,omitempty"`
 	CollectionEnabled bool           `json:"collection_enabled"`
 	CollectionRate    float64        `json:"collection_rate"`
@@ -61,13 +65,21 @@ func (p PartnerPolicy) Validate() error {
 	if math.IsNaN(p.CollectionRate) || math.IsInf(p.CollectionRate, 0) || p.CollectionRate < 0 || p.CollectionRate >= 100 {
 		return errors.New("partner_policy: collection rate must leave a positive credit")
 	}
+	for i := range p.VerifiedSites {
+		if err := p.VerifiedSites[i].Normalize(); err != nil {
+			return err
+		}
+	}
+	if _, err := buildSiteDirectory(p.VerifiedSites, "", ""); err != nil {
+		return err
+	}
 	for id := range p.GroupOffers {
 		if id < 1 {
 			return errors.New("partner_policy: invalid group ID")
 		}
 	}
 	if tools := p.Tools; tools != nil {
-		for _, address := range []string{tools.Windows, tools.Mac, tools.ImageWindows, tools.ImageMac, tools.HelperScript, tools.CodexScripts} {
+		for _, address := range []string{tools.Windows, tools.Mac, tools.ImageWindows, tools.ImageMac, tools.HelperUnix, tools.ImageScript, tools.ImageUnix, tools.HelperScript, tools.CodexScripts} {
 			address = strings.ReplaceAll(address, "[host]", "example.org")
 			if address != "" && (!strings.HasPrefix(address, "https://") || !validBrandURL(address, false) || strings.ContainsAny(address, "{}[]")) {
 				return errors.New("partner_policy: use an HTTPS tool address")
@@ -90,17 +102,19 @@ func ParsePartnerPolicy(raw string) *PartnerPolicy {
 }
 
 type PartnerSite struct {
-	OnlinePayment bool       `json:"online_payment"`
-	WalletBalance float64    `json:"wallet_balance"`
-	ID            int64      `json:"id"`
-	Name          string     `json:"name"`
-	Logo          string     `json:"logo"`
-	Host          string     `json:"host"`
-	State         string     `json:"state"`
-	Brand         *SiteBrand `json:"site_brand"`
-	OpenedBy      string     `json:"opened_by"`
-	PauseReason   string     `json:"pause_reason"`
-	CreatedAt     time.Time  `json:"created_at"`
+	OnlinePayment bool           `json:"online_payment"`
+	Requested     *SiteAddresses `json:"requested_addresses,omitempty"`
+	Addresses     *SiteAddresses `json:"addresses,omitempty"`
+	WalletBalance float64        `json:"wallet_balance"`
+	ID            int64          `json:"id"`
+	Name          string         `json:"name"`
+	Logo          string         `json:"logo"`
+	Host          string         `json:"host"`
+	State         string         `json:"state"`
+	Brand         *SiteBrand     `json:"site_brand"`
+	OpenedBy      string         `json:"opened_by"`
+	PauseReason   string         `json:"pause_reason"`
+	CreatedAt     time.Time      `json:"created_at"`
 }
 
 type PartnerWorkspace struct {
@@ -126,7 +140,7 @@ type PartnerRepository interface {
 	OwnerTransfer(ctx context.Context, ownerID int64) (*PartnerOwnerTransfer, error)
 	TransferToWallet(ctx context.Context, ownerID, expectedSite int64, amount float64) (*PartnerOwnerTransfer, error)
 	PartnerGroupCatalog(ctx context.Context, ownerID int64) (*PartnerGroupCatalog, error)
-	StorePartnerGroups(ctx context.Context, ownerID int64, rows []PartnerGroupRow) error
+	StorePartnerGroups(ctx context.Context, ownerID int64, rows []PartnerGroupRow, assistant ...*AssistantGroupEdit) error
 	ListBalanceCodes(ctx context.Context, ownerID int64, batchID int64, offset, limit int) ([]PartnerBalanceCode, int64, error)
 	VoidBalanceCodes(ctx context.Context, ownerID int64, ids []int64) (int64, error)
 	ListCustomerReceipts(ctx context.Context, ownerID, customerID int64, offset, limit int) ([]PartnerCustomerReceipt, int64, error)
@@ -144,11 +158,12 @@ type PartnerRepository interface {
 	FindSiteByHost(ctx context.Context, host string) (*PartnerHost, error)
 	OwnerSnapshot(ctx context.Context, ownerID int64, lock bool) (*PartnerSnapshot, error)
 	CreateSite(ctx context.Context, ownerID int64, reason string, defaults map[string]string) (*PartnerSite, error)
-	UpdateBrand(ctx context.Context, ownerID int64, name, logo string, brand *SiteBrand, online *bool) (*PartnerSite, error)
+	UpdateBrand(ctx context.Context, ownerID int64, name, logo string, brand *SiteBrand, online *bool, requested *SiteAddresses) (*PartnerSite, error)
 	InTransaction(ctx context.Context, fn func(context.Context) error) error
 }
 
 type PartnerService struct {
+	ToolDirectory      SiteDirectoryCache
 	financeAuth        *TotpService
 	verificationCipher SecretEncryptor
 	sites              PartnerRepository
@@ -179,6 +194,18 @@ func (s *PartnerService) Workspace(ctx context.Context, ownerID int64, create bo
 		result = &PartnerWorkspace{Site: snapshot.Site, Policy: ParsePartnerPolicy(snapshot.Settings[SettingKeyPartnerPolicy])}
 		// A list of private groups is only for the platform administrator.
 		result.Policy.GroupOffers = nil
+		if snapshot.Site != nil {
+			for _, v := range result.Policy.VerifiedSites {
+				if v.SiteID == strconv.FormatInt(snapshot.Site.ID, 10) {
+					snapshot.Site.Addresses = &v.SiteAddresses
+					break
+				}
+			}
+		}
+		result.Policy.VerifiedSites = nil
+		if snapshot.Site != nil && snapshot.Site.Addresses != nil && len(snapshot.Site.Addresses.Web) > 0 {
+			snapshot.Site.Host = strings.TrimPrefix(snapshot.Site.Addresses.Web[0], "https://")
+		}
 		if snapshot.Site != nil {
 			return nil
 		}
@@ -248,7 +275,7 @@ func (w *PartnerWorkspace) qualification() string {
 	}
 }
 
-func (s *PartnerService) SaveBrand(ctx context.Context, ownerID int64, name, logo string, brand *SiteBrand, collection ...*bool) (*PartnerSite, error) {
+func (s *PartnerService) SaveBrand(ctx context.Context, ownerID int64, name, logo string, brand *SiteBrand, online *bool, requested *SiteAddresses) (*PartnerSite, error) {
 	b, err := NormalizeSiteBrand(brand)
 	if err != nil {
 		return nil, infraerrors.BadRequest("INVALID_SITE_BRAND", err.Error())
@@ -257,9 +284,8 @@ func (s *PartnerService) SaveBrand(ctx context.Context, ownerID int64, name, log
 	if !validBrandURL(logo, true) {
 		return nil, infraerrors.BadRequest("INVALID_SITE_LOGO", "Invalid logo URL")
 	}
-	var online *bool
-	if len(collection) > 0 {
-		online = collection[0]
+	if requested != nil && (requested.Normalize() != nil || len(requested.Web) == 0 && len(requested.API) > 0) {
+		return nil, InvalidPartnerSetting("requested_addresses")
 	}
-	return s.sites.UpdateBrand(ctx, ownerID, strings.TrimSpace(name), logo, b, online)
+	return s.sites.UpdateBrand(ctx, ownerID, strings.TrimSpace(name), logo, b, online, requested)
 }

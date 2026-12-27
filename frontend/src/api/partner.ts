@@ -1,8 +1,10 @@
 import { apiClient } from './client'
-import type { PartnerPolicy, SiteBrand } from '@/types'
+import type { PartnerPolicy, SiteBrand, SiteOrigins } from '@/types'
 
 export interface PartnerSite {
   online_payment?: boolean
+  addresses?: SiteOrigins
+  requested_addresses?: SiteOrigins
   wallet_balance?: number
   id: number
   name: string
@@ -31,7 +33,7 @@ export async function getWorkspace(create = false) {
   return data
 }
 
-export async function saveBrand(form: Pick<PartnerSite, 'name' | 'logo' | 'site_brand' | 'online_payment'>) {
+export async function saveBrand(form: Pick<PartnerSite, 'name' | 'logo' | 'site_brand' | 'requested_addresses' | 'online_payment'>) {
   const { data } = await apiClient.put<PartnerSite>('/user/partner/brand', form)
   return data
 }
@@ -60,6 +62,7 @@ export interface PartnerRegistration {
 }
 
 export interface PartnerSummary {
+  requested_addresses?: SiteOrigins
   id: number
   owner_id: number
   email: string
@@ -171,7 +174,12 @@ export interface PartnerGroupEdit {
   revision: number
 }
 
+export type AssistantTargets = Partial<Record<'codex' | 'image' | 'claude' | 'antigravity', number>>
 export interface PartnerGroupRow extends PartnerGroupEdit {
+  platform?: string
+  image_rate_independent?: boolean
+  image_rate_multiplier?: number
+  allow_image_generation?: boolean
   group_name: string
   reference_rate: string
   sale: string
@@ -181,11 +189,13 @@ export interface PartnerGroupRow extends PartnerGroupEdit {
 }
 
 export async function getPartnerGroups() {
-  return (await apiClient.get<{ groups: PartnerGroupRow[] }>('/user/partner/groups')).data
+  return (await apiClient.get<{ groups: PartnerGroupRow[]; assistant_groups?: AssistantTargets }>('/user/partner/groups')).data
 }
 
-export async function savePartnerGroups(groups: PartnerGroupEdit[]) {
-  return (await apiClient.put<PartnerGroupRow[]>('/user/partner/groups', { groups })).data
+export async function savePartnerGroups(groups: PartnerGroupEdit[], assistant?: { previous: AssistantTargets; next: AssistantTargets }) {
+  return (await apiClient.put<PartnerGroupRow[]>('/user/partner/groups', {
+    groups, ...(assistant ? { assistant } : {})
+  })).data
 }
 
 export interface PartnerBalanceCode extends PartnerInvitation {

@@ -764,6 +764,17 @@ func groupListOrder(params pagination.PaginationParams) []func(*entsql.Selector)
 }
 
 func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, error) {
+	return r.listActive(ctx, 0)
+}
+
+// The assistant response contains only the selected ID, name and platform.
+// Spend the existing account-count query on customer pricing instead. Never
+// apply a main-site override to a partner's customer offer.
+func (r *groupRepository) ListActiveForAssistant(ctx context.Context, customerID int64) ([]service.Group, error) {
+	return r.listActive(ctx, customerID)
+}
+
+func (r *groupRepository) listActive(ctx context.Context, customerID int64) ([]service.Group, error) {
 	groups, err := withPartnerOffer(ctx, withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.StatusEQ(service.StatusActive)).Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)))).All(ctx)
 	if err != nil {
 		return nil, err
@@ -784,7 +795,20 @@ func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, erro
 		groupIDs = append(groupIDs, g.ID)
 	}
 
-	if service.PartnerSiteID(ctx) > 0 {
+	if service.PartnerSiteID(ctx) > 0 || len(outGroups) == 0 {
+		return outGroups, nil
+	}
+	if customerID > 0 {
+		prices := &userGroupRateRepository{sql: r.sql}
+		rates, err := prices.GetByUserID(ctx, customerID)
+		if err != nil {
+			return nil, fmt.Errorf("read binding rates: %w", err)
+		}
+		for i := range outGroups {
+			if rate, present := rates[outGroups[i].ID]; present {
+				outGroups[i].RateMultiplier = rate
+			}
+		}
 		return outGroups, nil
 	}
 	counts, err := r.loadAccountCounts(ctx, groupIDs)

@@ -231,11 +231,24 @@ export interface ToolDownloads {
   mac?: string
   image_windows?: string
   image_mac?: string
+  helper_unix?: string
+  image_script?: string
+  image_unix?: string
   helper_script?: string
   codex_scripts?: string
 }
 
+export interface SiteOrigins {
+  web: string[]
+  api: string[]
+}
+
+export interface VerifiedSite extends SiteOrigins {
+  site_id: string
+}
+
 export interface PartnerPolicy {
+  verified_sites?: VerifiedSite[]
   collection_enabled?: boolean
   collection_rate?: number
   settlement_hours?: number
@@ -249,6 +262,7 @@ export interface PartnerPolicy {
 export interface PublicSettings {
   helper_script?: string
   codex_scripts?: string
+  tool_site_id?: string
   partner_customer?: boolean
   partner_enabled?: boolean
   site_brand?: SiteBrand | null
@@ -816,6 +830,7 @@ export interface CompositeRouteDecision {
 }
 
 export interface ApiKey {
+  assistant_app?: 'codex' | 'image'
   id: number
   user_id: number
   key: string

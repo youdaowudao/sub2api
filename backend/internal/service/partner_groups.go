@@ -22,7 +22,11 @@ type PartnerGroupEdit struct {
 }
 
 type PartnerGroupRow struct {
-	CatalogEvent int64 `json:"-"`
+	ImageRateIndependent bool    `json:"image_rate_independent"`
+	ImageRateMultiplier  float64 `json:"image_rate_multiplier"`
+	Platform             string  `json:"platform"`
+	AllowImageGeneration bool    `json:"allow_image_generation"`
+	CatalogEvent         int64   `json:"-"`
 	PartnerGroupEdit
 	GroupName    string          `json:"group_name"`
 	Reference    decimal.Decimal `json:"reference_rate"`
@@ -32,8 +36,14 @@ type PartnerGroupRow struct {
 	FloorApplied bool            `json:"floor_applied"`
 }
 
+type AssistantGroupEdit struct {
+	Previous map[string]int64 `json:"previous"`
+	Next     map[string]int64 `json:"next"`
+}
+
 type PartnerGroupCatalog struct {
-	Groups []PartnerGroupRow `json:"groups"`
+	AssistantGroups map[string]int64  `json:"assistant_groups"`
+	Groups          []PartnerGroupRow `json:"groups"`
 }
 
 func (row *PartnerGroupRow) quote() error {
@@ -60,6 +70,9 @@ func (s *PartnerService) PartnerGroups(ctx context.Context, owner int64) (*Partn
 			return nil, err
 		}
 	}
+	if cat.AssistantGroups == nil {
+		cat.AssistantGroups = map[string]int64{}
+	}
 	return cat, nil
 }
 
@@ -79,7 +92,7 @@ func preparePartnerGroups(cat *PartnerGroupCatalog, edits []PartnerGroupEdit) ([
 		}
 		delete(current, edit.GroupID)
 		edit.DisplayName = strings.TrimSpace(edit.DisplayName)
-		row := PartnerGroupRow{PartnerGroupEdit: edit, GroupName: old.GroupName, Reference: old.Purchase}
+		row := PartnerGroupRow{PartnerGroupEdit: edit, Platform: old.Platform, AllowImageGeneration: old.AllowImageGeneration, ImageRateIndependent: old.ImageRateIndependent, ImageRateMultiplier: old.ImageRateMultiplier, GroupName: old.GroupName, Reference: old.Purchase}
 		// Cosmetic edits must not silently rebase an existing manual price.
 		// For a manual price the confirmed number is the current sale, which
 		// can differ from the original entry after a main-site price change.
@@ -102,18 +115,31 @@ func preparePartnerGroups(cat *PartnerGroupCatalog, edits []PartnerGroupEdit) ([
 	return saved, nil
 }
 
-func (s *PartnerService) SavePartnerGroups(ctx context.Context, owner int64, edits []PartnerGroupEdit) ([]PartnerGroupRow, error) {
+func (s *PartnerService) SavePartnerGroups(ctx context.Context, owner int64, edits []PartnerGroupEdit, assistant ...*AssistantGroupEdit) ([]PartnerGroupRow, error) {
 	var rows []PartnerGroupRow
 	err := s.sites.InTransaction(ctx, func(tx context.Context) error {
 		catalog, err := s.PartnerGroups(tx, owner)
 		if err != nil {
 			return err
 		}
-		rows, err = preparePartnerGroups(catalog, edits)
+		if len(assistant) > 0 && assistant[0] != nil && len(edits) == 0 {
+			rows = []PartnerGroupRow{}
+		} else {
+			rows, err = preparePartnerGroups(catalog, edits)
+		}
 		if err != nil {
 			return err
 		}
-		return s.sites.StorePartnerGroups(tx, owner, rows)
+		var change *AssistantGroupEdit
+		if len(assistant) > 0 {
+			change = assistant[0]
+		}
+		if change != nil {
+			if err = validateSiteChoices(catalog, rows, change); err != nil {
+				return err
+			}
+		}
+		return s.sites.StorePartnerGroups(tx, owner, rows, change)
 	})
 	if err != nil {
 		return nil, err
@@ -122,4 +148,38 @@ func (s *PartnerService) SavePartnerGroups(ctx context.Context, owner int64, edi
 		notifyPartnerQuote(owner, rows[0].CatalogEvent)
 	}
 	return rows, nil
+}
+
+// Validate the offer after applying the entire batch, including visibility changes.
+// A retired target may remain stored for later reactivation, but can never bypass
+// the available-groups filter when a customer actually connects.
+func validateSiteChoices(cat *PartnerGroupCatalog, rows []PartnerGroupRow, change *AssistantGroupEdit) error {
+	if change.Next == nil || change.Previous == nil || len(change.Previous) != len(cat.AssistantGroups) || len(change.Next) != len(connectApps) {
+		return InvalidPartnerSetting("assistant_groups")
+	}
+	for app, id := range cat.AssistantGroups {
+		if change.Previous[app] != id {
+			return InvalidPartnerSetting("assistant_groups")
+		}
+	}
+	active := map[int64]PartnerGroupRow{}
+	for _, g := range cat.Groups {
+		active[g.GroupID] = g
+	}
+	for _, g := range rows {
+		active[g.GroupID] = g
+	}
+	for app, id := range change.Next {
+		if _, ok := connectApps[app]; !ok || id < -1 || id > maxQuickImportGroupID {
+			return InvalidPartnerSetting("assistant_groups")
+		}
+		if id <= 0 || cat.AssistantGroups[app] == id {
+			continue
+		}
+		row, exists := active[id]
+		if !exists || !row.Enabled || !canConnectApp(app, &Group{Platform: row.Platform, AllowImageGeneration: row.AllowImageGeneration}) {
+			return InvalidPartnerSetting("assistant_groups")
+		}
+	}
+	return nil
 }

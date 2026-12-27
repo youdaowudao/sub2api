@@ -2,7 +2,10 @@ export const autoConnectPath = '/auto-connect'
 const pending = 'usegoodai:auto-connect:pending'
 
 export interface ConnectRequest {
-  v: 1
+  v: 1 | 2
+  site_id?: string
+  selected_key_id?: string
+  intent?: string
   port: number
   id: string
   public: string
@@ -30,7 +33,19 @@ export function readRequest(fragment: string, referrer: string): Launch | null {
   try {
     const req: ConnectRequest = JSON.parse(new TextDecoder().decode(decode(fragment.slice(1))))
     const now = Date.now()
-    if (req.v !== 1 || !Number.isInteger(req.port) || req.port < 1024 || req.port > 65535 ||
+    if (!req || typeof req !== 'object') return null
+    const fields = ['v', 'id', 'public', 'port', 'expires', 'apps', 'login_required']
+    if (req.v === 2) {
+      if (typeof req.site_id !== 'string' || !/^(main|[1-9][0-9]{0,18})$/.test(req.site_id)) return null
+      fields.push('site_id')
+      if ('selected_key_id' in req || 'intent' in req) {
+        if (req.apps?.length !== 1 || typeof req.selected_key_id !== 'string' ||
+            !/^[1-9][0-9]*$/.test(req.selected_key_id) || !Number.isSafeInteger(Number(req.selected_key_id)) ||
+            typeof req.intent !== 'string' || !/^[a-f0-9]{32}$/.test(req.intent)) return null
+        fields.push('selected_key_id', 'intent')
+      }
+    } else if (req.v !== 1) return null
+    if (!Number.isInteger(req.port) || req.port < 1024 || req.port > 65535 ||
         typeof req.id !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(req.id) ||
         typeof req.public !== 'string' || !/^[A-Za-z0-9_-]{87}$/.test(req.public) ||
         encode(decode(req.id)) !== req.id || encode(decode(req.public)) !== req.public || decode(req.public)[0] !== 4 ||
@@ -39,7 +54,7 @@ export function readRequest(fragment: string, referrer: string): Launch | null {
         req.apps.some(app => typeof app !== 'string' || !/^[a-z]{1,32}$/.test(app)) ||
         new Set(req.apps).size !== req.apps.length ||
         ('login_required' in req && req.login_required !== true) ||
-        Object.keys(req).some(k => !['v', 'id', 'public', 'port', 'expires', 'apps', 'login_required'].includes(k))) return null
+        Object.keys(req).some(k => !fields.includes(k))) return null
     const automatic = referrer === 'http://127.0.0.1:' + req.port + '/'
     return !referrer || automatic ? { req, automatic } : null
   } catch {

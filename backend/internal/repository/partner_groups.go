@@ -26,8 +26,9 @@ const partnerCanPrice = `s.state = 'active'
 
 func (r *partnerRepository) PartnerGroupCatalog(ctx context.Context, ownerID int64) (*service.PartnerGroupCatalog, error) {
 	const query = `
-	SELECT COALESCE(jsonb_agg(jsonb_build_object(
-		'group_id',g.id,'group_name',g.name,'purchase',g.rate_multiplier::text,
+	SELECT s.assistant_groups,COALESCE(jsonb_agg(jsonb_build_object(
+		'group_id',g.id,'group_name',g.name,'platform',g.platform,'allow_image_generation',g.allow_image_generation,
+     'image_rate_independent',g.image_rate_independent,'image_rate_multiplier',COALESCE(g.image_rate_multiplier,g.rate_multiplier),'purchase',g.rate_multiplier::text,
 		'display_name',COALESCE(NULLIF(p.display_name,''),g.name),
 		'description',COALESCE(p.description,g.description,''),
 		'position',COALESCE(p.position,g.sort_order),'enabled',COALESCE(p.enabled,true),
@@ -39,8 +40,8 @@ func (r *partnerRepository) PartnerGroupCatalog(ctx context.Context, ownerID int
 	LEFT JOIN groups g ON ` + partnerOwnerOffers + `
 	LEFT JOIN partner_group_prices p ON p.site_id=s.id AND p.group_id=g.id
 	WHERE s.owner_id=$1 AND ` + partnerCanPrice + ` GROUP BY s.id`
-	var data []byte
-	err := scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{ownerID, service.SettingKeyPartnerPolicy}, &data)
+	var data, choices []byte
+	err := scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{ownerID, service.SettingKeyPartnerPolicy}, &choices, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrPartnerSiteNotFound
 	}
@@ -48,6 +49,9 @@ func (r *partnerRepository) PartnerGroupCatalog(ctx context.Context, ownerID int
 		return nil, err
 	}
 	catalog := &service.PartnerGroupCatalog{}
+	if err = json.Unmarshal(choices, &catalog.AssistantGroups); err != nil {
+		return nil, err
+	}
 	if err = json.Unmarshal(data, &catalog.Groups); err != nil {
 		return nil, err
 	}
@@ -57,14 +61,27 @@ func (r *partnerRepository) PartnerGroupCatalog(ctx context.Context, ownerID int
 // All rows must still match the confirmed reference price AND the site revision.
 // A concurrent insert/update can race a read. Check the resulting count and
 // rollback the entire owner transaction on any mismatch, including its event.
-func (r *partnerRepository) StorePartnerGroups(ctx context.Context, ownerID int64, rows []service.PartnerGroupRow) error {
+func (r *partnerRepository) StorePartnerGroups(ctx context.Context, ownerID int64, rows []service.PartnerGroupRow, assistant ...*service.AssistantGroupEdit) error {
+	var change *service.AssistantGroupEdit
+	if len(assistant) > 0 {
+		change = assistant[0]
+	}
+	prefs, err := json.Marshal(change)
+	if err != nil {
+		return err
+	}
 	raw, err := json.Marshal(rows)
 	if err != nil {
 		return err
 	}
 	const query = `WITH target AS MATERIALIZED (
-		SELECT s.id FROM partner_sites s WHERE s.owner_id=$1 AND ` + partnerCanPrice + ` FOR UPDATE OF s
-	), input AS (
+		SELECT s.id,s.assistant_groups FROM partner_sites s WHERE s.owner_id=$1 AND
+   ($5::jsonb='null'::jsonb OR s.assistant_groups=$5::jsonb->'previous') AND ` + partnerCanPrice + ` FOR UPDATE OF s
+	), preferences AS (
+     UPDATE partner_sites s SET assistant_groups=$5::jsonb->'next'
+     FROM target t WHERE s.id=t.id AND $5::jsonb<>'null'::jsonb
+     RETURNING s.id
+    ), input AS (
 		SELECT * FROM jsonb_to_recordset($3::jsonb) AS item(group_id bigint,display_name text,description text,
 			position integer,enabled boolean,mode text,amount numeric,reference_rate numeric,purchase numeric,revision bigint)
 	), allowed AS MATERIALIZED (
@@ -84,20 +101,27 @@ func (r *partnerRepository) StorePartnerGroups(ctx context.Context, ownerID int6
 			revision=excluded.revision
 		WHERE p.revision=excluded.revision-1
 		RETURNING *
-	), logged AS (
-		INSERT INTO partner_events(site_id,actor_id,action,before_data,after_data,client_ip)
-		SELECT c.site_id,$1,'groups',jsonb_build_object('groups',jsonb_agg(a.previous ORDER BY c.group_id)),
-			jsonb_build_object('groups',jsonb_agg(to_jsonb(c) ORDER BY c.group_id)),NULLIF($4,'')::inet
-		FROM changed c JOIN allowed a USING(site_id,group_id) GROUP BY c.site_id RETURNING id
-	)
-	SELECT count(*),COALESCE((SELECT id FROM logged),0) FROM changed`
+	 ), audit AS (
+     SELECT t.id AS site_id, COALESCE(jsonb_agg(a.previous ORDER BY c.group_id)
+        FILTER (WHERE c.group_id IS NOT NULL),'[]'::jsonb) AS old_rows,
+       COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.group_id)
+        FILTER (WHERE c.group_id IS NOT NULL),'[]'::jsonb) AS new_rows
+     FROM target t LEFT JOIN changed c ON c.site_id=t.id
+     LEFT JOIN allowed a ON a.site_id=c.site_id AND a.group_id=c.group_id
+     WHERE EXISTS (SELECT 1 FROM preferences) OR c.group_id IS NOT NULL GROUP BY t.id
+    ), logged AS (
+        INSERT INTO partner_events(site_id,actor_id,action,before_data,after_data,client_ip)
+        SELECT site_id,$1,'groups',jsonb_build_object('assistant',$5::jsonb->'previous','groups',old_rows),
+         jsonb_build_object('assistant',$5::jsonb->'next','groups',new_rows),NULLIF($4,'')::inet FROM audit RETURNING id
+    )
+    SELECT count(*),COALESCE((SELECT id FROM logged),0) FROM changed`
 	var revision int64
 	var count int
-	err = scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{ownerID, service.SettingKeyPartnerPolicy, string(raw), service.PartnerClientIP(ctx)}, &count, &revision)
+	err = scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{ownerID, service.SettingKeyPartnerPolicy, string(raw), service.PartnerClientIP(ctx), string(prefs)}, &count, &revision)
 	if err != nil {
 		return err
 	}
-	if count != len(rows) || count == 0 || revision == 0 {
+	if count != len(rows) || (count == 0 && change == nil) || revision == 0 {
 		return service.InvalidPartnerSetting("groups")
 	}
 	// Both the domain and the open connection use the committed event ID.

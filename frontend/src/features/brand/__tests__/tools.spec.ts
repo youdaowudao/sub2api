@@ -16,6 +16,14 @@ describe('site-specific distribution addresses', () => {
     expect(toolAddress('https://cdn.example/[host]/helper.exe', '')).toBe('')
   })
 
+  it('keeps an apostrophe in the site script address inside a single shell argument', () => {
+    const script = "https://cdn.example/owner's/[host]/setup.sh"
+    expect(helperInstallCommand(script, 'site.example', true))
+      .toBe("curl -fsS 'https://cdn.example/owner'\\''s/site.example/setup.sh' | bash")
+    expect(helperInstallCommand(script, 'site.example'))
+      .toBe("irm 'https://cdn.example/owner''s/site.example/setup.sh' | iex")
+  })
+
   it.each(['', ' ', 'https://{missing}/a', 'https://cdn.example/[wrong]', 'javascript:alert(1)', 'http://cdn.example/install'])('hides unusable addresses %s', value => {
     expect(helperInstallCommand(value)).toBe('')
     expect(toolAddress(value)).toBe('')

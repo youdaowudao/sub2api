@@ -161,4 +161,21 @@ func TestPartnerGroupPrices(t *testing.T) {
 	require.Equal(t, "groups", logs[0].Action)
 	exec("UPDATE groups SET status='disabled' WHERE id=$1", a.ID)
 	require.NotContains(t, catalog(), a.ID)
+
+	// A preferences-only save should commit exactly once, with no price edit.
+	choice := &service.AssistantGroupEdit{
+		Previous: map[string]int64{},
+		Next:     map[string]int64{"codex": -1, "image": 0, "claude": 0, "antigravity": 0},
+	}
+	saved, err = app.SavePartnerGroups(ctx, owner.ID, nil, choice)
+	require.NoError(t, err)
+	require.Empty(t, saved)
+	after, err := app.PartnerGroups(ctx, owner.ID)
+	require.NoError(t, err)
+	require.Equal(t, choice.Next, after.AssistantGroups)
+	_, err = app.SavePartnerGroups(ctx, owner.ID, nil, choice)
+	require.Error(t, err, "a stale browser must not overwrite the owner's settings")
+	logs, _, err = sites.ReadEvents(ctx, service.PartnerScope{ActorID: owner.ID}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, logs, 5)
 }

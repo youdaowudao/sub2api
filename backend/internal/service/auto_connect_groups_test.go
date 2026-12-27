@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,12 +22,12 @@ func (r *autoConnectSettingsStub) GetMultiple(_ context.Context, _ []string) (ma
 	return r.values, r.err
 }
 
-func TestAutoConnectGroupsRespectExplicitChoiceAndAvailableOrder(t *testing.T) {
+func TestAutoConnectGroupsPreferExplicitThenHighestEligibleRate(t *testing.T) {
 	groups := []Group{
 		{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, AllowImageGeneration: true},
 		{ID: 2, Platform: PlatformOpenAI, Status: StatusActive},
-		{ID: 3, Platform: PlatformAnthropic, Status: StatusActive},
-		{ID: 4, Platform: PlatformGemini, Status: StatusActive},
+		{ID: 3, Platform: PlatformAnthropic, Status: StatusActive, RateMultiplier: 1},
+		{ID: 4, Platform: PlatformGemini, Status: StatusActive, RateMultiplier: 1},
 		{ID: 5, Platform: PlatformComposite, Status: StatusActive, AllowImageGeneration: true},
 		{ID: 6, Platform: PlatformGemini, Status: StatusDisabled},
 	}
@@ -40,8 +42,8 @@ func TestAutoConnectGroupsRespectExplicitChoiceAndAvailableOrder(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 2, got["codex"].ID)
 	require.EqualValues(t, 5, got["image"].ID)
-	require.Nil(t, got["claude"])
-	require.Nil(t, got["antigravity"])
+	require.EqualValues(t, 3, got["claude"].ID)
+	require.EqualValues(t, 4, got["antigravity"].ID)
 	require.Equal(t, 1, repo.reads)
 
 	repo.values = nil
@@ -55,7 +57,7 @@ func TestAutoConnectGroupsRespectExplicitChoiceAndAvailableOrder(t *testing.T) {
 	repo.values = map[string]string{SettingKeyQuickImportImageGroupID: "1"}
 	got, err = s.SelectAutoConnectGroups(context.Background(), groups)
 	require.NoError(t, err)
-	require.EqualValues(t, 2, got["codex"].ID)
+	require.EqualValues(t, 1, got["codex"].ID)
 	require.EqualValues(t, 1, got["image"].ID)
 
 	repo.values[SettingKeyQuickImportImageGroupID] = "-1"
@@ -95,8 +97,58 @@ func TestValidateAutoConnectGroupsBatchesChangedPositiveChoices(t *testing.T) {
 	require.Zero(t, cachedSettingOmissions(omitted))
 
 	settings.QuickImportImageGroupID = 1
-	require.Error(t, s.validateAutoConnectGroups(context.Background(), settings, omitted))
+	require.NoError(t, s.validateAutoConnectGroups(context.Background(), settings, omitted))
 	settings.QuickImportImageGroupID = 0
 	settings.AutoConnectAntigravityGroupID = 2
 	require.Error(t, s.validateAutoConnectGroups(context.Background(), settings, omitted))
+}
+
+func TestAutoConnectOneSiteOneRule(t *testing.T) {
+	ctx := context.Background()
+	groups := []Group{
+		{ID: 3, Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: 3, ImageRateIndependent: true, ImageRateMultiplier: 0.5, AllowImageGeneration: true},
+		{ID: 4, Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: 4, ImageRateIndependent: true, ImageRateMultiplier: 0.3, AllowImageGeneration: true},
+		{ID: 5, Platform: PlatformOpenAI, Status: StatusDisabled, RateMultiplier: 7, AllowImageGeneration: true},
+	}
+	s := &SettingService{settingRepo: &autoConnectSettingsStub{values: map[string]string{SettingKeyAutoConnectCodexGroupID: "5"}}}
+	for _, scope := range []context.Context{ctx, WithPartnerHost(ctx, &PartnerHost{ID: 7, AssistantGroups: map[string]int64{"codex": 5}})} {
+		got, err := s.SelectAutoConnectGroups(scope, groups)
+		require.NoError(t, err)
+		require.EqualValues(t, 4, got["codex"].ID)
+		require.EqualValues(t, 3, got["image"].ID)
+		got, err = s.SelectAutoConnectGroups(scope, groups[:1])
+		require.NoError(t, err)
+		require.Same(t, got["image"], got["codex"])
+		require.NotNil(t, got["image"])
+	}
+	got, err := s.SelectAutoConnectGroups(WithPartnerHost(ctx, &PartnerHost{ID: 7, AssistantGroups: map[string]int64{"codex": 3, "image": -1}}), groups)
+	require.NoError(t, err)
+	require.Nil(t, got["image"])
+	require.EqualValues(t, 3, got["codex"].ID)
+}
+
+func TestAssistantTieBreakMatchesOwnerDisplayOrderThenID(t *testing.T) {
+	choices := []Group{
+		{ID: 8, Platform: PlatformOpenAI, Status: StatusActive, SortOrder: 9, RateMultiplier: 3},
+		{ID: 5, Platform: PlatformOpenAI, Status: StatusActive, SortOrder: 2, RateMultiplier: 3},
+		{ID: 4, Platform: PlatformOpenAI, Status: StatusActive, SortOrder: 2, RateMultiplier: 3},
+	}
+	require.EqualValues(t, 4, pickConnectGroup(choices, "codex", 0, time.Time{}).ID)
+	require.EqualValues(t, 8, pickConnectGroup(choices, "codex", 8, time.Time{}).ID)
+	choices[0].SortOrder = 1
+	require.EqualValues(t, 8, pickConnectGroup(choices, "codex", 0, time.Time{}).ID)
+}
+
+func TestAssistantFallbackUsesOneInstantAndCorrectMediaRate(t *testing.T) {
+	groups := []Group{
+		{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: 1, AllowImageGeneration: true,
+			SubscriptionType: SubscriptionTypeSubscription, PeakRateEnabled: true, PeakStart: "10:00", PeakEnd: "11:00", PeakRateMultiplier: 3},
+		{ID: 2, Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: 2, AllowImageGeneration: true},
+	}
+	before := time.Date(2026, 12, 27, 9, 59, 0, 0, timezone.Location())
+	during := before.Add(time.Minute)
+	require.EqualValues(t, 2, pickConnectGroup(groups, "codex", 0, before).ID)
+	require.EqualValues(t, 1, pickConnectGroup(groups, "codex", 0, during).ID)
+	require.EqualValues(t, 2, pickConnectGroup(groups, "image", 0, during).ID)
+	require.EqualValues(t, 2, pickConnectGroup(groups, "codex", 0, during.Add(time.Hour)).ID)
 }

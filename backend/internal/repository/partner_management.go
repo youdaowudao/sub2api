@@ -11,7 +11,7 @@ import (
 
 func (r *partnerRepository) Directory(ctx context.Context, q service.PartnerDirectoryQuery) (*service.PartnerDirectory, error) {
 	const stmt = `WITH matches AS (
- SELECT s.id,s.owner_id,u.email,s.name,s.state,s.pause_reason,s.created_at,d.hostname AS host,
+ SELECT s.id,s.owner_id,u.email,s.name,s.state,s.pause_reason,s.created_at,s.requested_addresses,d.hostname AS host,
  (SELECT count(*) FROM users c WHERE c.partner_site_id=s.id AND c.deleted_at IS NULL) AS customers
  FROM partner_sites s JOIN users u ON u.id=s.owner_id AND u.partner_site_id IS NULL
  LEFT JOIN partner_domains d ON d.site_id=s.id AND d.active

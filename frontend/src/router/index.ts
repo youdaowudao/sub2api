@@ -929,7 +929,7 @@ router.beforeEach(async (to, _from, next) => {
   const appStore = useAppStore()
   if (appStore.cachedPublicSettings?.partner_customer) {
     const publicPages = ['/home', '/login', '/register', '/email-verify', '/payment/result']
-    const customerPages = ['/dashboard', '/keys', '/usage', '/redeem', '/profile', '/orders']
+    const customerPages = [autoConnectPath, '/dashboard', '/keys', '/usage', '/redeem', '/profile', '/orders']
     if (appStore.cachedPublicSettings.payment_enabled) {
       customerPages.push('/purchase', '/payment/qrcode', '/payment/stripe', '/payment/stripe-popup')
       publicPages.push('/payment/airwallex', '/auth/wechat/payment/callback')

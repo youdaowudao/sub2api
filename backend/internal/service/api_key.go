@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
@@ -28,6 +29,7 @@ func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
 }
 
 type APIKey struct {
+	AssistantApp    string
 	PartnerRevision int64 `json:"-"`
 	PartnerSiteID   int64 `json:"-"`
 	ID              int64
@@ -144,4 +146,17 @@ type APIKeyListFilters struct {
 	Search  string
 	Status  string
 	GroupID *int64 // nil=不筛选, 0=无分组, >0=指定分组
+}
+
+type selectedImportKey struct{}
+type importRowScope struct{ owner, group int64 }
+
+// Restrict the existing single-key lookup for a one-row assistant import.
+func WithSelectedImport(ctx context.Context, owner, group int64) context.Context {
+	return context.WithValue(ctx, selectedImportKey{}, importRowScope{owner, group})
+}
+
+func SelectedImport(ctx context.Context) (int64, int64, bool) {
+	x, ok := ctx.Value(selectedImportKey{}).(importRowScope)
+	return x.owner, x.group, ok
 }

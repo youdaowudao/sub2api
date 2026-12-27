@@ -9,9 +9,11 @@ import (
 )
 
 type PartnerHost struct {
-	OnlinePayment      bool           `json:"-"`
-	CollectionRate     float64        `json:"-"`
-	GroupOffers        map[int64]bool `json:"-"`
+	OnlinePayment      bool             `json:"-"`
+	CollectionRate     float64          `json:"-"`
+	ToolProfile        *ToolSite        `json:"-"`
+	AssistantGroups    map[string]int64 `json:"-"`
+	GroupOffers        map[int64]bool   `json:"-"`
 	PriceRevision      int64
 	verificationCipher SecretEncryptor
 	ID                 int64
@@ -37,8 +39,8 @@ func PartnerFromContext(ctx context.Context) *PartnerHost {
 	return site
 }
 
-// Only the reserved local test namespace is resolved in phase one. DNS
-// ownership and custom domains are handled separately, never via client headers.
+// Production aliases are routed to a stable local site ID after verification.
+// Treat only the reserved localhost suffix as a preview without a binding.
 func PartnerPreviewHost(authority string) (string, bool) {
 	host := strings.ToLower(authority)
 	if name, _, err := net.SplitHostPort(host); err == nil {
@@ -71,23 +73,33 @@ func (site *PartnerHost) PublicSettings() *PublicSettings {
 	if site.Brand != nil {
 		guide = site.Brand.GuideURL
 	}
+	var api, toolID, aliases string
+	if site.ToolProfile != nil && site.ToolProfile.BoundTo(site.Host) {
+		api = site.ToolProfile.APIOrigin
+		aliases = extraAPIEndpoints(site.ToolProfile.APIOrigins)
+		toolID = strconv.FormatInt(site.ID, 10)
+	}
 	return &PublicSettings{
-		PartnerCustomer:       true,
-		PaymentEnabled:        site.OnlinePayment && site.Enabled,
-		RedeemPageEnabled:     true,
-		HelperScript:          site.HelperScript,
-		DocURL:                guide,
-		TurnstileEnabled:      settings[SettingKeyTurnstileEnabled] == "true",
-		TurnstileSiteKey:      settings[SettingKeyTurnstileSiteKey],
-		TencentCaptchaEnabled: settings[SettingKeyTencentCaptchaEnabled] == "true",
-		TencentCaptchaAppID:   settings[SettingKeyTencentCaptchaAppID],
-		TencentCaptchaRegion:  normalizeTencentCaptchaRegion(settings[SettingKeyTencentCaptchaRegion]),
-		AliyunCaptchaEnabled:  settings[SettingKeyAliyunCaptchaEnabled] == "true",
-		AliyunCaptchaSceneID:  settings[SettingKeyAliyunCaptchaSceneID],
-		AliyunCaptchaPrefix:   settings[SettingKeyAliyunCaptchaPrefix],
-		AliyunCaptchaRegion:   normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
-		TotpEnabled:           settings[SettingKeyTotpEnabled] == "true",
-		SiteName:              name, SiteLogo: site.Logo, SiteBrand: site.Brand,
+		APIBaseURL:              api,
+		CustomEndpoints:         aliases,
+		ToolSiteID:              toolID,
+		QuickImportImageGroupID: site.AssistantGroups["image"],
+		PartnerCustomer:         true,
+		PaymentEnabled:          site.OnlinePayment && site.Enabled,
+		RedeemPageEnabled:       true,
+		HelperScript:            site.HelperScript,
+		DocURL:                  guide,
+		TurnstileEnabled:        settings[SettingKeyTurnstileEnabled] == "true",
+		TurnstileSiteKey:        settings[SettingKeyTurnstileSiteKey],
+		TencentCaptchaEnabled:   settings[SettingKeyTencentCaptchaEnabled] == "true",
+		TencentCaptchaAppID:     settings[SettingKeyTencentCaptchaAppID],
+		TencentCaptchaRegion:    normalizeTencentCaptchaRegion(settings[SettingKeyTencentCaptchaRegion]),
+		AliyunCaptchaEnabled:    settings[SettingKeyAliyunCaptchaEnabled] == "true",
+		AliyunCaptchaSceneID:    settings[SettingKeyAliyunCaptchaSceneID],
+		AliyunCaptchaPrefix:     settings[SettingKeyAliyunCaptchaPrefix],
+		AliyunCaptchaRegion:     normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
+		TotpEnabled:             settings[SettingKeyTotpEnabled] == "true",
+		SiteName:                name, SiteLogo: site.Logo, SiteBrand: site.Brand,
 		CompactHomeEnabled:                  true,
 		RegistrationEnabled:                 settings[SettingKeyRegistrationEnabled] == "true",
 		EmailVerifyEnabled:                  settings[SettingKeyEmailVerifyEnabled] == "true",

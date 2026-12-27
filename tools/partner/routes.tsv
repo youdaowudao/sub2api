@@ -329,6 +329,7 @@ http	GET	/api/v1/plugins/entries	admin.(*PluginHandler).ListEntries-fm	主站	�
 http	GET	/api/v1/redeem/history	handler.(*RedeemHandler).GetHistory-fm	都能用	阶段3。只看自己在本站的记录，包括管理员加减余额那些
 http	GET	/api/v1/settings/email-unsubscribe	handler.(*SettingHandler).UnsubscribeNotificationEmail-fm	都能用	阶段4。链接里要写明站号，只退本站的
 http	GET	/api/v1/settings/public	handler.(*SettingHandler).GetPublicSettings-fm	都能用	阶段1。换成本站的名字、Logo、网址，不能带出主站域名；优惠码、邀请、第三方登录、通行密钥、订阅、插件和还没接好的功能，开关一律返回关。首页网页里直接带的那一份也要这样，缓存按站分开
+http	GET	/api/v1/tools/site	handler.(*UserHandler).ToolSite-fm	主站	只在主站可信网页域查站，按登记地址或站号返回公开资料。
 http	GET	/api/v1/subscriptions	handler.(*SubscriptionHandler).List-fm	主站	分站不卖订阅
 http	GET	/api/v1/subscriptions/active	handler.(*SubscriptionHandler).GetActive-fm	主站	分站不卖订阅
 http	GET	/api/v1/subscriptions/progress	handler.(*SubscriptionHandler).GetProgress-fm	主站	分站不卖订阅

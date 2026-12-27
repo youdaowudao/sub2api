@@ -1635,29 +1635,6 @@
                 </div>
                 <Toggle v-model="form.password_reset_enabled" />
               </div>
-              <!-- Frontend URL - Only show when password reset is enabled -->
-              <div
-                v-if="form.password_reset_enabled"
-                class="border-t border-gray-100 pt-4 dark:border-dark-700"
-              >
-                <label
-                  class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
-                >
-                  {{ t("admin.settings.registration.frontendUrl") }}
-                </label>
-                <input
-                  v-model="form.frontend_url"
-                  type="url"
-                  class="input"
-                  :placeholder="
-                    t('admin.settings.registration.frontendUrlPlaceholder')
-                  "
-                />
-                <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-                  {{ t("admin.settings.registration.frontendUrlHint") }}
-                </p>
-              </div>
-
               <!-- TOTP 2FA -->
               <div
                 class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700"
@@ -6608,6 +6585,29 @@
                 </div>
               </div>
 
+              <!-- Website used by email and authorization flows -->
+              <div>
+                <label
+                  class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
+                >
+                  {{ t("admin.settings.registration.frontendUrl") }}
+                </label>
+                <input
+                  v-model="form.frontend_url"
+                  type="url"
+                  class="input"
+                  :placeholder="
+                    t('admin.settings.registration.frontendUrlPlaceholder')
+                  "
+                />
+                <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.registration.frontendUrlHint") }}
+                </p>
+              </div>
+
+              <SiteDirectoryEditor v-if="form.partner_policy" v-model="form.partner_policy.verified_sites"
+                :website="form.frontend_url" :endpoint="form.api_base_url" />
+
               <!-- API Base URL -->
               <div>
                 <label
@@ -6970,9 +6970,6 @@
                     />
                   </div>
                 </div>
-                <p v-if="codexImageGroupOverlap" role="alert" class="text-sm text-red-600 dark:text-red-400">
-                  {{ t("admin.settings.site.autoConnectGroupOverlap") }}
-                </p>
               </section>
               <section class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700">
                 <h3 class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.site.canvasConnectionTitle") }}</h3>
@@ -9371,6 +9368,7 @@ import type {
 } from "@/types";
 import type { ProviderInstance } from "@/types/payment";
 import ToolDistribution from "@/features/brand/components/ToolDistribution.vue";
+import SiteDirectoryEditor from "@/features/brand/components/SiteDirectoryEditor.vue";
 import SiteBrandEditor from "@/features/brand/components/SiteBrandEditor.vue";
 import AppLayout from "@/components/layout/AppLayout.vue";
 import Icon from "@/components/icons/Icon.vue";
@@ -10968,7 +10966,7 @@ const autoConnectGroupOptions = computed(() => Object.fromEntries(autoConnectGro
     if (field.platform === "image") {
       return (group.platform === "openai" || group.platform === "composite") && group.allow_image_generation;
     }
-    return group.platform === field.platform && (field.platform !== "openai" || group.id !== form.quick_import_image_group_id);
+    return group.platform === field.platform;
   });
   const options = buildAdminGroupSelectOptions(candidates, group => ({ value: group.id, label: group.name, disabled: false }), t);
   const id = form[field.key] ?? 0;
@@ -10992,9 +10990,6 @@ const canvasGroupOptions = computed(() => buildAdminGroupSelectOptions(
   t,
 ));
 const gptGroupOverlap = computed(() => (form.quick_import_gpt_group_ids ?? []).includes(form.quick_import_image_group_id ?? 0));
-const codexImageGroupOverlap = computed(() =>
-  (form.quick_import_image_group_id ?? 0) > 0 && form.quick_import_image_group_id === form.auto_connect_codex_group_id
-);
 
 function addGPTGroup(value: string | number | boolean | null) {
   if (typeof value !== "number" || !canvasGroupOptions.value.some(option => option.value === value)) return;
@@ -11920,10 +11915,6 @@ async function saveSettings() {
       form[key] !== savedAutoConnectGroupIds[key] ? [[key, form[key]]] : []
     ));
     const changedCanvasGroups = JSON.stringify(form.quick_import_gpt_group_ids ?? []) !== JSON.stringify(savedQuickImportGPTGroupIds.value);
-    if (codexImageGroupOverlap.value && ("quick_import_image_group_id" in changedAutoConnectGroups || "auto_connect_codex_group_id" in changedAutoConnectGroups)) {
-      appStore.showError(t("admin.settings.site.autoConnectGroupOverlap"));
-      return;
-    }
     if (gptGroupOverlap.value && (changedCanvasGroups || "quick_import_image_group_id" in changedAutoConnectGroups)) {
       appStore.showError(t("admin.settings.site.quickImportGPTGroupOverlap"));
       return;
@@ -12510,6 +12501,7 @@ async function saveSettings() {
     }
 
     form.site_brand = updated.site_brand ?? {};
+    form.partner_policy = updated.partner_policy ?? form.partner_policy;
     partnerWasEnabled.value = updated.partner_policy?.enabled === true;
     for (const [key, value] of Object.entries(updated)) {
       if (key === "ws_ingress_config" || key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" || key === "openai_native_tpm_stream_recovery_enabled") continue;

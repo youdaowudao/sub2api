@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -17,9 +18,67 @@ var autoConnectSettingKeys = []string{
 	SettingKeyQuickImportImageGroupID,
 }
 
-// SelectAutoConnectGroups only sees enabled, bindable groups, in the order
-// returned by GetAvailableGroups. An unavailable explicit choice never falls back.
+// Keep application choices scoped to the selling site. Available contains
+// only groups the signed-in customer may bind, at this site's retail rates.
+var connectApps = map[string]string{
+	"codex": SettingKeyAutoConnectCodexGroupID, "image": SettingKeyQuickImportImageGroupID,
+	"claude": SettingKeyAutoConnectClaudeGroupID, "antigravity": SettingKeyAutoConnectAntigravityGroupID,
+}
+
+func canConnectApp(app string, g *Group) bool {
+	switch app {
+	case "codex":
+		return g.Platform == PlatformOpenAI
+	case "image":
+		return (g.Platform == PlatformOpenAI || g.Platform == PlatformComposite) && GroupAllowsImageGeneration(g)
+	case "claude":
+		return g.Platform == PlatformAnthropic
+	case "antigravity":
+		return g.Platform == PlatformGemini
+	}
+	return false
+}
+
+func connectRate(g *Group, app string, at time.Time) float64 {
+	text, image := computePeakAwareMultipliers(&APIKey{Group: g}, g.RateMultiplier, at)
+	if app == "image" {
+		return image
+	}
+	return text
+}
+
+func pickConnectGroup(available []Group, app string, selected int64, at time.Time) *Group {
+	if selected < 0 {
+		return nil
+	}
+	var best *Group
+	var bestRate float64
+	for i := range available {
+		g := &available[i]
+		if !g.IsActive() || !canConnectApp(app, g) {
+			continue
+		}
+		if selected > 0 && selected == g.ID {
+			return g
+		}
+		rate := connectRate(g, app, at)
+		if best == nil || rate > bestRate ||
+			(rate == bestRate && (g.SortOrder < best.SortOrder || (g.SortOrder == best.SortOrder && g.ID < best.ID))) {
+			best, bestRate = g, rate
+		}
+	}
+	return best
+}
+
 func (s *SettingService) SelectAutoConnectGroups(ctx context.Context, available []Group) (map[string]*Group, error) {
+	at := time.Now()
+	if site := PartnerFromContext(ctx); site != nil {
+		result := make(map[string]*Group, len(connectApps))
+		for app := range connectApps {
+			result[app] = pickConnectGroup(available, app, site.AssistantGroups[app], at)
+		}
+		return result, nil
+	}
 	values, err := s.settingRepo.GetMultiple(ctx, autoConnectSettingKeys)
 	if err != nil {
 		return nil, fmt.Errorf("read auto-connect group settings: %w", err)
@@ -36,30 +95,11 @@ func (s *SettingService) SelectAutoConnectGroups(ctx context.Context, available 
 		}
 		ids[key] = id
 	}
-	image := ids[SettingKeyQuickImportImageGroupID]
-	choose := func(id int64, matches func(*Group) bool) *Group {
-		for i := range available {
-			group := &available[i]
-			if group.IsActive() && (id == 0 || group.ID == id) && matches(group) {
-				return group
-			}
-		}
-		return nil
+	out := make(map[string]*Group, len(connectApps))
+	for app, key := range connectApps {
+		out[app] = pickConnectGroup(available, app, ids[key], at)
 	}
-	return map[string]*Group{
-		"codex": choose(ids[SettingKeyAutoConnectCodexGroupID], func(group *Group) bool {
-			return group.Platform == PlatformOpenAI && group.ID != image
-		}),
-		"image": choose(image, func(group *Group) bool {
-			return (group.Platform == PlatformOpenAI || group.Platform == PlatformComposite) && GroupAllowsImageGeneration(group)
-		}),
-		"claude": choose(ids[SettingKeyAutoConnectClaudeGroupID], func(group *Group) bool {
-			return group.Platform == PlatformAnthropic
-		}),
-		"antigravity": choose(ids[SettingKeyAutoConnectAntigravityGroupID], func(group *Group) bool {
-			return group.Platform == PlatformGemini
-		}),
-	}, nil
+	return out, nil
 }
 
 type autoConnectGroupReader interface {
@@ -67,12 +107,6 @@ type autoConnectGroupReader interface {
 }
 
 func (s *SettingService) validateAutoConnectGroups(ctx context.Context, settings *SystemSettings, omitted OmittedSettingKeys) error {
-	_, imageOmitted := omitted[SettingKeyQuickImportImageGroupID]
-	_, codexOmitted := omitted[SettingKeyAutoConnectCodexGroupID]
-	if (!imageOmitted || !codexOmitted) && settings.AutoConnectCodexGroupID > 0 && settings.AutoConnectCodexGroupID == settings.QuickImportImageGroupID {
-		return infraerrors.BadRequest("AUTO_CONNECT_GROUP_OVERLAP", "The dedicated image group cannot also be the Codex group")
-	}
-
 	choices := []struct {
 		key      string
 		id       int64

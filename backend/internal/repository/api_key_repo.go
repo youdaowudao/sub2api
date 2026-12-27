@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/user"
+	"github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 
@@ -78,7 +79,7 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 		builder.SetIPBlacklist(key.IPBlacklist)
 	}
 
-	created, err := builder.Save(ctx)
+	created, err := builder.SaveForAssistant(ctx, key.AssistantApp)
 	if err == nil {
 		key.ID = created.ID
 		key.LastUsedAt = created.LastUsedAt
@@ -89,11 +90,28 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 }
 
 func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIKey, error) {
-	m, err := r.activeQuery().
-		Where(apikey.IDEQ(id)).
-		WithUser().
-		WithGroup(withKeyListOffer(ctx)).
-		Only(ctx)
+	q := r.activeQuery().Where(apikey.IDEQ(id)).WithUser()
+	if owner, groupID, importing := service.SelectedImport(ctx); importing {
+		q.Where(apikey.UserIDEQ(owner), apikey.GroupIDEQ(groupID))
+		q.WithGroup(func(g *dbent.GroupQuery) {
+			withKeyListOffer(ctx)(g)
+			g.Where(group.StatusEQ(service.StatusActive))
+			if service.PartnerSiteID(ctx) == 0 {
+				// Match GetAvailableGroups in the existing group preload.
+				g.Where(group.Or(
+					group.And(group.SubscriptionTypeEQ(service.SubscriptionTypeSubscription),
+						group.HasSubscriptionsWith(usersubscription.UserIDEQ(owner), usersubscription.StatusEQ(service.SubscriptionStatusActive),
+							usersubscription.DeletedAtIsNil(), usersubscription.ExpiresAtGT(time.Now()))),
+					group.And(group.SubscriptionTypeNEQ(service.SubscriptionTypeSubscription),
+						group.Or(group.HasAllowedUsersWith(user.IDEQ(owner)),
+							group.And(group.IsExclusiveEQ(false), group.HasAPIKeysWith(apikey.IDEQ(id),
+								apikey.HasUserWith(user.IDEQ(owner), user.RestrictPublicGroupsEQ(false))))))))
+			}
+		})
+	} else {
+		q.WithGroup(withKeyListOffer(ctx))
+	}
+	m, err := q.Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
 			return nil, service.ErrAPIKeyNotFound
@@ -511,6 +529,9 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 	}
 
 	keysQuery := q.
+		Where(func(sel *entsql.Selector) {
+			sel.AppendSelectExprAs(entsql.Expr("COALESCE("+sel.C("assistant_app")+", '')"), "key_app")
+		}).
 		WithGroup(withKeyListOffer(ctx)).
 		Offset(params.Offset()).
 		Limit(params.Limit())
@@ -528,6 +549,18 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 		item, err := customerKey(ctx, keys[i])
 		if err != nil {
 			return nil, nil, err
+		}
+		app, err := keys[i].Value("key_app")
+		if err != nil {
+			return nil, nil, err
+		}
+		switch value := app.(type) {
+		case string:
+			item.AssistantApp = value
+		case []byte:
+			item.AssistantApp = string(value)
+		default:
+			return nil, nil, fmt.Errorf("unexpected assistant purpose type %T", app)
 		}
 		outKeys = append(outKeys, *item)
 	}

@@ -52,25 +52,93 @@ describe('partner workspace', () => {
     finish({ ...progress, site })
     await flushPromises()
     expect(wrapper.get('a[target="_blank"]').attributes('href')).toContain('partner-3.localhost')
-    expect(wrapper.findAll('nav button').map(b => b.text())).toEqual(['partner.home', 'partner.settings', 'partner.wallet', 'partner.admin.finance', 'partner.admin.codes', 'partner.admin.groups', 'partner.admin.registration', 'partner.admin.invitations', 'partner.admin.customers', 'partner.admin.events'])
+    expect(wrapper.findAll('nav button').map(b => b.text())).toEqual(['partner.home', 'partner.settings', 'partner.wallet', 'partner.admin.finance', 'partner.admin.codes', 'partner.admin.groups', 'partner.admin.registration', 'partner.admin.invitations', 'partner.admin.customers', 'partner.admin.events', 'partner.guide'])
     expect(wrapper.find('a[href="/purchase"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
+  it('shares only approved addresses and stops showing tools on pause', async () => {
+    const tools = { windows: 'https://cdn.example/[host]/helper.exe' }
+    const data = { ...progress, site: { ...site, host: 'www.a.example',
+      requested_addresses: { web: ['https://pending.a.example'], api: [] },
+      addresses: { web: ['https://www.a.example', 'https://a.example'], api: ['https://gateway.example.net'] }
+    }, policy: { ...progress.policy, tools } }
+    for (const state of ['active', 'paused'] as const) {
+      vi.mocked(getWorkspace).mockResolvedValueOnce({ ...data, site: { ...data.site, state } })
+      const view = mount(PartnerView)
+      try {
+        await flushPromises()
+        await view.get('nav button:last-child').trigger('click')
+        await flushPromises()
+        const guide = view.get('[data-testid="site-guide"]')
+        expect(guide.text()).not.toContain('pending.a.example')
+        expect(guide.text()).not.toContain('partner-3.localhost')
+        expect(guide.find('[data-testid="owner-tools"]').exists()).toBe(state === 'active')
+        if (state === 'active') {
+          expect(guide.text()).toContain('https://a.example')
+          expect(guide.text()).toContain('https://gateway.example.net')
+          expect(guide.get('a').attributes('href')).toBe('https://cdn.example/www.a.example/helper.exe')
+        } else {
+          expect(guide.find('a').exists()).toBe(false)
+        }
+      } finally {
+        view.unmount()
+      }
+    }
+  })
+
   it('distributes configured tools to the owner and hides cleared addresses', async () => {
-    const tools = { windows: 'https://cdn.example/[host]/setup.exe', mac: '', image_mac: 'javascript:alert(1)' }
+    const tools = { windows: 'https://cdn.example/[host]/setup.exe', mac: '', helper_unix: 'https://cdn.example/[host]/install.sh', image_mac: 'javascript:alert(1)' }
     vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site, policy: { ...progress.policy, tools } })
     const w = mount(PartnerView)
     await flushPromises()
+    expect(w.find('[data-testid="owner-tools"]').exists()).toBe(false)
+    await w.get('nav button:last-child').trigger('click')
+    expect(w.get('[data-testid="site-guide"]').text()).toContain('partner.guideOnce')
+    expect(w.get('[data-testid="site-guide"]').text()).toContain('partner.guideIncome')
+    expect(w.get('[data-testid="site-guide"]').text()).toContain('partner.apiAddresses')
     const links = w.get('[data-testid="owner-tools"]').findAll('a')
     expect(links.map(link => link.attributes('href'))).toEqual(['https://cdn.example/partner-3.localhost/setup.exe'])
     expect(w.text()).not.toContain('[host]')
+    expect(w.text()).toContain("curl -fsS 'https://cdn.example/partner-3.localhost/install.sh' | bash")
+    expect(w.find('[data-testid="copy-image_script"]').exists()).toBe(false)
     w.unmount()
     vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site })
     const empty = mount(PartnerView)
     await flushPromises()
+    await empty.get('nav button:last-child').trigger('click')
+    expect(empty.find('[data-testid="site-guide"]').exists()).toBe(true)
     expect(empty.find('[data-testid="owner-tools"]').exists()).toBe(false)
     empty.unmount()
+  })
+
+  it('submits address changes with online collection and shares only approved origins after saving', async () => {
+    const active = { web: ['https://active.example'], api: ['https://api.active.example'] }
+    const requested = { web: ['https://pending.example'], api: active.api }
+    vi.mocked(getWorkspace).mockResolvedValueOnce({
+      ...progress, policy: { ...progress.policy, collection_enabled: true, collection_rate: 1.6 },
+      site: { ...site, addresses: active, online_payment: true },
+    })
+    vi.mocked(saveBrand).mockResolvedValueOnce({ ...site, requested_addresses: requested, online_payment: false })
+    const w = mount(PartnerView)
+    try {
+      await flushPromises()
+      await w.get('nav button:nth-child(2)').trigger('click')
+      const payment = w.get('form input[type="checkbox"]')
+      expect((payment.element as HTMLInputElement).checked).toBe(true)
+      await payment.setValue(false)
+      await w.get('form textarea').setValue(requested.web[0])
+      await w.get('form').trigger('submit')
+      await flushPromises()
+      expect(saveBrand).toHaveBeenCalledWith(expect.objectContaining({ requested_addresses: requested, online_payment: false }))
+      expect((w.get('form textarea').element as HTMLTextAreaElement).value).toBe(requested.web[0])
+      await w.get('nav button:last-child').trigger('click')
+      const guide = w.get('[data-testid="site-guide"]')
+      expect(guide.text()).toContain(active.web[0])
+      expect(guide.text()).not.toContain(requested.web[0])
+    } finally {
+      w.unmount()
+    }
   })
 
   it('preserves the draft after failure and shows the saved owner settings after retry', async () => {

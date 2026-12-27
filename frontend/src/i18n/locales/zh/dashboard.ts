@@ -1,6 +1,13 @@
 export default {
   dashboard: {
     autoConnect: {
+      manual: "浏览器没反应时，请打开接入助手，粘贴本站网址。",
+      opening: "正在打开助手。没反应时，手动打开助手并粘贴下方内容。",
+      retryOpen: "重试打开",
+      copyImport: "复制本次导入信息",
+      importCopied: "已复制本次导入信息",
+      confirmRow: "请核对本站、账号、应用和密钥编号，只导入你刚才选定的这一条。",
+
       entry: '全自动接入',
       startInApp: '打开接入助手，勾选需要的软件，点击「接入」。',
       checkSite: '请核对浏览器打开的是本站',

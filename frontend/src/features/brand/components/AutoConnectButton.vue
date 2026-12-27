@@ -1,47 +1,32 @@
 <template>
-  <button type="button" data-testid="auto-connect-entry"
-    class="auto-connect-entry" :class="{ 'auto-connect-tight': compact, 'auto-connect-link': inline }" @click="show = true">
+  <button v-bind="$attrs" type="button" data-testid="auto-connect-entry"
+    class="auto-connect-entry" :class="{ 'auto-connect-tight': compact, 'auto-connect-link': inline }" @click="open">
     <Icon name="bolt" size="sm" />
     {{ t('dashboard.autoConnect.entry') }}
   </button>
-  <BaseDialog v-if="show" :show="show" width="narrow" :title="t('dashboard.autoConnect.entry')" @close="show = false">
-    <div class="space-y-4 text-sm leading-6 text-gray-700 dark:text-dark-200">
-      <p>{{ t('dashboard.autoConnect.startInApp') }}</p>
-      <div class="space-y-2 rounded-xl bg-gray-50 p-3 dark:bg-dark-800">
-        <p class="text-gray-500 dark:text-dark-300">{{ t('dashboard.autoConnect.checkSite') }}</p>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="break-all font-semibold">{{ origin }}</span>
-          <button type="button" class="btn btn-secondary btn-sm" data-testid="copy-site-address"
-            @click="copyToClipboard(origin, t('dashboard.autoConnect.addressCopied'))">
-            <Icon :name="copied ? 'check' : 'copy'" size="sm" class="mr-1.5" />
-            {{ t('dashboard.autoConnect.copySite') }}
-          </button>
-        </div>
-      </div>
-      <p>{{ t('dashboard.autoConnect.continueInBrowser') }}</p>
-      <div class="space-y-2">
-        <p class="text-sm text-gray-500 dark:text-dark-400">{{ t('dashboard.autoConnect.getHelper') }}</p>
-        <QqGroupInline :brand="appStore.cachedPublicSettings?.site_brand" />
-      </div>
-    </div>
-  </BaseDialog>
+  <ConnectHint ref="hint" />
 </template>
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useAppStore } from '@/stores/app'
-import QqGroupInline from './QqGroupInline.vue'
 import { useI18n } from 'vue-i18n'
-import BaseDialog from '@/components/common/BaseDialog.vue'
+import { useAppStore } from '@/stores/app'
 import Icon from '@/components/icons/Icon.vue'
-import { useClipboard } from '@/composables/useClipboard'
+import ConnectHint from './ConnectHint.vue'
+import { launchIntent, startBatch } from '../toolIntent'
+import { useAuthStore } from '@/stores/auth'
 
+defineOptions({ inheritAttrs: false })
 defineProps<{ compact?: boolean; inline?: boolean }>()
 const { t } = useI18n()
-const show = ref(false)
 const appStore = useAppStore()
-const origin = window.location.origin
-const { copied, copyToClipboard } = useClipboard()
+const auth = useAuthStore()
+const hint = ref<InstanceType<typeof ConnectHint>>()
+function open() {
+  const site = appStore.cachedPublicSettings?.tool_site_id
+  if (site) startBatch(site, auth.user?.id)
+  hint.value?.open(site ? launchIntent(site) : '')
+}
 </script>
 
 <style scoped>

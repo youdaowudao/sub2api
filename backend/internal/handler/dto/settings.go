@@ -429,6 +429,7 @@ type PublicSettings struct {
 	SiteBrand                           *service.SiteBrand          `json:"site_brand"`
 	HelperScript                        string                      `json:"helper_script,omitempty"`
 	CodexScripts                        string                      `json:"codex_scripts,omitempty"`
+	ToolSiteID                          string                      `json:"tool_site_id,omitempty"`
 	PartnerCustomer                     bool                        `json:"partner_customer"`
 	PartnerEnabled                      bool                        `json:"partner_enabled"`
 	DocURL                              string                      `json:"doc_url"`

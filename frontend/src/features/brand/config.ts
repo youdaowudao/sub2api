@@ -30,6 +30,16 @@ export type ImportApp = 'codex' | 'claude' | 'image' | 'antigravity'
 type ImportGroup = { id?: number; platform?: string; status?: string }
 
 /** 两个入口按站点设置和分组 ID 决定导入目标。 */
+export function siteImportApps(group?: ImportGroup & { allow_image_generation?: boolean } | null): ImportApp[] {
+  if (group?.status !== 'active') return []
+  if (group.platform === 'gemini') return ['antigravity']
+  if (group.platform === 'anthropic') return ['claude']
+  const apps: ImportApp[] = []
+  if (group.platform === 'openai') apps.push('codex')
+  if (group.allow_image_generation && ['openai', 'composite'].includes(group.platform ?? '')) apps.push('image')
+  return apps
+}
+
 export function importAppForGroup(group?: ImportGroup | null, imageGroupId = 0): ImportApp | null {
   if (!group) return null
   // Antigravity App 只使用 Gemini 原生协议，不依赖 OpenAI 画图分组设置。

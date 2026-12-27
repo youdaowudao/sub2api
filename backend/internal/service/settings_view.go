@@ -394,6 +394,7 @@ type PublicSettings struct {
 	SiteBrand                           *SiteBrand
 	HelperScript                        string
 	CodexScripts                        string
+	ToolSiteID                          string
 	PartnerCustomer                     bool
 	PartnerEnabled                      bool
 	DocURL                              string

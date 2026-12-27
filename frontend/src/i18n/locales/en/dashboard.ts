@@ -1,6 +1,13 @@
 export default {
   dashboard: {
     autoConnect: {
+      manual: "Open the setup helper and paste this site address.",
+      opening: "Opening the assistant. If it does not open, start it and paste the address or import link.",
+      retryOpen: "Try again",
+      copyImport: "Copy import link",
+      importCopied: "Import link copied",
+      confirmRow: "Check the site, account, app and key number. Only the selected key will be imported.",
+
       entry: 'Auto connect',
       startInApp: 'Open the setup helper, select your apps and click Connect.',
       checkSite: 'Check that the browser opens this site',

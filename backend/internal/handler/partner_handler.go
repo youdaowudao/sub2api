@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -38,17 +40,18 @@ func (h *UserHandler) SavePartnerBrand(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name          *string            `json:"name"`
-		Logo          *string            `json:"logo"`
-		Brand         *service.SiteBrand `json:"site_brand"`
-		OnlinePayment *bool              `json:"online_payment"`
+		Name          *string                `json:"name"`
+		Logo          *string                `json:"logo"`
+		Requested     *service.SiteAddresses `json:"requested_addresses"`
+		Brand         *service.SiteBrand     `json:"site_brand"`
+		OnlinePayment *bool                  `json:"online_payment"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || req.Name == nil || req.Logo == nil || req.Brand == nil {
 		response.BadRequest(c, "Expected name, logo and site_brand")
 		return
 	}
 	ctx := service.WithPartnerClientIP(c.Request.Context(), c.ClientIP())
-	site, err := h.partner.SaveBrand(ctx, subject.UserID, *req.Name, *req.Logo, req.Brand, req.OnlinePayment)
+	site, err := h.partner.SaveBrand(ctx, subject.UserID, *req.Name, *req.Logo, req.Brand, req.OnlinePayment, req.Requested)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -56,12 +59,56 @@ func (h *UserHandler) SavePartnerBrand(c *gin.Context) {
 	response.Success(c, site)
 }
 
-// ResolvePartner isolates local test hosts before either the SPA or a main-site
-// API can answer. Unknown or unavailable sites never fall through to the main site.
+// ResolvePartner runs before auth and the embedded SPA. A positive main-site
+// match and a failed tenant lookup must remain distinguishable.
 func (h *UserHandler) ResolvePartner(c *gin.Context) {
+	// The container probes the process over loopback, even when the website
+	// and the model gateway use separate public names. Keep the drain response.
+	if c.FullPath() == "/health" && (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) {
+		name := c.Request.Host
+		if bare, _, err := net.SplitHostPort(name); err == nil {
+			name = bare
+		}
+		if ip := net.ParseIP(name); strings.EqualFold(name, "localhost") || ip.IsLoopback() {
+			return
+		}
+	}
 	host, preview := service.PartnerPreviewHost(c.Request.Host)
+	var profile *service.ToolSite
 	if !preview {
-		return
+		if h == nil || h.partner == nil {
+			return
+		}
+		d := h.partner.ToolDirectory.Recover(c.Request.Context())
+		if d == nil {
+			return
+		}
+		if d.Failed {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
+		if !d.Strict {
+			// Single-site bootstrap before domain registration. Lookup is never
+			// available until the main administrator registers a trusted origin.
+			if c.Request.URL.Path == "/api/v1/tools/site" {
+				c.AbortWithStatus(http.StatusNotFound)
+			}
+			return
+		}
+		var found bool
+		profile, found = d.ResolveRequest(host, c.Request.URL.Path)
+		if !found {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		if profile.SiteID == "main" {
+			return
+		}
+		if c.Request.URL.Path == "/api/v1/tools/site" {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		host = "partner-" + profile.SiteID + ".localhost"
 	}
 	path := c.Request.URL.Path
 	if (strings.HasPrefix(path, "/assets/") || path == "/logo.svg" || path == "/brand/qq-penguin.png") && c.FullPath() == "" {
@@ -80,6 +127,16 @@ func (h *UserHandler) ResolvePartner(c *gin.Context) {
 			c.AbortWithStatus(http.StatusServiceUnavailable)
 		}
 		return
+	}
+	if profile != nil {
+		if !site.VerifiedProfile(profile) {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		site.Host, _ = service.PartnerPreviewHost(c.Request.Host)
+		if !profile.ServesPage(site.Host) {
+			site.Host = strings.TrimPrefix(profile.WebOrigin, "https://")
+		}
 	}
 	if !site.Enabled {
 		c.AbortWithStatus(http.StatusServiceUnavailable)
@@ -276,7 +333,7 @@ func (h *UserHandler) PartnerGroups(c *gin.Context) {
 		return
 	}
 	// Cached clients expect a numeric legacy field when previewing a quote.
-	response.Success(c, gin.H{"groups": cfg.Groups, "owner_fee": "0"})
+	response.Success(c, gin.H{"groups": cfg.Groups, "owner_fee": "0", "assistant_groups": cfg.AssistantGroups})
 }
 
 func (h *UserHandler) UpdatePartnerGroups(c *gin.Context) {
@@ -285,13 +342,14 @@ func (h *UserHandler) UpdatePartnerGroups(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Groups []service.PartnerGroupEdit `json:"groups"`
+		Assistant *service.AssistantGroupEdit `json:"assistant"`
+		Groups    []service.PartnerGroupEdit  `json:"groups"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid group edits")
 		return
 	}
-	cfg, err := h.partner.SavePartnerGroups(c.Request.Context(), scope.ActorID, req.Groups)
+	cfg, err := h.partner.SavePartnerGroups(c.Request.Context(), scope.ActorID, req.Groups, req.Assistant)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -395,4 +453,47 @@ func (h *UserHandler) VoidPartnerInvitations(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"count": affected})
+}
+
+func (h *UserHandler) FrameOriginsAndSites(ctx context.Context, settings *service.SettingService) ([]string, error) {
+	var partner *service.PartnerService
+	if h != nil {
+		partner = h.partner
+	}
+	if partner != nil {
+		partner.DirectorySource(settings)
+	}
+	origins, err := settings.GetFrameSrcOrigins(ctx, partner)
+	if err != nil && partner != nil {
+		partner.InstallDirectory(nil, err)
+	}
+	return origins, err
+}
+
+func (h *UserHandler) ToolSite(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if h == nil || h.partner == nil {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	d := h.partner.ToolDirectory.Load()
+	if match, ok := d.ResolveRequest(c.Request.Host, "/"); !ok || match.SiteID != "main" {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	v := c.Request.URL.Query()
+	if len(v) != 1 || (len(v["site_id"]) != 1 && len(v["host"]) != 1) || (v.Get("host") == "" && v.Get("site_id") == "") {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	row, err := h.partner.LookupToolSite(c.Request.Context(), d, v.Get("host"), v.Get("site_id"))
+	if err != nil {
+		if errors.Is(err, service.ErrPartnerSiteNotFound) {
+			c.AbortWithStatus(http.StatusNotFound)
+		} else {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+		}
+		return
+	}
+	c.JSON(http.StatusOK, row)
 }

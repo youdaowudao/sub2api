@@ -96,12 +96,19 @@ func TestPartnerCreationIsAtomicAndIsolated(t *testing.T) {
 	require.Equal(t, a.ID, host.OwnerID)
 	require.True(t, host.Enabled)
 	require.Nil(t, host.Brand)
-	_, err = app.SaveBrand(ctx, b.ID, "B", "", &service.SiteBrand{Kind: "qq", Account: "abcd"})
+	_, err = app.SaveBrand(ctx, b.ID, "B", "", &service.SiteBrand{Kind: "qq", Account: "abcd"}, nil, nil)
 	require.ErrorIs(t, err, service.ErrPartnerSiteNotFound)
-	for i := 0; i < 2; i++ {
-		_, err = app.SaveBrand(ctx, a.ID, "Site A", "", &service.SiteBrand{Kind: "wechat", QRURL: "/a.png"})
-		require.NoError(t, err)
-	}
+	online := true
+	addresses := &service.SiteAddresses{Web: []string{"https://www.a.example"}, API: []string{"https://api.a.example"}}
+	brand := &service.SiteBrand{Kind: "wechat", QRURL: "/a.png"}
+	_, err = app.SaveBrand(ctx, a.ID, "Site A", "", brand, &online, addresses)
+	require.NoError(t, err)
+	// An older settings form omits the addresses and online collection switch.
+	updated, err := app.SaveBrand(ctx, a.ID, "Site A", "", brand, nil, nil)
+	require.NoError(t, err)
+	require.True(t, updated.OnlinePayment)
+	require.Equal(t, addresses, updated.Requested)
+	require.Nil(t, updated.Addresses)
 	host, err = app.ResolveSite(ctx, hostname)
 	require.NoError(t, err)
 	require.Equal(t, "Site A", host.PublicSettings().SiteName)

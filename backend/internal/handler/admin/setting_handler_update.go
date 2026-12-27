@@ -590,6 +590,16 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			policy.CollectionRate = previous.CollectionRate
 		}
 	}
+	if req.PartnerPolicy != nil && len(req.PartnerPolicy.VerifiedSites) == 0 && previousSettings.PartnerPolicy != nil && len(previousSettings.PartnerPolicy.VerifiedSites) > 0 {
+		response.BadRequest(c, "Keep the main administrator website registered after activation")
+		return
+	}
+	if req.PartnerPolicy != nil && len(req.PartnerPolicy.VerifiedSites) > 0 && (previousSettings.PartnerPolicy == nil || !reflect.DeepEqual(req.PartnerPolicy.VerifiedSites, previousSettings.PartnerPolicy.VerifiedSites)) {
+		if err := req.PartnerPolicy.VerifyMainAccess(c.Request.Host); err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+	}
 	if req.PartnerPolicy == nil || reflect.DeepEqual(previousSettings.PartnerPolicy, req.PartnerPolicy) {
 		omitted[service.SettingKeyPartnerPolicy] = struct{}{}
 		req.PartnerPolicy = previousSettings.PartnerPolicy

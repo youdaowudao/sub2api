@@ -162,6 +162,22 @@ describe('feature route guard', () => {
     expect(owner.next).toHaveBeenCalledWith({ path: '/dashboard', replace: true })
   })
 
+  it('lets partner customers return to the assistant without changing checkout permissions', async () => {
+    appStore.publicSettingsLoaded = true
+    for (const payment_enabled of [false, true]) {
+      appStore.cachedPublicSettings = { partner_customer: true, payment_enabled }
+      for (const path of ['/auto-connect', '/keys', '/orders']) {
+        const page = runGuard({}, path)
+        await page.navigation
+        expect(page.next).toHaveBeenCalledWith()
+      }
+      const checkout = runGuard({}, '/purchase')
+      await checkout.navigation
+      if (payment_enabled) expect(checkout.next).toHaveBeenCalledWith()
+      else expect(checkout.next).toHaveBeenCalledWith({ path: '/dashboard', replace: true })
+    }
+  })
+
   it('waits for the first public-settings request before deciding payment access', async () => {
     const deferred = createDeferred<{ payment_enabled: boolean }>()
     appStore.fetchPublicSettings.mockImplementation(async () => {

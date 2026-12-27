@@ -11,10 +11,31 @@
     <p v-if="!rows.length && busy">{{ t('common.loading') }}</p>
     <p v-else-if="!rows.length && !error" class="py-8 text-center text-gray-500">{{ label('empty') }}</p>
     <form v-else-if="rows.length" class="space-y-5" @submit.prevent="confirming = true">
+      <fieldset v-if="rows.some(r => r.platform)" :disabled="busy" class="rounded-xl border border-gray-200 p-4 dark:border-dark-700">
+        <legend class="px-1 font-semibold">{{ label('assistant') }}</legend>
+        <p class="mb-3 text-sm text-gray-500 dark:text-dark-300">{{ label('autoHint') }}</p>
+        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <label v-for="purpose in apps" :key="purpose" class="min-w-0">
+            <span class="input-label">{{ names[purpose] || label('image') }}</span>
+            <select v-model.number="targets[purpose]" class="input" :data-testid="'assign-' + purpose">
+              <option :value="0">{{ label('auto') }}</option>
+              <option :value="-1">{{ label('off') }}</option>
+              <option v-if="(targets[purpose] ?? 0) > 0 && !choices(purpose).some(r => r.group_id === targets[purpose])"
+                :value="targets[purpose]" disabled>{{ label('replacement') }}</option>
+              <option v-for="row in choices(purpose)" :key="row.group_id" :value="row.group_id">
+                {{ row.display_name || row.group_name }} · ×{{ show(effectiveSale(row, purpose)) }}
+              </option>
+            </select>
+            <span class="mt-1 block break-words text-xs text-gray-500 dark:text-dark-300" :data-testid="'effective-' + purpose">{{ selection(purpose) }}</span>
+          </label>
+        </div>
+        <p v-if="sharedPurpose" class="mt-3 text-sm text-primary-700 dark:text-primary-300">{{ label('sharedPurpose') }}</p>
+        <button v-if="selectionChanged || impacts.length" type="submit" class="btn btn-secondary btn-sm mt-3" :disabled="busy || !canSave">{{ label('preview') }}</button>
+      </fieldset>
       <fieldset :disabled="busy" class="divide-y divide-gray-200 dark:divide-dark-600">
         <article v-for="line in quotes" :key="line.row.group_id" class="space-y-4 py-5">
           <div class="flex flex-wrap items-start justify-between gap-3">
-            <div>
+            <div class="min-w-0 flex-1">
               <h3 class="break-all font-semibold">{{ line.row.group_name }}</h3>
               <p class="mt-1 flex flex-wrap gap-x-5 gap-y-2 text-sm tabular-nums text-gray-600 dark:text-dark-300">
                 <span>{{ label('purchase') }} ×{{ show(line.row.purchase) }}</span>
@@ -22,7 +43,7 @@
                 <span>{{ label('margin') }} {{ show(line.profit) }}</span>
               </p>
             </div>
-            <label class="flex items-center gap-2 text-sm">
+            <label class="flex shrink-0 items-center gap-2 text-sm">
               {{ label('visible') }}
               <Toggle v-model="line.row.enabled" />
             </label>
@@ -61,8 +82,14 @@
       <button type="submit" class="btn btn-primary" :disabled="busy || !canSave">{{ label('preview') }}</button>
     </form>
     <BaseDialog :show="confirming" :title="label('preview')" width="wide" :show-close-button="!busy" @close="cancel">
-      <p class="mb-3">{{ t('partner.groupPricing.bulk', { count: changes.length }) }}</p>
-      <ul class="divide-y divide-gray-200 dark:divide-dark-700">
+      <p v-if="changes.length" class="mb-3">{{ t('partner.groupPricing.bulk', { count: changes.length }) }}</p>
+      <ul v-if="impacts.length" class="mb-3 space-y-2 rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-800">
+        <li v-for="change in impacts" :key="change.app" class="min-w-0 break-words">
+          <strong>{{ names[change.app] || label('image') }}</strong>
+          <div class="text-gray-600 dark:text-dark-300">{{ change.before }} → {{ change.after }}</div>
+        </li>
+      </ul>
+      <ul v-if="changes.length" class="divide-y divide-gray-200 dark:divide-dark-700">
         <li v-for="item in changes" :key="item.row.group_id" class="space-y-1 py-3 text-sm tabular-nums">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <strong class="break-all">{{ item.row.display_name || item.row.group_name }}</strong>
@@ -89,15 +116,71 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import Toggle from '@/components/common/Toggle.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import { getPartnerGroups, savePartnerGroups, type PartnerGroupRow, type PartnerPricingMode } from '@/api/partner'
+import { getPartnerGroups, savePartnerGroups, type AssistantTargets, type PartnerGroupRow, type PartnerPricingMode } from '@/api/partner'
 
 type Row = PartnerGroupRow & { input: string }
 const { t } = useI18n()
 const app = useAppStore()
 const modes: PartnerPricingMode[] = ['percent', 'fixed', 'manual']
 const label = (key: string) => t('partner.groupPricing.' + key)
+const apps = ['codex', 'image', 'claude', 'antigravity'] as const
+const names = { codex: 'Codex', image: '', claude: 'Claude', antigravity: 'Antigravity' }
+const targets = ref<AssistantTargets>({})
+const savedTargets = ref<AssistantTargets>({})
+const selectionChanged = computed(() => apps.some(app => (targets.value[app] ?? 0) !== (savedTargets.value[app] ?? 0)))
+function compatible(app: typeof apps[number], row: Row) {
+  if (app === 'image') return row.allow_image_generation && ['openai', 'composite'].includes(row.platform ?? '')
+  return row.platform === ({ codex: 'openai', claude: 'anthropic', antigravity: 'gemini' })[app]
+}
+function choices(app: typeof apps[number]) {
+  return rows.value.filter(row => row.enabled && compatible(app, row))
+}
+function effectiveSale(row: Row, app: typeof apps[number]) {
+  const quote = preview(row)
+  if (app !== 'image' || !row.image_rate_independent) return quote.sale
+  const rate = Number(row.image_rate_multiplier)
+  const originalRow = original.get(row.group_id)!
+  const reference = quote.priceEdited ? Number(row.purchase) : Number(originalRow.reference_rate)
+  let sale = quote.sale
+  if (row.mode === 'fixed') sale = rate + quote.value
+  else if (row.mode === 'percent') sale = rate * (1 + quote.value)
+  else if (reference > 0) sale = Number((rate * quote.value / reference).toFixed(8))
+  else if (rate === 0) sale = quote.value
+  return Math.max(rate, sale)
+}
+type Purpose = typeof apps[number]
+function effective(app: Purpose, before = false) {
+  const id = (before ? savedTargets : targets).value[app] ?? 0
+  const result = { id: 0, value: label('off') }
+  if (id < 0) return result
+  const candidates = before ? originalRows.value : rows.value
+  const eligible = candidates.filter(row => row.enabled && compatible(app, row))
+  const selected = eligible.find(row => row.group_id === id)
+  const best = eligible.reduce<Row | undefined>((old, row) => {
+    if (!old) return row
+    const diff = effectiveSale(row, app) - effectiveSale(old, app)
+    return diff > 0 || (diff === 0 && (row.position < old.position ||
+      (row.position === old.position && row.group_id < old.group_id))) ? row : old
+  }, undefined)
+  const chosen = selected ?? best
+  if (!chosen) return { id: 0, value: label('noEligible') }
+  const prefix = selected ? '' : (id > 0 ? label('replacement') : label('auto')) + ' · '
+  return { id: chosen.group_id, value: prefix + (chosen.display_name || chosen.group_name) + ' ×' + show(effectiveSale(chosen, app)) }
+}
+const sharedPurpose = computed(() => {
+  const coding = effective('codex').id
+  return coding > 0 && coding === effective('image').id
+})
+function selection(app: Purpose) { return effective(app).value }
+const impacts = computed(() => apps.flatMap(app => {
+  const before = effective(app, true)
+  const after = effective(app)
+  return before.id === after.id && before.value === after.value && (savedTargets.value[app] ?? 0) === (targets.value[app] ?? 0)
+    ? [] : [{ app, before: before.value, after: after.value }]
+}))
 const rows = ref<Row[]>([])
 const original = new Map<number, PartnerGroupRow>()
+const originalRows = ref<Row[]>([])
 const busy = ref(false)
 const confirming = ref(false)
 const error = ref('')
@@ -141,12 +224,14 @@ function preview(row: Row) {
 
 const quotes = computed(() => rows.value.map(preview))
 const changes = computed(() => quotes.value.filter(q => q.changed))
-const canSave = computed(() => changes.value.length > 0 && changes.value.every(q => q.valid))
+const canSave = computed(() => (selectionChanged.value || changes.value.length > 0) && changes.value.every(q => q.valid))
 
 function display(data: PartnerGroupRow[]) {
   data.forEach(row => original.set(row.group_id, row))
   rows.value = Array.from(original.values()).map(editable)
     .sort((a, b) => a.position - b.position || a.group_id - b.group_id)
+  // A preference-only save returns no rows. Keep the full catalog for the next confirmation.
+  originalRows.value = rows.value.map(row => ({ ...row }))
 }
 
 async function load() {
@@ -155,6 +240,8 @@ async function load() {
   try {
     const catalog = await getPartnerGroups()
     original.clear()
+    savedTargets.value = { ...catalog.assistant_groups }
+    targets.value = Object.fromEntries(apps.map(a => [a, catalog.assistant_groups?.[a] ?? 0]))
     display(catalog.groups)
   } catch {
     error.value = label('failed')
@@ -177,7 +264,13 @@ async function commit() {
       enabled: row.enabled, position: row.position, purchase: row.purchase, revision: row.revision,
       mode: row.mode, amount: priceEdited ? String(value) : row.mode === 'manual' ? row.sale : row.amount
     }))
-    display(await savePartnerGroups(payload))
+    if (selectionChanged.value) {
+      const change = { previous: savedTargets.value, next: { ...targets.value } }
+      display(await savePartnerGroups(payload, change))
+      savedTargets.value = change.next
+    } else {
+      display(await savePartnerGroups(payload))
+    }
     app.showSuccess(t('partner.saved'))
   } catch {
     error.value = label('conflict')

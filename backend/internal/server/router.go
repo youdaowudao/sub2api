@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -44,10 +45,14 @@ func SetupRouter(
 	emptyOrigins := []string{}
 	cachedFrameOrigins.Store(&emptyOrigins)
 
+	// A second save must never publish an older directory over the first.
+	var refreshMu sync.Mutex
 	refreshFrameOrigins := func() {
+		refreshMu.Lock()
+		defer refreshMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), frameSrcRefreshTimeout)
 		defer cancel()
-		origins, err := settingService.GetFrameSrcOrigins(ctx)
+		origins, err := handlers.User.FrameOriginsAndSites(ctx, settingService)
 		if err != nil {
 			// 获取失败时保留已有缓存，避免 frame-src 被意外清空
 			return
