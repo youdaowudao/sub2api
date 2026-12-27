@@ -194,6 +194,28 @@ export interface PartnerBalanceCode extends PartnerInvitation {
   batch_id: number
 }
 
+export interface OwnerTransfer {
+  site_id: number
+  personal: number
+  available: number
+  pending: number
+  enabled: boolean
+  entry_id: number
+  amount: number
+  wallet: number
+  replayed: boolean
+}
+
+const ownerTransferURL = '/user/partner/wallet/transfer'
+
+export async function getOwnerTransfer() {
+  return (await apiClient.get<OwnerTransfer>(ownerTransferURL)).data
+}
+
+export async function postOwnerTransfer(siteID: number, amount: number) {
+  return (await apiClient.post<OwnerTransfer>(ownerTransferURL, { site_id: siteID, amount })).data
+}
+
 export interface PartnerWalletEntry {
   code_id: number | null
   source_id?: number | null

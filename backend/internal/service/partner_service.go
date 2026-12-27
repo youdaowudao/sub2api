@@ -108,6 +108,8 @@ type PartnerSnapshot struct {
 }
 
 type PartnerRepository interface {
+	OwnerTransfer(ctx context.Context, ownerID int64) (*PartnerOwnerTransfer, error)
+	TransferToWallet(ctx context.Context, ownerID, expectedSite int64, amount float64) (*PartnerOwnerTransfer, error)
 	PartnerGroupCatalog(ctx context.Context, ownerID int64) (*PartnerGroupCatalog, error)
 	StorePartnerGroups(ctx context.Context, ownerID int64, rows []PartnerGroupRow) error
 	ListBalanceCodes(ctx context.Context, ownerID int64, batchID int64, offset, limit int) ([]PartnerBalanceCode, int64, error)

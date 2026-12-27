@@ -359,6 +359,7 @@ http	GET	/api/v1/user/partner/invitations	handler.(*UserHandler).PartnerInvitati
 http	GET	/api/v1/user/partner/registration	handler.(*UserHandler).PartnerRegistration-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
 http	GET	/api/v1/user/partner/groups	handler.(*UserHandler).PartnerGroups-fm	主站	阶段2，主站站长只管理名下分站，不能选其他站
 http	GET	/api/v1/user/partner/wallet/history	handler.(*UserHandler).ListWalletEntries-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
+http	GET	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).PartnerOwnerTransfer-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	全站只认一个域名，分站先不开
 http	GET	/api/v1/user/platform-quotas	handler.(*UserHandler).GetMyPlatformQuotas-fm	都能用	阶段2。只看自己的，金额是本站售价
 http	GET	/api/v1/user/profile	handler.(*UserHandler).GetProfile-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
@@ -717,6 +718,7 @@ http	POST	/api/v1/user/partner/customers/:customerID/balance	handler.(*UserHandl
 http	POST	/api/v1/user/partner/invitations	handler.(*UserHandler).IssuePartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	POST	/api/v1/user/partner/invitations/void	handler.(*UserHandler).VoidPartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	POST	/api/v1/user/partner/wallet/redeem	handler.(*RedeemHandler).RedeemPartnerStock-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
+http	POST	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).TransferToPartnerWallet-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	POST	/api/v1/user/passkeys/register/begin	handler.(*PasskeyHandler).BeginRegistration-fm	主站	全站只认一个域名，分站先不开
 http	POST	/api/v1/user/passkeys/register/finish	handler.(*PasskeyHandler).FinishRegistration-fm	主站	全站只认一个域名，分站先不开
 http	POST	/api/v1/user/totp/disable	handler.(*TotpHandler).Disable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
@@ -1165,6 +1167,7 @@ mcp	GET	/api/v1/user/partner/invitations	handler.(*UserHandler).PartnerInvitatio
 mcp	GET	/api/v1/user/partner/registration	handler.(*UserHandler).PartnerRegistration-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/groups	handler.(*UserHandler).PartnerGroups-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/wallet/history	handler.(*UserHandler).ListWalletEntries-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).PartnerOwnerTransfer-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/platform-quotas	handler.(*UserHandler).GetMyPlatformQuotas-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/profile	handler.(*UserHandler).GetProfile-fm	主站	分站不开 MCP；和网页同一个接口
@@ -1365,6 +1368,7 @@ mcp	POST	/api/v1/user/partner/customers/:customerID/balance	handler.(*UserHandle
 mcp	POST	/api/v1/user/partner/invitations	handler.(*UserHandler).IssuePartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/invitations/void	handler.(*UserHandler).VoidPartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/wallet/redeem	handler.(*RedeemHandler).RedeemPartnerStock-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).TransferToPartnerWallet-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/passkeys/register/begin	handler.(*PasskeyHandler).BeginRegistration-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/passkeys/register/finish	handler.(*PasskeyHandler).FinishRegistration-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/totp/disable	handler.(*TotpHandler).Disable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程

@@ -1,13 +1,15 @@
 import { describe, it, vi, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import PartnerView from '../PartnerView.vue'
-import { issueBalanceCodes, listBalanceCodes, exportBalanceCodes, redeemPartnerStock, listWalletEntries, getWorkspace, saveBrand, listInvitations, issueInvitations, voidInvitations } from '@/api/partner'
+import { getOwnerTransfer, postOwnerTransfer, issueBalanceCodes, listBalanceCodes, exportBalanceCodes, redeemPartnerStock, listWalletEntries, getWorkspace, saveBrand, listInvitations, issueInvitations, voidInvitations } from '@/api/partner'
 import type { PartnerSite, PartnerWorkspace } from '@/api/partner'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copied: false, copyToClipboard: vi.fn() }) }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn(), showWarning: vi.fn() }) }))
-vi.mock('@/api/partner', () => ({ getWorkspace: vi.fn(), issueBalanceCodes: vi.fn(), listBalanceCodes: vi.fn(), exportBalanceCodes: vi.fn(), listWalletEntries: vi.fn().mockResolvedValue({ items: [], pages: 1 }), redeemPartnerStock: vi.fn(), saveBrand: vi.fn(), listInvitations: vi.fn(), issueInvitations: vi.fn(), voidInvitations: vi.fn() }))
+const applyBalance = vi.fn()
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ applyBalance }) }))
+vi.mock('@/api/partner', () => ({ postOwnerTransfer: vi.fn(), getOwnerTransfer: vi.fn().mockResolvedValue({ site_id: 3, available: 0, enabled: true }), getWorkspace: vi.fn(), issueBalanceCodes: vi.fn(), listBalanceCodes: vi.fn(), exportBalanceCodes: vi.fn(), listWalletEntries: vi.fn().mockResolvedValue({ items: [], pages: 1 }), redeemPartnerStock: vi.fn(), saveBrand: vi.fn(), listInvitations: vi.fn(), issueInvitations: vi.fn(), voidInvitations: vi.fn() }))
 vi.mock('@/features/partner/components/PartnerRecords.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/features/partner/components/PartnerRegistrationEditor.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/utils/apiError', () => ({ extractApiErrorMessage: (err: Error) => err.message }))
@@ -227,4 +229,80 @@ describe('partner workspace', () => {
     }
   })
 
+
+  it('confirms the one-off amount and keeps the stock form available after settlement', async () => {
+    const info = { site_id: site.id, available: 60, pending: 20, personal: 80, entry_id: 0, enabled: true, wallet: 0, amount: 0, replayed: false }
+    vi.mocked(getOwnerTransfer).mockResolvedValueOnce(info)
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site })
+    const w = mount(PartnerView)
+    await flushPromises()
+    await w.get('[data-testid="wallet-shortcut"]').trigger('click')
+    await flushPromises()
+    const box = w.get('[data-testid="owner-transfer"]')
+    expect(box.get('input').element.value).toBe('60')
+    expect(box.text()).toContain('partner.ownerTransfer.pending')
+    await box.get('input').setValue('60.01')
+    await box.get('form').trigger('submit')
+    expect(postOwnerTransfer).not.toHaveBeenCalled()
+    await box.get('input').setValue('25')
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    await box.get('form').trigger('submit')
+    expect(postOwnerTransfer).not.toHaveBeenCalled()
+    vi.mocked(postOwnerTransfer).mockResolvedValueOnce({ ...info, amount: 25, personal: 55, entry_id: 78, wallet: 25, available: 0 })
+    await box.get('form').trigger('submit')
+    await flushPromises()
+    expect(postOwnerTransfer).toHaveBeenCalledTimes(1)
+    expect(postOwnerTransfer).toHaveBeenCalledWith(site.id, 25)
+    expect(applyBalance).toHaveBeenCalledWith(55)
+    expect(box.get('[role="status"]').text()).toContain('partner.ownerTransfer.done')
+    expect(box.find('input').exists()).toBe(false)
+    expect(w.get('[data-testid="site-wallet"]').text()).toContain('¥25')
+    expect(w.get('[data-testid="site-wallet"] input[type="text"]').exists()).toBe(true)
+    confirm.mockRestore()
+    w.unmount()
+  })
+
+  it('reads the receipt after a lost response without posting a second debit', async () => {
+    const info = { site_id: site.id, available: 1, pending: 0, personal: 1, entry_id: 0, enabled: true, wallet: 0, amount: 0, replayed: false }
+    vi.mocked(getOwnerTransfer).mockResolvedValueOnce(info).mockResolvedValueOnce({ ...info, entry_id: 4, amount: 1, available: 0, personal: 0, enabled: false })
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site })
+    vi.mocked(postOwnerTransfer).mockRejectedValueOnce(new Error('Lost response'))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const w = mount(PartnerView)
+    await flushPromises()
+    await w.get('[data-testid="wallet-shortcut"]').trigger('click')
+    await flushPromises()
+    const box = w.get('[data-testid="owner-transfer"]')
+    await box.get('form').trigger('submit')
+    await flushPromises()
+    expect(box.get('[role="alert"]').text()).toContain('Lost response')
+    await box.get('button').trigger('click')
+    await flushPromises()
+    expect(box.get('[role="status"]').text()).toContain('partner.ownerTransfer.done')
+    expect(postOwnerTransfer).toHaveBeenCalledTimes(1)
+    expect(box.find('form').exists()).toBe(false)
+    confirm.mockRestore()
+    w.unmount()
+  })
+
+  it('keeps the original history request on mount and rejects a quote for another site', async () => {
+    vi.mocked(listWalletEntries).mockClear()
+    vi.mocked(postOwnerTransfer).mockClear()
+    const info = { site_id: site.id, available: 0, pending: 0, personal: 15, entry_id: 123, enabled: true, wallet: 30, amount: 30, replayed: false }
+    vi.mocked(getOwnerTransfer).mockResolvedValueOnce(info).mockResolvedValueOnce({ ...info, site_id: site.id + 1, entry_id: 0, available: 15 })
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site })
+    const w = mount(PartnerView)
+    await flushPromises()
+    await w.get('[data-testid="wallet-shortcut"]').trigger('click')
+    await flushPromises()
+    expect(listWalletEntries).toHaveBeenCalledTimes(1)
+    expect(w.get('[data-testid="owner-transfer"] [role="status"]').exists()).toBe(true)
+    await w.get('nav button').trigger('click')
+    await w.get('[data-testid="wallet-shortcut"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="owner-transfer"] [role="alert"]').text()).toContain('partner.ownerTransfer.changed')
+    expect(w.find('[data-testid="owner-transfer"] form').exists()).toBe(false)
+    expect(postOwnerTransfer).not.toHaveBeenCalled()
+    w.unmount()
+  })
 })

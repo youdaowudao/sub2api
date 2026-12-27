@@ -55,3 +55,19 @@ func TestPartnerCustomerTransferInputs(t *testing.T) {
 		require.ErrorIs(t, err, ErrPartnerTransfer)
 	}
 }
+
+func TestPartnerOwnerTransferInputs(t *testing.T) {
+	ctx := context.Background()
+	user := &UserService{}
+	for _, amount := range []float64{0, -1, 0.000000001, math.NaN(), math.Inf(1)} {
+		_, err := user.TransferToPartnerWallet(ctx, nil, 7, 4, amount)
+		require.ErrorIs(t, err, ErrPartnerOwnerAmount)
+	}
+	for _, enabled := range []bool{true, false} {
+		site := WithPartnerHost(ctx, &PartnerHost{ID: 4, Enabled: enabled})
+		_, err := user.TransferToPartnerWallet(site, nil, 7, 4, 1)
+		require.ErrorIs(t, err, ErrPartnerOwnerAmount)
+		_, err = (&PartnerService{}).OwnerTransfer(site, 7)
+		require.ErrorIs(t, err, ErrPartnerSiteNotFound)
+	}
+}

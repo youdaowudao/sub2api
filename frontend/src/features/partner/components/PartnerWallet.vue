@@ -18,6 +18,7 @@
       <p v-if="failure" role="alert" class="text-sm text-red-600">{{ failure }}</p>
       <p v-if="receipt" role="status" class="text-emerald-600">{{ t('partner.topUp.received', receipt) }}</p>
     </form>
+    <PartnerOwnerTransfer :key="site.id" :site-id="site.id" :site="site.name || site.host" @transferred="settled" />
     <div class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600">
       <h3 class="font-medium">{{ t('partner.topUp.history') }}</h3>
       <p v-if="loading">{{ t('common.loading') }}</p>
@@ -55,6 +56,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import PartnerOwnerTransfer from './PartnerOwnerTransfer.vue'
 import { useI18n } from 'vue-i18n'
 import { redeemPartnerStock, listWalletEntries, type PartnerSite, type PartnerWalletEntry } from '@/api/partner'
 import { extractApiErrorMessage } from '@/utils/apiError'
@@ -89,6 +91,12 @@ async function load(target: number) {
   } finally {
     if (current === request) loading.value = false
   }
+}
+
+function settled(value: number) {
+  receipt.value = undefined
+  emit('balance', value)
+  void load(1)
 }
 
 async function redeem() {

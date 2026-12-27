@@ -304,29 +304,60 @@ func (s *PaymentService) invalidateRefundBalanceCache(ctx context.Context, userI
 	s.redeemService.invalidateRedeemCaches(ctx, userID, &RedeemCode{Type: RedeemTypeBalance})
 }
 
-func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
-	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusIn(OrderStatusCompleted, OrderStatusRefundRequested, OrderStatusRefundFailed)).SetStatus(OrderStatusRefunding).Save(ctx)
+func claimRefundOrder(ctx context.Context, client *dbent.Client, orderID int64) error {
+	c, err := client.PaymentOrder.Update().Where(paymentorder.IDEQ(orderID), paymentorder.StatusIn(OrderStatusCompleted, OrderStatusRefundRequested, OrderStatusRefundFailed)).SetStatus(OrderStatusRefunding).Save(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("lock: %w", err)
+		return fmt.Errorf("lock: %w", err)
 	}
 	if c == 0 {
-		return nil, infraerrors.Conflict("CONFLICT", "order status changed")
+		return infraerrors.Conflict("CONFLICT", "order status changed")
 	}
-	if p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
-		// Skip balance deduction on retry if previous attempt already deducted
-		// but failed to roll back (REFUND_ROLLBACK_FAILED in audit log).
-		if !s.hasAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED") {
-			deducted, err := s.deductAvailableBalance(ctx, p.Order.UserID, p.BalanceToDeduct)
-			if err != nil {
-				s.restoreStatus(ctx, p)
-				return nil, fmt.Errorf("deduction: %w", err)
-			}
-			p.BalanceToDeduct = deducted
-			s.invalidateRefundBalanceCache(ctx, p.Order.UserID)
-		} else {
-			slog.Warn("skipping balance deduction on retry (previous rollback failed)", "orderID", p.OrderID)
-			p.BalanceToDeduct = 0
+	return nil
+}
+
+// The order must keep reserving the requested amount until the debit is visible.
+// Commit before contacting the gateway. No database lock spans a provider call.
+func (s *PaymentService) holdRefundBalance(ctx context.Context, p *RefundPlan) error {
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin refund: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	txCtx := dbent.NewTxContext(ctx, tx)
+	if err := claimRefundOrder(txCtx, tx.Client(), p.OrderID); err != nil {
+		return err
+	}
+	// A previous failed rollback left the amount debited. Preserve that retry path.
+	held, err := tx.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(p.OrderID, 10)), paymentauditlog.ActionEQ("REFUND_ROLLBACK_FAILED")).Exist(txCtx)
+	if err != nil {
+		return fmt.Errorf("refund audit: %w", err)
+	}
+	var deducted float64
+	if !held {
+		deducted, err = s.deductAvailableBalance(txCtx, p.Order.UserID, p.BalanceToDeduct)
+		if err != nil {
+			return fmt.Errorf("deduction: %w", err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit refund reservation: %w", err)
+	}
+	p.BalanceToDeduct = deducted
+	if held {
+		slog.Warn("skipping balance deduction on retry (previous rollback failed)", "orderID", p.OrderID)
+	} else {
+		s.invalidateRefundBalanceCache(ctx, p.Order.UserID)
+	}
+	return nil
+}
+
+func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
+	if p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
+		if err := s.holdRefundBalance(ctx, p); err != nil {
+			return nil, err
+		}
+	} else if err := claimRefundOrder(ctx, s.entClient, p.OrderID); err != nil {
+		return nil, err
 	}
 	if p.DeductionType == payment.DeductionTypeSubscription && p.SubDaysToDeduct > 0 && p.SubscriptionID > 0 {
 		if !s.hasAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED") {

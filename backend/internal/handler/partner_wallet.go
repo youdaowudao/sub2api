@@ -167,3 +167,39 @@ func (h *UserHandler) TransferPartnerCustomerBalance(c *gin.Context) {
 	}
 	response.Success(c, receipt)
 }
+
+func (h *UserHandler) PartnerOwnerTransfer(c *gin.Context) {
+	scope, ok := partnerScope(c, false)
+	if !ok {
+		return
+	}
+	result, err := h.partner.OwnerTransfer(c.Request.Context(), scope.ActorID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	response.Success(c, result)
+}
+
+func (h *UserHandler) TransferToPartnerWallet(c *gin.Context) {
+	scope, ok := partnerScope(c, false)
+	if !ok {
+		return
+	}
+	var req struct {
+		SiteID int64   `json:"site_id" binding:"required"`
+		Amount float64 `json:"amount"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		response.BadRequest(c, "请核对转入金额")
+		return
+	}
+	receipt, err := h.userService.TransferToPartnerWallet(c.Request.Context(), h.partner, scope.ActorID, req.SiteID, req.Amount)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	response.Success(c, receipt)
+}

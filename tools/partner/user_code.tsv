@@ -195,3 +195,6 @@ sql	internal/repository/partner_wallet.go	redeemCodeRepository.ApplyPartnerCode	
 migration	migrations/290_partner_customer_moves.sql	-	deb9a7199f36	只分站	自收原记录关联本站客户，继承已核销客户编号
 sql	internal/repository/partner_customer_balance.go	partnerRepository.ListCustomerReceipts	95a6eee22aab	只分站	阶段 3，站长和本站客户必须与原自收扣款属于同一分站，余额与回款在同一事务
 sql	internal/repository/partner_customer_balance.go	partnerRepository.MoveCustomerMoney	c38ac5d3796f	只分站	阶段 3，站长和本站客户必须与原自收扣款属于同一分站，余额与回款在同一事务
+ref	internal/repository/partner_owner_transfer.go	partnerRepository.OwnerTransfer	53721e248312	只主站	阶段 3，登录主站站长只能从本人个人余额向自己分站一次转入；成功按账号唯一
+sql	internal/repository/partner_owner_transfer.go	(常量或变量) partnerOwnerFunds	88cdd40f8d10	只主站	阶段 3，登录主站站长只能从本人个人余额向自己分站一次转入；成功按账号唯一
+sql	internal/repository/partner_owner_transfer.go	partnerRepository.TransferToWallet	d586415eb256	只主站	阶段 3，登录主站站长只能从本人个人余额向自己分站一次转入；成功按账号唯一

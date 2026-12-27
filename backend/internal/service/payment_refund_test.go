@@ -820,3 +820,35 @@ func (p *refundQueryProviderTestDouble) QueryRefund(_ context.Context, req payme
 	p.lastQuery = req
 	return p.refundResponse, nil
 }
+
+func TestRefundClaimAndOwnerDebitAreAtomic(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "owner-handoff")
+	order, err := client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefundRequested).SetRefundAmount(20).Save(ctx)
+	require.NoError(t, err)
+	_, err = client.User.UpdateOneID(order.UserID).SetBalance(80).Save(ctx)
+	require.NoError(t, err)
+	failed := errors.New("simulated failure after debit")
+	repo := &mockUserRepo{deductAvailableBalanceFn: func(call context.Context, userID int64, amount float64) (float64, error) {
+		tx := dbent.TxFromContext(call)
+		if tx == nil {
+			return 0, errors.New("refund reservation visible before debit")
+		}
+		locked, err := tx.PaymentOrder.Get(call, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusRefunding, locked.Status)
+		_, err = tx.User.UpdateOneID(userID).AddBalance(-amount).Save(call)
+		require.NoError(t, err)
+		return 0, failed
+	}}
+	plan := &RefundPlan{OrderID: order.ID, Order: order, RefundAmount: 20, GatewayAmount: 20, DeductionType: payment.DeductionTypeBalance, BalanceToDeduct: 20}
+	_, err = (&PaymentService{entClient: client, userRepo: repo}).ExecuteRefund(ctx, plan)
+	require.ErrorIs(t, err, failed)
+	saved, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefundRequested, saved.Status)
+	u, err := client.User.Get(ctx, order.UserID)
+	require.NoError(t, err)
+	require.Equal(t, 80.0, u.Balance)
+}
