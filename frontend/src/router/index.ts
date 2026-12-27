@@ -928,7 +928,7 @@ router.beforeEach(async (to, _from, next) => {
   // Set page title
   const appStore = useAppStore()
   if (appStore.cachedPublicSettings?.partner_customer) {
-    const publicPages = ['/home', '/login', '/register', '/email-verify', '/payment/result']
+    const publicPages = ['/home', '/login', '/register', '/email-verify', '/forgot-password', '/reset-password', '/payment/result']
     const customerPages = [autoConnectPath, '/dashboard', '/keys', '/usage', '/redeem', '/profile', '/orders']
     if (appStore.cachedPublicSettings.payment_enabled) {
       customerPages.push('/purchase', '/payment/qrcode', '/payment/stripe', '/payment/stripe-popup')

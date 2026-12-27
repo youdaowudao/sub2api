@@ -321,6 +321,8 @@ type ContentModerationModelFilter struct {
 }
 
 type ContentModerationCheckInput struct {
+	// Trusted request provenance is not part of the customer payload.
+	station            *PartnerHost
 	riskControlLogOnly bool // Captured at admission and retained by asynchronous tasks.
 	releaseAuditMemory func()
 	RequestID          string
@@ -898,6 +900,7 @@ func (s *ContentModerationService) TestAPIKeys(ctx context.Context, input TestCo
 }
 
 func (s *ContentModerationService) Check(ctx context.Context, input ContentModerationCheckInput) (decision *ContentModerationDecision, err error) {
+	input.station = PartnerFromContext(ctx)
 	allow := &ContentModerationDecision{Allowed: true, Action: ContentModerationActionAllow}
 	if s == nil || s.settingRepo == nil || s.repo == nil {
 		slog.Info("content_moderation.skip_unavailable",
@@ -1444,6 +1447,7 @@ func (s *ContentModerationService) enqueueRecord(input ContentModerationCheckInp
 		return
 	}
 	accepted, queueSize := s.enqueueTask(cfg, contentModerationTask{
+		input:            ContentModerationCheckInput{station: input.station},
 		inputHash:        inputHash,
 		log:              log,
 		config:           cloneContentModerationConfig(cfg),
@@ -1488,6 +1492,11 @@ func (s *ContentModerationService) worker(id int) {
 					slog.Error("content_moderation.worker_panic", "worker_id", id, "recover", r)
 				}
 			}()
+			// Both queued decisions and already classified log records run outside
+			// the HTTP request. Restore only the account scope, not its cancellation.
+			if task.input.station != nil {
+				ctx = WithPartnerHost(ctx, task.input.station)
+			}
 			if task.log != nil {
 				s.asyncActive.Add(1)
 				defer s.asyncActive.Add(-1)
@@ -2381,6 +2390,9 @@ func contentModerationEmailVariables(log *ContentModerationLog, cfg *ContentMode
 }
 
 func (s *ContentModerationService) siteName(ctx context.Context) string {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().SiteName
+	}
 	if s == nil || s.settingRepo == nil {
 		return "Sub2API"
 	}

@@ -395,6 +395,9 @@ func (s *AuthService) SendRegistrationVerifyCodeAsync(ctx context.Context, email
 		return nil, ErrEmailReserved
 	}
 	// 检查邮箱是否已存在（含 +别名 / Gmail 点号变体归一化；在发信前拦截，避免批量脚本消耗发信配额）
+	if err := s.emailService.checkPartnerDelivery(ctx); err != nil {
+		return nil, err
+	}
 	existsEmail, err := s.existsByEmailOrAlias(ctx, email)
 	if err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email exists: %v", err)
@@ -1703,7 +1706,13 @@ func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendB
 
 	// Get site name
 	siteName := "Sub2API"
-	if s.settingService != nil {
+	if site := PartnerFromContext(ctx); site != nil {
+		siteName = site.PublicSettings().SiteName
+		frontendBaseURL = site.ResetOrigin()
+		if frontendBaseURL == "" {
+			return "", "", false
+		}
+	} else if s.settingService != nil {
 		siteName = s.settingService.GetSiteName(ctx)
 	}
 
@@ -1721,6 +1730,10 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, email, frontendB
 	}
 	if s.emailService == nil {
 		return ErrServiceUnavailable
+	}
+
+	if err := s.emailService.checkPartnerDelivery(ctx); err != nil {
+		return err
 	}
 
 	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
@@ -1747,12 +1760,16 @@ func (s *AuthService) RequestPasswordResetAsync(ctx context.Context, email, fron
 		return ErrServiceUnavailable
 	}
 
+	if err := s.emailQueueService.emailService.checkPartnerDelivery(ctx); err != nil {
+		return err
+	}
+
 	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
 	if !shouldProceed {
 		return nil // Silent success to prevent enumeration
 	}
 
-	if err := s.emailQueueService.EnqueuePasswordReset(email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
+	if err := s.emailQueueService.queueReset(ctx, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue password reset email for %s: %v", email, err)
 		return nil // Silent success to prevent enumeration
 	}

@@ -10,6 +10,7 @@ type PartnerRegistration struct {
 	Delivery            *PartnerVerificationForm `json:"verification,omitempty"`
 	Enabled             bool                     `json:"registration_enabled"`
 	VerifyEmail         bool                     `json:"email_verify_enabled"`
+	PasswordReset       *bool                    `json:"password_reset_enabled,omitempty"`
 	AllowedSuffixes     []string                 `json:"registration_email_suffix_whitelist"`
 	DomainQuota         bool                     `json:"registration_email_domain_quota_enabled"`
 	VerifyOverseas      bool                     `json:"registration_overseas_verify_enabled"`
@@ -30,7 +31,7 @@ func RegistrationForPartnerSite(values map[string]string) PartnerRegistration {
 	rpm, _ := strconv.Atoi(values[SettingKeyDefaultUserRPMLimit])
 	ips, _ := ParseRegistrationIPBlacklist(values[SettingKeyRegistrationIPBlacklist])
 	return PartnerRegistration{
-		Delivery: partnerVerificationSummary(values), Enabled: public.RegistrationEnabled, VerifyEmail: public.EmailVerifyEnabled,
+		Delivery: partnerVerificationSummary(values), Enabled: public.RegistrationEnabled, VerifyEmail: public.EmailVerifyEnabled, PasswordReset: &public.PasswordResetEnabled,
 		AllowedSuffixes: public.RegistrationEmailSuffixWhitelist, DomainQuota: public.RegistrationEmailDomainQuotaEnabled,
 		VerifyOverseas:      values[SettingKeyRegistrationOverseasVerifyEnabled] != "false",
 		VerifyOverseasEmail: values[SettingKeyRegistrationOverseasEmailVerifyEnabled] == "true",
@@ -70,6 +71,9 @@ func (req PartnerRegistration) settings() (map[string]string, error) {
 		SettingKeyInvitationCodeEnabled:                  strconv.FormatBool(req.Invitation),
 		SettingKeyDefaultConcurrency:                     strconv.Itoa(req.Concurrency),
 		SettingKeyDefaultUserRPMLimit:                    strconv.Itoa(req.RPM),
+	}
+	if req.PasswordReset != nil {
+		settings[SettingKeyPasswordResetEnabled] = strconv.FormatBool(*req.PasswordReset)
 	}
 	for k, items := range map[string][]string{SettingKeyRegistrationEmailSuffixWhitelist: a, SettingKeyRegistrationEmailBlacklist: emails, SettingKeyRegistrationIPBlacklist: ips} {
 		if items == nil {

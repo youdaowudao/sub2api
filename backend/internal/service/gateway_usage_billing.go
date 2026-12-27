@@ -147,6 +147,7 @@ type usageLogBestEffortWriter interface {
 
 // postUsageBillingParams 统一扣费所需的参数
 type postUsageBillingParams struct {
+	customerMail          *PartnerHost
 	Cost                  *CostBreakdown
 	User                  *User
 	APIKey                *APIKey
@@ -535,6 +536,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	}
 
 	if deps.balanceNotifyService != nil {
+		p.customerMail = PartnerFromContext(ctx)
 		deps.balanceNotifyService.submitUsageNotifications(p, deps, result)
 	}
 }
@@ -624,7 +626,14 @@ func notifyBalanceLow(ctx context.Context, p *postUsageBillingParams, deps *bill
 		"threshold", p.User.BalanceNotifyThreshold,
 		"result_has_new_balance", result != nil && result.NewBalance != nil,
 	)
-	deps.balanceNotifyService.checkBalanceTransitionWithKey(ctx, p.User, oldBalance, newBalance, p.DeductionKey)
+	var siteID int64
+	if p.APIKey != nil {
+		siteID = p.APIKey.PartnerSiteID
+	}
+	if p.customerMail != nil && p.customerMail.ID == siteID {
+		ctx = WithPartnerHost(ctx, p.customerMail)
+	}
+	deps.balanceNotifyService.checkBalanceTransitionWithKey(ctx, p.User, oldBalance, newBalance, p.DeductionKey, siteID)
 }
 
 // resolveBalanceTransition returns the balance before and after this deduction.

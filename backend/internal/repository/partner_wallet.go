@@ -26,9 +26,9 @@ func (r *redeemCodeRepository) issueBalanceCodes(ctx context.Context, ownerID in
 		return err
 	}
 	const stmt = `WITH batch AS (
- SELECT id,nextval('partner_code_batch') AS batch_id FROM partner_sites
+ SELECT id,nextval('partner_code_batch') AS batch_id FROM partner_sites s
  WHERE owner_id=$1 AND state='active'
- AND EXISTS(SELECT 1 FROM settings WHERE key=$5 AND (value::jsonb->'enabled')='true'::jsonb)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=$5 AND (value::jsonb->'enabled')='true'::jsonb AND ` + partnerHasAddress + `)
  ), issued AS (
  INSERT INTO redeem_codes(partner_site_id,partner_batch_id,code,type,value,status,created_at)
  SELECT b.id,b.batch_id,k.code,$3,$4::numeric,'unused',now()
@@ -105,7 +105,7 @@ func (r *redeemCodeRepository) ApplyPartnerCode(ctx context.Context, c *service.
  WHERE u.status='active' AND u.deleted_at IS NULL AND
  (($3::bigint=0 AND s.owner_id=$2 AND u.partner_site_id IS NULL AND s.state IN ('active','paused')) OR
  (s.id=$3 AND u.partner_site_id=s.id AND s.state='active'
- AND EXISTS(SELECT 1 FROM settings WHERE key=$6 AND (value::jsonb->'enabled')='true'::jsonb)))
+ AND EXISTS(SELECT 1 FROM settings WHERE key=$6 AND (value::jsonb->'enabled')='true'::jsonb AND ` + partnerHasAddress + `)))
  ), claimed AS (
  UPDATE redeem_codes c SET status='used',used_at=clock_timestamp(),used_by=$2
  FROM target t WHERE c.id=$1 AND c.type=$4 AND c.status='unused' AND c.value=$5 AND c.value>0

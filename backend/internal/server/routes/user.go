@@ -35,6 +35,7 @@ func RegisterUserRoutes(
 			user.GET("/partner/registration", h.User.PartnerRegistration)
 			user.GET("/partner/groups", h.User.PartnerGroups)
 			user.PUT("/partner/registration", h.User.UpdatePartnerRegistration)
+			user.POST("/partner/registration/test-email", h.User.CheckPartnerSender)
 			user.PUT("/partner/groups", h.User.UpdatePartnerGroups)
 			user.POST("/partner/wallet/redeem", h.Redeem.RedeemPartnerStock)
 			user.GET("/partner/finance", h.User.PartnerFinance)

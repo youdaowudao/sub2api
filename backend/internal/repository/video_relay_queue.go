@@ -189,7 +189,7 @@ const videoOfferAccessSQL = `((t.partner_site_id=0 AND u.partner_site_id IS NULL
                    JOIN settings cfg ON cfg.key=` + "'" + service.SettingKeyPartnerPolicy + "'" + `
                    LEFT JOIN partner_group_prices p ON p.site_id=s.id AND p.group_id=g.id
                    WHERE s.id=u.partner_site_id AND s.state='active' AND shop.status='active' AND shop.deleted_at IS NULL
-                   AND (cfg.value::jsonb->'enabled')='true'::jsonb
+                   AND (cfg.value::jsonb->'enabled')='true'::jsonb AND ` + partnerHasAddress + `
                    AND COALESCE(p.enabled,true)
                    AND COALESCE((cfg.value::jsonb->'group_offers'->>g.id::text)::boolean,` + partnerDefaultVisible + `))))`
 

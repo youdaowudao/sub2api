@@ -128,14 +128,18 @@ func (h *UserHandler) ResolvePartner(c *gin.Context) {
 		}
 		return
 	}
+	if preview {
+		site.SetPreviewOrigin(c.Request.Host, c.Request.TLS != nil)
+	}
 	if profile != nil {
-		if !site.VerifiedProfile(profile) {
+		if !site.AcceptsAddress(profile, c.Request.Host, c.Request.URL.Path) {
 			c.AbortWithStatus(http.StatusNotFound)
 			return
 		}
 		site.Host, _ = service.PartnerPreviewHost(c.Request.Host)
-		if !profile.ServesPage(site.Host) {
-			site.Host = strings.TrimPrefix(profile.WebOrigin, "https://")
+		site.RequestHost = site.Host
+		if !site.ToolProfile.ServesPage(site.Host) {
+			site.Host = strings.TrimPrefix(site.ToolProfile.WebOrigin, "https://")
 		}
 	}
 	if !site.Enabled {
@@ -179,9 +183,10 @@ func (h *UserHandler) ResolvePartner(c *gin.Context) {
 		"/api/v1/payment/orders/verify", "/api/v1/payment/orders/:id/cancel", "/api/v1/payment/orders/:id/refund-request",
 		"/api/v1/payment/orders/refund-eligible-providers", "/api/v1/payment/public/orders/verify", "/api/v1/payment/public/orders/resolve":
 		return
-	case "/api/v1/settings/public", "/api/v1/auth/me",
+	case "/api/v1/settings/public", "/api/v1/settings/email-unsubscribe", "/api/v1/auth/me",
 		"/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/refresh", "/api/v1/auth/login/2fa",
 		"/api/v1/auth/send-verify-code", "/api/v1/auth/validate-invitation-code",
+		"/api/v1/auth/forgot-password", "/api/v1/auth/reset-password",
 		"/api/v1/user/account-bindings/email/send-code", "/api/v1/user/account-bindings/email",
 		"/api/v1/user/profile", "/api/v1/user/password", "/api/v1/user",
 		"/api/v1/user/totp/status", "/api/v1/user/totp/verification-method",
@@ -368,6 +373,26 @@ func (h *UserHandler) PartnerRegistration(c *gin.Context) {
 		return
 	}
 	response.Success(c, cfg)
+}
+
+func (h *UserHandler) CheckPartnerSender(c *gin.Context) {
+	scope, ok := partnerScope(c, false)
+	if !ok {
+		return
+	}
+	var req struct {
+		Form      service.PartnerSenderTest `json:"verification" binding:"required"`
+		Recipient string                    `json:"email" binding:"omitempty,email"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid sender settings")
+		return
+	}
+	if err := h.partner.CheckSender(c.Request.Context(), scope.ActorID, h.emailService, req.Form, strings.TrimSpace(req.Recipient)); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"ok": true})
 }
 
 func (h *UserHandler) UpdatePartnerRegistration(c *gin.Context) {

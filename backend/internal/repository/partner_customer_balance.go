@@ -31,7 +31,7 @@ func (r *partnerRepository) MoveCustomerMoney(ctx context.Context, ownerID, cust
 		// Lock in redemption order: customer, original credit (if any), wallet.
 		// Take the request snapshot after waiting for an earlier submit to finish.
 		const lock = `SELECT s.id, s.state='active' AND EXISTS (
- SELECT 1 FROM settings WHERE key=$3 AND value::jsonb->'enabled'='true'::jsonb
+ SELECT 1 FROM settings WHERE key=$3 AND value::jsonb->'enabled'='true'::jsonb AND ` + partnerHasAddress + `
  ) AS operating FROM partner_sites s JOIN users u ON s.id=u.partner_site_id
  WHERE s.owner_id=$1 AND u.id=$2 AND u.deleted_at IS NULL
  FOR UPDATE OF u`

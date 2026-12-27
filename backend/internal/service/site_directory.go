@@ -121,13 +121,16 @@ func buildSiteDirectory(bindings []VerifiedSite, name, logo string) (*SiteDirect
 		if id != "main" && (e != nil || num <= 0 || strconv.FormatInt(num, 10) != id) {
 			return nil, errors.New("invalid site ID")
 		}
-		if d.ByID[id] != nil || info.Normalize() != nil || len(info.Web) == 0 {
+		if d.ByID[id] != nil || info.Normalize() != nil || (len(info.Web) == 0 && (id == "main" || len(info.API) == 0)) {
 			return nil, errors.New("invalid website registration")
 		}
 		if len(info.API) == 0 {
 			info.API = []string{info.Web[0]}
 		}
-		row := &ToolSite{Version: 1, SiteID: id, WebOrigin: info.Web[0], APIOrigin: info.API[0], WebOrigins: info.Web, APIOrigins: info.API}
+		row := &ToolSite{Version: 1, SiteID: id, APIOrigin: info.API[0], WebOrigins: info.Web, APIOrigins: info.API}
+		if len(info.Web) > 0 {
+			row.WebOrigin = info.Web[0]
+		}
 		if id == "main" {
 			row.SiteName = name
 			row.LogoPath = publicToolLogo(logo)
@@ -232,14 +235,27 @@ func (s *PartnerService) LookupToolSite(ctx context.Context, d *SiteDirectory, h
 	if err != nil || row.SiteID == "main" {
 		return row, err
 	}
-	// Reuse the existing site / owner / policy lookup. Check that a cached
-	// alias is still approved on this instance before disclosing any identity.
+	// The directory may predate an address edit. Only this requested name
+	// must still belong to this site; use fresh defaults and aliases in the reply.
 	site, err := s.ResolveSite(ctx, "partner-"+row.SiteID+".localhost")
 	if err != nil {
 		return nil, err
 	}
-	if site == nil || strconv.FormatInt(site.ID, 10) != row.SiteID || !site.Enabled || !site.VerifiedProfile(row) {
+	if site == nil || !site.Enabled || site.ToolProfile == nil || site.ToolProfile.SiteID != row.SiteID || strconv.FormatInt(site.ID, 10) != row.SiteID {
 		return nil, ErrPartnerSiteNotFound
+	}
+	row, err = (&SiteDirectory{ByID: map[string]*ToolSite{row.SiteID: site.ToolProfile}}).Lookup("", row.SiteID)
+	if err != nil || row.WebOrigin == "" {
+		return nil, ErrPartnerSiteNotFound
+	}
+	if host != "" {
+		target := ToolHostname(host)
+		if !row.BoundTo(target) {
+			return nil, ErrPartnerSiteNotFound
+		}
+		if row.ServesPage(target) {
+			row.WebOrigin = "https://" + target
+		}
 	}
 	row.SiteName = site.Name
 	if row.SiteName == "" {
@@ -249,21 +265,11 @@ func (s *PartnerService) LookupToolSite(ctx context.Context, d *SiteDirectory, h
 	return row, nil
 }
 
-func (h *PartnerHost) VerifiedProfile(row *ToolSite) bool {
-	return row != nil && h.ToolProfile != nil && h.ToolProfile.SiteID == row.SiteID &&
-		sameOrigins(row.WebOrigins, h.ToolProfile.WebOrigins) && sameOrigins(row.APIOrigins, h.ToolProfile.APIOrigins)
-}
-
-func sameOrigins(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+// A different alias may have been added, removed or reordered since the
+// directory was loaded. Never change the site selected for this request.
+func (h *PartnerHost) AcceptsAddress(cached *ToolSite, authority, path string) bool {
+	return cached != nil && h.ToolProfile != nil && cached.SiteID == h.ToolProfile.SiteID &&
+		strconv.FormatInt(h.ID, 10) == cached.SiteID && h.ToolProfile.accepts(authority, path)
 }
 
 // A cold failure must stay closed until verified. Permit one recovery read
@@ -341,24 +347,28 @@ func (row *ToolSite) ServesAPI(host string) bool {
 // No credentials, private brand fields, owner contacts or upstream account
 // information are projected through the public lookup.
 func (d *SiteDirectory) ResolveRequest(host, path string) (*ToolSite, bool) {
-	if name, _, e := net.SplitHostPort(host); e == nil {
-		host = name
-	}
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	row, found := d.MatchHTTP(host)
-	if !found {
-		return nil, false
-	}
-	// The usage page and image batches use the website's own origin even
-	// when the station publishes a separate endpoint for model clients.
-	if path == "/v1/usage" || path == "/v1/images/batches" || strings.HasPrefix(path, "/v1/images/batches/") {
-		return row, true
-	}
-	isModel := gatewayRequestPath(path)
-	if (isModel && !row.ServesAPI(host)) || (!isModel && !row.ServesPage(host)) {
+	if !found || !row.accepts(host, path) {
 		return nil, false
 	}
 	return row, true
+}
+
+// Separate API addresses are defaults for new clients. Existing customers
+// may continue using a registered website for the same authenticated routes.
+func (row *ToolSite) accepts(authority, path string) bool {
+	name := strings.ToLower(authority)
+	if h, _, err := net.SplitHostPort(name); err == nil {
+		name = h
+	}
+	name = strings.TrimSuffix(name, ".")
+	if row.ServesPage(name) {
+		return true
+	}
+	if !row.ServesAPI(name) {
+		return false
+	}
+	return gatewayRequestPath(path) || row.SiteID != "main" && row.WebOrigin == "" && path == "/api/v1/settings/email-unsubscribe" || path == "/v1/usage" || path == "/v1/images/batches" || strings.HasPrefix(path, "/v1/images/batches/")
 }
 
 func (p *PartnerPolicy) VerifyMainAccess(host string) error {

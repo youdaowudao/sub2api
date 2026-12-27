@@ -70,8 +70,8 @@ func TestRegisteredWebPagesKeepUsageAndBatchActions(t *testing.T) {
 		}
 	}
 	for _, route := range []string{"/v1/usage-other", "/v1/images/batches-extra", "/v1/images/generations", "/v1/responses"} {
-		if _, ok := d.ResolveRequest("www.a.example", route); ok {
-			t.Errorf("web-only origin unexpectedly accepted %s", route)
+		if got, ok := d.ResolveRequest("www.a.example", route); !ok || got.SiteID != "101" {
+			t.Errorf("an existing website lost its API route %s", route)
 		}
 	}
 }
@@ -130,15 +130,15 @@ func TestDirectoryRetainsOnlyApprovedExactAliases(t *testing.T) {
 		if _, ok := d.ResolveRequest("api.a.example", endpoint); !ok {
 			t.Errorf("registered API alias rejected %q", endpoint)
 		}
-		if _, ok := d.ResolveRequest("www.a.example", endpoint); ok {
-			t.Errorf("model route %q accepted on a web-only alias", endpoint)
+		if _, ok := d.ResolveRequest("www.a.example", endpoint); !ok {
+			t.Errorf("model route %q stopped working on an existing website", endpoint)
 		}
 	}
 	if _, ok := d.ResolveRequest("www.a.example", "/auto-connect"); !ok {
 		t.Fatal("authorization page rejected")
 	}
-	if _, ok := d.ResolveRequest("www.a.example", "/v1/responses"); ok {
-		t.Fatal("website-only origin used for separate model API")
+	if _, ok := d.ResolveRequest("www.a.example", "/v1/responses"); !ok {
+		t.Fatal("website stopped accepting existing model requests")
 	}
 	d.ByID["101"].SiteName = "Sample"
 	found, _ := d.Lookup("www.a.example", "")

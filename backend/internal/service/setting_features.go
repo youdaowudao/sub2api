@@ -181,6 +181,9 @@ func (s *SettingService) GetAffiliateRebatePerInviteeCap(ctx context.Context) fl
 // IsPasswordResetEnabled 检查是否启用密码重置功能
 // 只看找回密码开关，与注册邮箱验证无关
 func (s *SettingService) IsPasswordResetEnabled(ctx context.Context) bool {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().PasswordResetEnabled
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyPasswordResetEnabled)
 	if err != nil {
 		return errors.Is(err, ErrSettingNotFound) // 仅未配置时默认开启，读取故障仍关闭。

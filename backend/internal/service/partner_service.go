@@ -284,7 +284,7 @@ func (s *PartnerService) SaveBrand(ctx context.Context, ownerID int64, name, log
 	if !validBrandURL(logo, true) {
 		return nil, infraerrors.BadRequest("INVALID_SITE_LOGO", "Invalid logo URL")
 	}
-	if requested != nil && (requested.Normalize() != nil || len(requested.Web) == 0 && len(requested.API) > 0) {
+	if requested != nil && requested.Normalize() != nil {
 		return nil, InvalidPartnerSetting("requested_addresses")
 	}
 	return s.sites.UpdateBrand(ctx, ownerID, strings.TrimSpace(name), logo, b, online, requested)

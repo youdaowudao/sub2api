@@ -8,7 +8,7 @@ ent	internal/handler/auth_oauth_pending_flow.go	userNormalizedEmailPredicate	5dd
 ent	internal/handler/auth_wechat_oauth.go	AuthHandler.findWeChatUserByLegacyOpenID	17894db70eb2	只主站	第三方登录，分站不开放
 ent	internal/handler/auth_wechat_oauth.go	AuthHandler.readOAuthBindTargetUser	224fd5e269ae	只主站	第三方登录，分站不开放
 ent	internal/repository/affiliate_repo.go	affiliateRepository.TransferQuotaToBalance	50f66fb6e3c5	只主站	返利转余额，真正加钱这一步要再核对是主站用户
-ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByID	71078bc58354	两边	读 Key 时带出所属客户和站号，分站报价沿用该站分组
+ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByID	df4348f0e69b	两边	读 Key 时带出所属客户和站号，分站报价沿用该站分组
 ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByKey	9cad24f9bd9e	两边	Key 带出主人；阶段 1 要一起取出站号并核对
 ent	internal/repository/api_key_repo.go	apiKeyRepository.GetByKeyForAuth	e4cf047fca07	两边	读 Key 时带出所属客户和站号，分站报价沿用该站分组
 ent	internal/repository/api_key_repo.go	apiKeyRepository.ListByGroupID	bde78994048d	两边	分组后台查看用了这个分组的 Key，要显示是哪个站的
@@ -158,21 +158,21 @@ sql	internal/repository/ops_repo.go	opsRepository.ListErrorLogs	17f83a88b8d0	两
 sql	internal/repository/ops_repo.go	opsRepository.getErrorLogByID	75cb1d50daad	两边	管理后台看全部，要显示是哪个站的
 sql	internal/repository/ops_repo_error_records.go	buildOpsErrorRecordsQuery	d6651f4f1341	两边	管理后台看全部，要显示是哪个站的
 sql	internal/repository/partner_customer_balance.go	partnerRepository.ListCustomerReceipts	95a6eee22aab	只分站	阶段 3，站长和本站客户必须与原自收扣款属于同一分站，余额与回款在同一事务
-sql	internal/repository/partner_customer_balance.go	partnerRepository.MoveCustomerMoney	8879dccd5057	只分站	站长只能办理本站客户款项，原单收回核对归属，加款先补欠款
+sql	internal/repository/partner_customer_balance.go	partnerRepository.MoveCustomerMoney	40571217c470	只分站	站长只能办理本站客户款项，原单收回核对归属，加款先补欠款。暂停客户业务时仍可按原单收回
 sql	internal/repository/partner_finance.go	(常量或变量) auditParts	fa170b794645	两边	阶段 3，按站对照客户实际余额与欠费，不回写客户
 sql	internal/repository/partner_finance.go	(常量或变量) incomeParts	dd5d8cfdae0e	只主站	阶段 3，只核对主站站长余额和身份，站长按本人、主站管理员按站号
 sql	internal/repository/partner_finance.go	partnerRepository.PostFinance	72be03fabd01	只主站	阶段 3，只核对主站站长余额和身份，站长按本人、主站管理员按站号
 sql	internal/repository/partner_hourly.go	deductPartnerBalance	17b805578e53	只分站	原子扣款同时核对客户编号和站号，返回可用及冻结余额
-sql	internal/repository/partner_management.go	partnerRepository.Directory	cbf48f2af0cd	两边	主站管理员看主站站长及各站客户数
+sql	internal/repository/partner_management.go	partnerRepository.Directory	57a06f3520ed	两边	主站管理员看主站站长及各站客户数
 sql	internal/repository/partner_management.go	partnerRepository.ListCustomers	e40bd2053cb2	只分站	按站号和站长归属查询客户，主管理员可指定站号
 sql	internal/repository/partner_management.go	partnerRepository.SetCustomerState	5c254c352c10	只分站	仅按授权站点和客户编号改变状态
 sql	internal/repository/partner_owner_transfer.go	(常量或变量) partnerOwnerFunds	941b2e887fdc	只主站	阶段 3，登录主站站长只能从本人个人余额向自己分站一次转入；成功按账号唯一
 sql	internal/repository/partner_owner_transfer.go	partnerRepository.TransferToWallet	ab111babebd8	只主站	阶段 3，只给站长本人从主站划转，行锁兼容流水引用
-sql	internal/repository/partner_repo.go	partnerRepository.FindSiteByHost	968c427e355d	只主站	按登记地址找分站及主站站长状态，公开资料只读取本站
-sql	internal/repository/partner_repo.go	partnerRepository.OwnerSnapshot	83f00be725a4	只主站	主站认证账户核对开站资格，按主站账号定位站长
-sql	internal/repository/partner_user.go	checkPartnerOwnerEmail	a6a794f56580	两边	只核对当前站的主站站长身份，锁定后再检查客户邮箱
+sql	internal/repository/partner_repo.go	partnerRepository.FindSiteByHost	b8867074a8bd	只主站	在原查站中读取生效地址、站长和平台状态，按访问地址逐个核对
+sql	internal/repository/partner_repo.go	partnerRepository.OwnerSnapshot	764b07d286a5	只主站	主站认证账户核对开站资格，按主站账号定位站长
+sql	internal/repository/partner_user.go	checkPartnerOwnerEmail	93ec778aa53f	两边	按本站核对客户入口状态与站长身份，锁定后复核客户邮箱
 sql	internal/repository/partner_user.go	createPartnerCustomer	63a7551ea902	只分站	注册时直接写入当前站号和独立账号，同时记注册记录
-sql	internal/repository/partner_wallet.go	redeemCodeRepository.ApplyPartnerCode	aa0f04757183	只分站	进货核对站长，客户码核对发行站、客户和站点营业状态，到账先还欠款
+sql	internal/repository/partner_wallet.go	redeemCodeRepository.ApplyPartnerCode	a2f0dfde09f9	只分站	进货核对站长，客户码核对发行站、客户和站点营业状态，到账先还欠款
 sql	internal/repository/plugin_user_creation_repo.go	pluginUserCreationRepository.List	330a3a5d2093	只主站	插件只能看到主站新用户
 sql	internal/repository/plugin_user_creation_repo.go	pluginUserCreationRepository.RecordCompleted	7b2f4864c2c0	只主站	插件只能看到主站新用户
 sql	internal/repository/usage_billing_batch_repo.go	applyUsageBillingBatchBalance	2470b923a2f7	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
@@ -198,7 +198,7 @@ sql	internal/repository/user_repo.go	userRepository.SetBalance	2858d17dad73	只�
 sql	internal/repository/user_repo.go	userRepository.currentBalance	45f6fd0123b5	只主站	阶段 3，主站调账限定主站用户，客户账沿分站单独入口留流水
 sql	internal/repository/user_repo_email_blacklist.go	(常量或变量) listActiveUsersByEmailAliasProbeKeysSQL	a9dc248777d5	只主站	主站防垃圾邮箱，不能停用分站客户
 sql	internal/repository/user_repo_email_blacklist.go	batchDisableUserRows	cae855323859	只主站	主站防垃圾邮箱，不能停用分站客户
-sql	internal/repository/video_relay_queue.go	(常量或变量) videoOfferAccessSQL	944b243a7f55	两边	发视频前核对任务归属、客户站号与可用分组，主站沿用原权限
+sql	internal/repository/video_relay_queue.go	(常量或变量) videoOfferAccessSQL	bd57adb90f38	两边	发视频前核对任务归属、客户站号与可用分组，主站沿用原权限
 sql	internal/repository/video_relay_queue.go	(常量或变量) videoRelayQueueSourcesTemplate	77eb4cb19932	两边	按任务、客户和站号核对分组与报价，主站沿用原权限
 sql	internal/repository/video_relay_queue.go	videoRelayRepository.AcquireQueueSend	21c8dbf4d78c	两边	按任务、客户和站号核对分组与报价，主站沿用原权限
 sql	internal/repository/video_relay_repo.go	lockActiveVideoRelayUser	af5f8a9c1c45	两边	视频任务扣费和退款；任务里要写明站号和价格

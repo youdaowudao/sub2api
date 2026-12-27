@@ -15,8 +15,8 @@
               <div class="min-w-0 space-y-1 break-words">
                 <p class="font-medium">#{{ item.id }} · {{ item.name || item.host }}</p>
                 <p class="text-sm text-gray-500">{{ item.host }} · {{ t('partner.admin.owner') }} #{{ item.owner_id }} · {{ item.email }}</p>
-                <p v-if="item.requested_addresses?.web?.length" class="break-all text-sm">
-                  {{ t('partner.requested') }} #{{ item.id }} · {{ item.requested_addresses.web.join(' · ') }}
+                <p v-if="item.requested_addresses && (item.requested_addresses.web?.length || item.requested_addresses.api?.length)" class="break-all text-sm">
+                  {{ t('partner.requested') }} #{{ item.id }} · {{ item.requested_addresses.web?.join(' · ') }}
                   <span v-if="item.requested_addresses.api?.length"> · API {{ item.requested_addresses.api.join(' · ') }}</span>
 
                   <button type="button" class="btn btn-secondary btn-sm" @click="review(item)">{{ t('partner.reviewRequest') }}</button>
@@ -62,10 +62,10 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 const { t } = useI18n()
 function review(item: PartnerSummary) {
   const addresses = item.requested_addresses
-  if (!addresses?.web?.length) return
+  if (!addresses?.web?.length && !addresses?.api?.length) return
   try {
     sessionStorage.setItem('partner-review', JSON.stringify({
-      id: String(item.id), name: item.name || item.host, web: addresses.web, api: addresses.api ?? []
+      id: String(item.id), name: item.name || item.host, web: addresses.web ?? [], api: addresses.api ?? []
     }))
     window.location.assign('/admin/settings#tool-directory')
   } catch {

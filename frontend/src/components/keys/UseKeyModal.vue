@@ -287,6 +287,7 @@ interface Props {
   show: boolean
   apiKey: string
   baseUrl: string
+  usePageForCatalog?: boolean
   platform: GroupPlatform | null
   claudeCodeOnly?: boolean
   allowMessagesDispatch?: boolean
@@ -678,7 +679,9 @@ async function loadCodexModelManifest() {
   codexModelManifestState.value = 'loading'
 
   try {
-    const result = await fetchCodexModelsManifest(props.baseUrl, props.apiKey, controller.signal)
+    const result = await fetchCodexModelsManifest(
+      props.usePageForCatalog ? window.location.origin : props.baseUrl, props.apiKey, controller.signal
+    )
     if (requestID !== codexModelManifestRequestID) return
     codexModelManifestContent.value = result.content
     codexModelManifestModelCount.value = result.modelCount

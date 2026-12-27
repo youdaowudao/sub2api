@@ -45,6 +45,7 @@ export interface PartnerVerification {
 }
 
 export interface PartnerRegistration {
+  password_reset_enabled: boolean
   verification?: PartnerVerification
   registration_enabled: boolean
   email_verify_enabled: boolean
@@ -100,6 +101,10 @@ export interface PartnerEvent {
   reason: string
   ip: string
   created_at: string
+}
+
+export async function checkPartnerSender(verification: PartnerVerification, email: string) {
+  await apiClient.post('/user/partner/registration/test-email', { verification, email })
 }
 
 export async function getRegistration() {

@@ -42,7 +42,7 @@ import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const switches = [
-  'registration_enabled', 'email_verify_enabled', 'registration_email_domain_quota_enabled',
+  'registration_enabled', 'email_verify_enabled', 'password_reset_enabled', 'registration_email_domain_quota_enabled',
   'registration_overseas_verify_enabled', 'registration_overseas_email_verify_enabled',
   'registration_repeat_ip_verify_enabled', 'invitation_code_enabled'
 ] as const

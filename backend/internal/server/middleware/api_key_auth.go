@@ -381,7 +381,7 @@ func bindWSGenerationAuthRefresh(c *gin.Context, keySvc *service.APIKeyService, 
 		}
 		ctx, available := turns.Current(ctx)
 		if !available {
-			return nil, nil, &WSGenerationAuthRejection{Status: 401, Code: "INVALID_API_KEY", Message: "Invalid API key（API Key 无效，请检查是否填写正确）"}
+			return nil, nil, &WSGenerationAuthRejection{Status: 403, Code: "PARTNER_SITE_PAUSED", Message: "This site or address is paused（本站或当前访问地址已暂停，请联系站长）"}
 		}
 		latest, err := keySvc.GetByKey(ctx, credential)
 		if err != nil {

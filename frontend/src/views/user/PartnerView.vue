@@ -76,10 +76,10 @@
           </div>
           <SiteAddressFields v-model="form.requested_addresses" />
           <p class="text-sm text-gray-500">{{ t('partner.addressReview', { id: workspace.site.id }) }}</p>
-          <div v-if="workspace.site.addresses?.web?.length" class="space-y-1 text-sm">
+          <div v-if="workspace.site.addresses && (workspace.site.addresses.web?.length || workspace.site.addresses.api?.length)" class="space-y-1 text-sm">
             <p class="font-medium text-emerald-700 dark:text-emerald-400">{{ t('partner.activeAddresses') }}</p>
-            <p class="break-words [overflow-wrap:anywhere]">{{ t('partner.webAddresses') }} · {{ workspace.site.addresses.web.join(' · ') }}</p>
-            <p class="break-words [overflow-wrap:anywhere]">{{ t('partner.apiAddresses') }} · {{ (workspace.site.addresses.api?.length ? workspace.site.addresses.api : workspace.site.addresses.web.slice(0,1)).join(' · ') }}</p>
+            <p v-if="workspace.site.addresses.web?.length" class="break-words [overflow-wrap:anywhere]">{{ t('partner.webAddresses') }} · {{ workspace.site.addresses.web.join(' · ') }}</p>
+            <p class="break-words [overflow-wrap:anywhere]">{{ t('partner.apiAddresses') }} · {{ (workspace.site.addresses.api?.length ? workspace.site.addresses.api : workspace.site.addresses.web?.slice(0, 1) ?? []).join(' · ') }}</p>
           </div>
           <SiteBrandEditor partner v-model="form.site_brand" />
           <button type="submit" class="btn btn-primary" :disabled="busy">{{ t('partner.save') }}</button>
@@ -124,6 +124,7 @@ const form = ref<Pick<PartnerSite, 'name' | 'logo' | 'site_brand' | 'requested_a
 const previewURL = computed(() => {
   const w = workspace.value
   if (!w?.policy.enabled || w.site?.state !== 'active' || !w.site.host) return ''
+  if (w.site.addresses?.api?.length && !w.site.addresses.web?.length) return ''
   if (w.site.addresses?.web?.[0]) return w.site.addresses.web[0]
   const url = new URL(window.location.origin)
   url.hostname = w.site.host

@@ -57,6 +57,18 @@ describe('partner workspace', () => {
     wrapper.unmount()
   })
 
+  it('shows a surviving API address without linking to the removed website', async () => {
+    vi.mocked(getWorkspace).mockResolvedValueOnce({
+      ...progress,
+      site: { ...site, host: 'partner-3.localhost', addresses: { web: [], api: ['https://api.a.example'] } }
+    })
+    const panel = mount(PartnerView)
+    await flushPromises()
+    expect(panel.text()).toContain('https://api.a.example')
+    expect(panel.find('a[href*="partner-3.localhost"]').exists()).toBe(false)
+    panel.unmount()
+  })
+
   it('shares only approved addresses and stops showing tools on pause', async () => {
     const tools = { windows: 'https://cdn.example/[host]/helper.exe' }
     const data = { ...progress, site: { ...site, host: 'www.a.example',

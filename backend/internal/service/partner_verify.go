@@ -31,8 +31,59 @@ var siteCaptchaSecrets = []string{
 	SettingKeyTencentCaptchaCloudSecretKey, SettingKeyAliyunCaptchaAccessKeyID, SettingKeyAliyunCaptchaAccessKeySecret,
 }
 
+const settingPartnerSMTPMode = "partner_smtp_mode"
+
+func (site *PartnerHost) usePlatformMail() bool {
+	switch site.Registration[settingPartnerSMTPMode] {
+	case "platform":
+		return true
+	case "owner":
+		return false
+	default:
+		// Sites which supplied a server before this choice existed keep it.
+		return strings.TrimSpace(site.Registration[SettingKeySMTPHost]) == ""
+	}
+}
+
+// Check delivery before checking account existence. Only mail actions use
+// this branch. A site relay is already in the request and needs no read.
+func (s *EmailService) checkPartnerDelivery(ctx context.Context) error {
+	h := PartnerFromContext(ctx)
+	if h == nil {
+		return nil
+	}
+	if s == nil {
+		return ErrRegistrationVerificationUnavailable
+	}
+	if !h.usePlatformMail() {
+		return h.checkMailer()
+	}
+	if s.settingRepo == nil {
+		return ErrRegistrationVerificationUnavailable
+	}
+	enabled, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeySMTPHost, SettingKeySMTPFrom})
+	if err != nil || strings.TrimSpace(enabled[SettingKeySMTPHost]) == "" || strings.TrimSpace(enabled[SettingKeySMTPFrom]) == "" {
+		return ErrRegistrationVerificationUnavailable
+	}
+	return nil
+}
+
+// A broken custom server must never silently relay via the platform.
+func (site *PartnerHost) checkMailer() error {
+	if site.usePlatformMail() {
+		return nil
+	}
+	_, err := site.smtpConfig()
+	return err
+}
+
 func partnerVerificationSummary(values map[string]string) *PartnerVerificationForm {
 	form := &PartnerVerificationForm{Fields: map[string]string{}, Configured: []string{}}
+	if (&PartnerHost{Registration: values}).usePlatformMail() {
+		form.Fields[settingPartnerSMTPMode] = "platform"
+	} else {
+		form.Fields[settingPartnerSMTPMode] = "owner"
+	}
 	for _, key := range sitePublicVerificationKeys {
 		form.Fields[key] = values[key]
 	}
@@ -45,6 +96,12 @@ func partnerVerificationSummary(values map[string]string) *PartnerVerificationFo
 }
 
 func (v *PartnerVerificationForm) writeSettings(values map[string]string, cipher SecretEncryptor) error {
+	if mode, ok := v.Fields[settingPartnerSMTPMode]; ok {
+		if mode != "owner" && mode != "platform" {
+			return InvalidPartnerSetting(settingPartnerSMTPMode)
+		}
+		values[settingPartnerSMTPMode] = mode
+	}
 	for _, k := range sitePublicVerificationKeys {
 		if raw, ok := v.Fields[k]; ok {
 			if strings.ContainsAny(raw, "\r\n\x00") {
@@ -53,7 +110,10 @@ func (v *PartnerVerificationForm) writeSettings(values map[string]string, cipher
 			values[k] = strings.TrimSpace(raw)
 		}
 	}
-	if host := values[SettingKeySMTPHost]; host != "" {
+	if values[settingPartnerSMTPMode] == "owner" && values[SettingKeySMTPHost] == "" {
+		return InvalidPartnerSetting(SettingKeySMTPHost)
+	}
+	if host := values[SettingKeySMTPHost]; host != "" && values[settingPartnerSMTPMode] != "platform" {
 		if strings.ContainsAny(host, " /\\%?#@[]") || strings.Contains(host, ":") && net.ParseIP(host) == nil {
 			return InvalidPartnerSetting(SettingKeySMTPHost)
 		}
@@ -137,6 +197,64 @@ func (site *PartnerHost) smtpConfig() (*SMTPConfig, error) {
 
 type partnerBindingKey struct{}
 
+type PartnerSenderDraft struct {
+	Mode     string `json:"partner_smtp_mode"`
+	Host     string `json:"smtp_host"`
+	Port     string `json:"smtp_port"`
+	Username string `json:"smtp_username"`
+	From     string `json:"smtp_from"`
+	FromName string `json:"smtp_from_name"`
+	TLS      string `json:"smtp_use_tls"`
+}
+type PartnerSenderTest struct {
+	Fields  PartnerSenderDraft `json:"fields"`
+	Secrets struct {
+		SMTP string `json:"smtp_password"`
+	} `json:"secrets"`
+}
+
+// Test with the owner's draft. Never return the main sender, or reuse a
+// platform password on an owner-supplied connection.
+func (s *PartnerService) CheckSender(ctx context.Context, owner int64, server *EmailService, form PartnerSenderTest, recipient string) error {
+	saved, err := s.sites.ReadRegistration(ctx, owner)
+	if err != nil {
+		return err
+	}
+	if saved == nil {
+		saved = map[string]string{}
+	}
+	v := form.Fields
+	delivery := PartnerVerificationForm{Fields: map[string]string{
+		settingPartnerSMTPMode: v.Mode, SettingKeySMTPHost: v.Host, SettingKeySMTPFrom: v.From,
+		SettingKeySMTPPort: v.Port, SettingKeySMTPUsername: v.Username, SettingKeySMTPUseTLS: v.TLS,
+		SettingKeySMTPFromName: v.FromName,
+	}, Secrets: map[string]string{SettingKeySMTPPassword: form.Secrets.SMTP}}
+	if err = delivery.writeSettings(saved, s.verificationCipher); err != nil {
+		return err
+	}
+	h := &PartnerHost{Registration: saved, verificationCipher: s.verificationCipher}
+	if server == nil || h.usePlatformMail() {
+		return InvalidPartnerSetting(SettingKeySMTPHost)
+	}
+	cfg, err := h.smtpConfig()
+	if err != nil {
+		return err
+	}
+	if recipient == "" {
+		if server.TestSMTPConnectionWithConfig(cfg) != nil {
+			return ErrRegistrationVerificationUnavailable
+		}
+		return nil
+	}
+	dest, err := mail.ParseAddress(recipient)
+	if err != nil || dest.Address != recipient || strings.ContainsAny(recipient, "\n\r\x00") {
+		return InvalidPartnerSetting(SettingKeySMTPFrom)
+	}
+	if server.SendEmailWithConfig(cfg, recipient, "SMTP test", "<p>Your outgoing mail is working.</p>") != nil {
+		return ErrRegistrationVerificationUnavailable
+	}
+	return nil
+}
 func partnerBindContext(ctx context.Context, userID int64) context.Context {
 	if PartnerFromContext(ctx) == nil {
 		return ctx

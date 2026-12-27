@@ -54,7 +54,7 @@ onMounted(() => {
 function importOwner() {
   if (!pending.value) return
   const { id, web, api } = pending.value
-  if (!web.length || ![...web, ...api].every(url => typeof url === 'string')) return
+  if ((!web.length && !api.length) || ![...web, ...api].every(url => typeof url === 'string')) return
   const next = { site_id: id, web, api }
   const current = sites.value.findIndex(site => site.site_id === id)
   if (current < 0) sites.value = [...sites.value, next]

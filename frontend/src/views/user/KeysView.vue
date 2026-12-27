@@ -1131,6 +1131,7 @@
 
     <!-- Use Key Modal -->
     <UseKeyModal
+      :use-page-for-catalog="Boolean(publicSettings?.tool_site_id)"
       :show="showUseKeyModal"
       :api-key="selectedKey?.key || ''"
       :base-url="publicSettings?.api_base_url || ''"

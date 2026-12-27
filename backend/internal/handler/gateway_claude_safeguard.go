@@ -266,10 +266,14 @@ func (h *GatewayHandler) recordGatewayCyberPolicyIfMarked(
 	if forwardErrored && gwSvc != nil {
 		releaseReservation = service.InflightReservationFromContext(requestCtx).Acquire()
 	}
+	station := service.PartnerFromContext(requestCtx)
 	go func() {
 		defer releaseReservation()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if station != nil {
+			ctx = service.WithPartnerHost(ctx, station)
+		}
 		if forwardErrored && gwSvc != nil {
 			ctx = usageRecordContext(requestCtx, ctx)
 		}

@@ -145,8 +145,12 @@ func emailRecipientName(email string) string {
 
 // GetSMTPConfig 从数据库获取SMTP配置
 func (s *EmailService) GetSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
-	if site := PartnerFromContext(ctx); site != nil {
+	site := PartnerFromContext(ctx)
+	if site != nil && !site.usePlatformMail() {
 		return site.smtpConfig()
+	}
+	if s.settingRepo == nil {
+		return nil, ErrEmailNotConfigured
 	}
 	keys := []string{
 		SettingKeySMTPHost,
@@ -177,13 +181,17 @@ func (s *EmailService) GetSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
 
 	useTLS := settings[SettingKeySMTPUseTLS] == "true"
 
+	fromName := strings.TrimSpace(settings[SettingKeySMTPFromName])
+	if site != nil {
+		fromName = site.PublicSettings().SiteName
+	}
 	return &SMTPConfig{
 		Host:     host,
 		Port:     port,
 		Username: strings.TrimSpace(settings[SettingKeySMTPUsername]),
 		Password: strings.TrimSpace(settings[SettingKeySMTPPassword]),
 		From:     strings.TrimSpace(settings[SettingKeySMTPFrom]),
-		FromName: strings.TrimSpace(settings[SettingKeySMTPFromName]),
+		FromName: fromName,
 		UseTLS:   useTLS,
 	}, nil
 }
@@ -554,14 +562,14 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 		Token:     hashPasswordResetToken(token),
 		CreatedAt: time.Now(),
 	}
-	if err := s.cache.SetPasswordResetToken(ctx, email, data, passwordResetTokenTTL); err != nil {
+	if err := s.cache.SetPasswordResetToken(ctx, verificationMailboxKey(ctx, email), data, passwordResetTokenTTL); err != nil {
 		return fmt.Errorf("save reset token: %w", err)
 	}
 
 	// Build full reset URL with URL-encoded token and email
 	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURL, url.QueryEscape(email), url.QueryEscape(token))
 
-	if s.notificationEmailService != nil {
+	if PartnerFromContext(ctx) == nil && s.notificationEmailService != nil {
 		err := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
 			Event:          NotificationEmailEventAuthPasswordReset,
 			Locale:         firstEmailLocale(locale),
@@ -597,7 +605,7 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 // This method wraps SendPasswordResetEmail with email cooldown to prevent email bombing
 func (s *EmailService) SendPasswordResetEmailWithCooldown(ctx context.Context, email, siteName, resetURL string, locale ...string) error {
 	// Check email cooldown to prevent email bombing
-	if s.cache.IsPasswordResetEmailInCooldown(ctx, email) {
+	if s.cache.IsPasswordResetEmailInCooldown(ctx, verificationMailboxKey(ctx, email)) {
 		slog.Info("password reset email skipped due to cooldown", "email", email)
 		return nil // Silent success to prevent revealing cooldown to attackers
 	}
@@ -608,7 +616,7 @@ func (s *EmailService) SendPasswordResetEmailWithCooldown(ctx context.Context, e
 	}
 
 	// Set cooldown marker (Redis TTL handles expiration)
-	if err := s.cache.SetPasswordResetEmailCooldown(ctx, email, passwordResetEmailCooldown); err != nil {
+	if err := s.cache.SetPasswordResetEmailCooldown(ctx, verificationMailboxKey(ctx, email), passwordResetEmailCooldown); err != nil {
 		slog.Error("failed to set password reset cooldown", "email", email, "error", err)
 	}
 
@@ -623,7 +631,7 @@ func hashPasswordResetToken(token string) string {
 
 // VerifyPasswordResetToken verifies the password reset token without consuming it
 func (s *EmailService) VerifyPasswordResetToken(ctx context.Context, email, token string) error {
-	data, err := s.cache.GetPasswordResetToken(ctx, email)
+	data, err := s.cache.GetPasswordResetToken(ctx, verificationMailboxKey(ctx, email))
 	if err != nil || data == nil || token == "" {
 		return ErrInvalidResetToken
 	}
@@ -642,7 +650,7 @@ func (s *EmailService) ConsumePasswordResetToken(ctx context.Context, email, tok
 	if err := s.VerifyPasswordResetToken(ctx, email, token); err != nil {
 		return err
 	}
-	ok, err := s.cache.ConsumePasswordResetToken(ctx, email, hashPasswordResetToken(token))
+	ok, err := s.cache.ConsumePasswordResetToken(ctx, verificationMailboxKey(ctx, email), hashPasswordResetToken(token))
 	if err != nil {
 		slog.Error("failed to consume password reset token", "email", email, "error", err)
 		return ErrInvalidResetToken

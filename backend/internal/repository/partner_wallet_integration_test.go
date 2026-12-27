@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -237,6 +238,22 @@ func TestPartnerWalletRedemption(t *testing.T) {
 	wrongOrder.SourceID = entries[0].ID
 	_, err = transfer(mixed, wrongOrder)
 	require.ErrorIs(t, err, service.ErrPartnerRecoveryLimit)
+	// Removing only the last address has the same effect as pausing.
+	const onlyB = `{"enabled":true,"verified_sites":[{"site_id":"main","web":["https://main.example"]},{"site_id":"%d","api":["https://api.b.example"]}]}`
+	require.NoError(t, settings.Set(ctx, key, fmt.Sprintf(onlyB, b.ID)))
+	_, err = manager.IssueBalanceCodes(ctx, owner.ID, 1, 1)
+	require.Error(t, err)
+	_, err = manager.IssueBalanceCodes(ctx, other.ID, 1, 1)
+	require.NoError(t, err)
+	loaded, err := sites.FindSiteByHost(ctx, a.Host)
+	require.NoError(t, err)
+	require.False(t, loaded.Enabled)
+	loaded, err = sites.FindSiteByHost(ctx, b.Host)
+	require.NoError(t, err)
+	require.True(t, loaded.Enabled)
+	require.Empty(t, loaded.ToolProfile.WebOrigin)
+	require.Equal(t, "https://api.b.example", loaded.ToolProfile.APIOrigin)
+	require.NoError(t, settings.Set(ctx, key, `{"enabled":true}`))
 	// Pausing blocks new business but the owner can reverse a prior credit.
 	exec("UPDATE partner_sites SET state='paused' WHERE id=$1", a.ID)
 	_, err = manager.IssueBalanceCodes(ctx, owner.ID, 1, 1)

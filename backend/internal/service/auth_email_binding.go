@@ -138,6 +138,9 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 		if site.OwnerEmailMatch(normalizedEmail) {
 			return ErrEmailExists
 		}
+		if err := s.emailService.checkPartnerDelivery(ctx); err != nil {
+			return err
+		}
 		return s.emailQueueService.enqueuePartnerCode(site, normalizedEmail, firstEmailLocale(locale), false, userID)
 	}
 	return s.emailService.SendVerifyCode(ctx, normalizedEmail, siteName, firstEmailLocale(locale))

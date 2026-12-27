@@ -11,6 +11,8 @@ import (
 type PartnerHost struct {
 	OnlinePayment      bool             `json:"-"`
 	CollectionRate     float64          `json:"-"`
+	PreviewOrigin      string           `json:"-"`
+	RequestHost        string           `json:"-"`
 	ToolProfile        *ToolSite        `json:"-"`
 	AssistantGroups    map[string]int64 `json:"-"`
 	GroupOffers        map[int64]bool   `json:"-"`
@@ -50,12 +52,51 @@ func PartnerPreviewHost(authority string) (string, bool) {
 	return host, strings.HasPrefix(host, "partner-") && strings.HasSuffix(host, ".localhost")
 }
 
+func (site *PartnerHost) SetPreviewOrigin(authority string, https bool) {
+	name, ok := PartnerPreviewHost(authority)
+	if !ok || name != site.Host {
+		return
+	}
+	target := name
+	if _, port, e := net.SplitHostPort(authority); e == nil {
+		if n, e := strconv.ParseUint(port, 10, 16); e == nil && n > 0 {
+			target = net.JoinHostPort(name, port)
+		}
+	}
+	scheme := "http://"
+	if https {
+		scheme = "https://"
+	}
+	site.PreviewOrigin = scheme + target
+}
+
 func (s *PartnerService) ResolveSite(ctx context.Context, host string) (*PartnerHost, error) {
 	site, err := s.sites.FindSiteByHost(ctx, host)
 	if err == nil && site != nil {
 		site.verificationCipher = s.verificationCipher
 	}
 	return site, err
+}
+
+// Only registered websites may receive a reset link. The HTTP handler
+// has already matched the request to an active owner, site and host.
+func (site *PartnerHost) ResetOrigin() string {
+	if site == nil || !site.Enabled {
+		return ""
+	}
+	if p := site.ToolProfile; p != nil {
+		if p.ServesPage(site.Host) {
+			return "https://" + site.Host
+		}
+		return p.WebOrigin
+	}
+	if _, ok := PartnerPreviewHost(site.Host); ok {
+		if site.PreviewOrigin != "" {
+			return site.PreviewOrigin
+		}
+		return "http://" + site.Host
+	}
+	return ""
 }
 
 func (site *PartnerHost) PublicSettings() *PublicSettings {
@@ -103,6 +144,7 @@ func (site *PartnerHost) PublicSettings() *PublicSettings {
 		CompactHomeEnabled:                  true,
 		RegistrationEnabled:                 settings[SettingKeyRegistrationEnabled] == "true",
 		EmailVerifyEnabled:                  settings[SettingKeyEmailVerifyEnabled] == "true",
+		PasswordResetEnabled:                settings[SettingKeyPasswordResetEnabled] != "false",
 		RegistrationEmailSuffixWhitelist:    ParseRegistrationEmailSuffixWhitelist(settings[SettingKeyRegistrationEmailSuffixWhitelist]),
 		RegistrationEmailDomainQuotaEnabled: settings[SettingKeyRegistrationEmailDomainQuotaEnabled] == "true",
 		InvitationCodeEnabled:               settings[SettingKeyInvitationCodeEnabled] == "true",

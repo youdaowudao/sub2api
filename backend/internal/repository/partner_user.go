@@ -48,8 +48,10 @@ func checkPartnerOwnerEmail(ctx context.Context, client *dbent.Client, email str
 	if site := service.PartnerFromContext(ctx); site != nil {
 		var owner string
 		err := scanSingleRow(ctx, client, `SELECT u.email FROM partner_sites s JOIN users u ON u.id=s.owner_id
-     WHERE s.id=$1 AND s.state='active' AND u.deleted_at IS NULL AND u.status='active' FOR UPDATE OF u`,
-			[]any{site.ID}, &owner)
+     WHERE s.id=$1 AND s.state='active' AND u.deleted_at IS NULL AND u.status='active'
+     AND EXISTS(SELECT 1 FROM settings WHERE key=$2 AND (value::jsonb->'enabled')='true'::jsonb AND `+partnerHasAddress+`)
+     FOR UPDATE OF u`,
+			[]any{site.ID, service.SettingKeyPartnerPolicy}, &owner)
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrPartnerSiteNotFound
 		}

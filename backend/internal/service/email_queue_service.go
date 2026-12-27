@@ -86,7 +86,7 @@ func (s *EmailQueueService) enqueuePartnerCode(site *PartnerHost, email, locale 
 	if site == nil || site.ID <= 0 || s == nil || s.emailService == nil {
 		return ErrRegistrationVerificationUnavailable
 	}
-	if _, err := site.smtpConfig(); err != nil {
+	if err := site.checkMailer(); err != nil {
 		return err
 	}
 	task := EmailTask{partner: site, bindingUserID: userID, Email: email, SiteName: site.PublicSettings().SiteName, TaskType: TaskTypeVerifyCode,
@@ -121,6 +121,12 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 		ctx = WithPartnerHost(ctx, task.partner)
 		if task.bindingUserID != 0 {
 			ctx = partnerBindContext(ctx, task.bindingUserID)
+		}
+		if task.TaskType == TaskTypePasswordReset {
+			if err := s.emailService.SendPasswordResetEmailWithCooldown(ctx, task.Email, task.SiteName, task.ResetURL, task.Locale); err != nil {
+				logger.LegacyPrintf("service.email_queue", "[EmailQueue] Partner password reset delivery did not complete, site=%d", task.partner.ID)
+			}
+			return
 		}
 		if err := s.emailService.sendRegistrationVerifyCode(ctx, task.Email, task.SiteName, task.RegistrationHumanVerified, task.Locale); err != nil {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Partner delivery did not complete, site=%d", task.partner.ID)
@@ -169,6 +175,25 @@ func (s *EmailQueueService) enqueueRegistrationVerifyCode(email, siteName string
 }
 
 // EnqueuePasswordReset 将密码重置邮件任务加入队列
+func (s *EmailQueueService) queueReset(ctx context.Context, email, brand, resetURL, locale string) error {
+	site := PartnerFromContext(ctx)
+	if site == nil {
+		return s.EnqueuePasswordReset(email, brand, resetURL, locale)
+	}
+	if site.ID <= 0 || s == nil || s.emailService == nil {
+		return ErrRegistrationVerificationUnavailable
+	}
+	if err := site.checkMailer(); err != nil {
+		return err
+	}
+	select {
+	case s.partnerQueue <- EmailTask{partner: site, Email: email, TaskType: TaskTypePasswordReset, SiteName: brand, ResetURL: resetURL, Locale: locale}:
+		return nil
+	default:
+		return ErrServiceUnavailable
+	}
+}
+
 func (s *EmailQueueService) EnqueuePasswordReset(email, siteName, resetURL string, locale ...string) error {
 	task := EmailTask{
 		Email:    email,

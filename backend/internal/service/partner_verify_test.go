@@ -112,7 +112,7 @@ func TestPartnerVerificationSettingsAndDelivery(t *testing.T) {
 	if err != nil || !policy.emailVerifyEnabled || !policy.captcha.selectConfiguredProvider().TurnstileEnabled {
 		t.Fatalf("registration did not load local rules: %v", err)
 	}
-	mailer := NewEmailService(nil, nil)
+	mailer := NewEmailService(&contentModerationTestSettingRepo{values: map[string]string{SettingKeySMTPHost: "smtp.main.example", SettingKeySMTPFrom: "notify@main.example"}}, nil)
 	cfg, err := mailer.GetSMTPConfig(scope)
 	if err != nil || cfg == nil || !cfg.partner || cfg.Host != "smtp.example.net" || cfg.Password != "fixture-sender" {
 		t.Fatal("owner's protected mail relay was not resolved")
@@ -137,8 +137,18 @@ func TestPartnerVerificationSettingsAndDelivery(t *testing.T) {
 		t.Fatal("mail task missing origin or scene")
 	}
 	other := &PartnerHost{ID: 19, Enabled: true, Registration: map[string]string{}}
+	if err := queue.enqueuePartnerCode(other, "customer@example.org", "zh", true, 0); err != nil {
+		t.Fatalf("unconfigured site should use the platform sender: %v", err)
+	}
+	if len(queue.taskChan) != 0 || len(queue.partnerQueue) != 1 {
+		t.Fatal("platform sender must still use the site queue")
+	}
+	if job := <-queue.partnerQueue; job.partner != other || job.TaskType != TaskTypeVerifyCode {
+		t.Fatal("verification lost its site or task type")
+	}
+	other.Registration[settingPartnerSMTPMode] = "owner"
 	if err := queue.enqueuePartnerCode(other, "customer@example.org", "zh", true, 0); err == nil {
-		t.Fatal("incomplete site fell back to main account")
+		t.Fatal("incomplete owner choice fell back to main account")
 	}
 }
 

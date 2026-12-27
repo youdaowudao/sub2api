@@ -1087,6 +1087,9 @@ func (s *VideoRelayService) settleVideoRelayForCustomer(ctx context.Context, tas
 }
 
 func (s *VideoRelayService) videoRelayBillingParams(task *VideoRelayTask, sources *VideoRelayBillingSources, amounts VideoRelaySettlementAmounts) *postUsageBillingParams {
+	// Video settlement reloads the user and key from its task after the web
+	// request is gone. Preserve the same site used to settle the charge.
+	sources.Key.PartnerSiteID = task.PartnerSiteID
 	return &postUsageBillingParams{
 		Cost: &CostBreakdown{ActualCost: amounts.ActualCost, TotalCost: amounts.TotalCost},
 		User: &sources.User, APIKey: &sources.Key, Account: &sources.Account, APIKeyService: s.keys,
@@ -1179,6 +1182,7 @@ func (s *VideoRelayService) finishCharge(ctx context.Context, params *postUsageB
 		}
 	}
 	if deps.balanceNotifyService != nil && VideoRelayTrackingCanceled(ctx) == nil {
+		params.customerMail = PartnerFromContext(ctx)
 		deps.balanceNotifyService.submitUsageNotifications(params, deps, result)
 	}
 }

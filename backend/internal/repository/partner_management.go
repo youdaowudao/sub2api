@@ -148,7 +148,7 @@ func (r *partnerRepository) UpdateRegistration(ctx context.Context, ownerID int6
     (SELECT jsonb_object_agg(key,value) FROM jsonb_each_text(fresh) WHERE value IN ('true','false') AND key = ANY($3::text[])),NULLIF($4,'')::inet FROM changed
  ) SELECT registration || $2::jsonb FROM previous`
 	var saved []byte
-	err = scanSingleRow(ctx, r.client, stmt, []any{ownerID, string(raw), "{registration_enabled,email_verify_enabled,invitation_code_enabled,registration_email_domain_quota_enabled,registration_overseas_verify_enabled,registration_overseas_email_verify_enabled,registration_repeat_ip_verify_enabled,turnstile_enabled,tencent_captcha_enabled,aliyun_captcha_enabled}", service.PartnerClientIP(ctx)}, &saved)
+	err = scanSingleRow(ctx, r.client, stmt, []any{ownerID, string(raw), "{registration_enabled,email_verify_enabled,password_reset_enabled,invitation_code_enabled,registration_email_domain_quota_enabled,registration_overseas_verify_enabled,registration_overseas_email_verify_enabled,registration_repeat_ip_verify_enabled,turnstile_enabled,tencent_captcha_enabled,aliyun_captcha_enabled}", service.PartnerClientIP(ctx)}, &saved)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrPartnerSiteNotFound
 	}

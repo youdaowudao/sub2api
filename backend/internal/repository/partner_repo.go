@@ -39,7 +39,7 @@ func (r *partnerRepository) OwnerSnapshot(ctx context.Context, ownerID int64, lo
 	keys := []string{service.SettingKeyPartnerPolicy}
 	suffix := ""
 	if lock {
-		keys = append(keys, service.SettingKeyRegistrationEnabled, service.SettingKeyEmailVerifyEnabled,
+		keys = append(keys, service.SettingKeyRegistrationEnabled, service.SettingKeyEmailVerifyEnabled, service.SettingKeyPasswordResetEnabled,
 			service.SettingKeyRegistrationEmailSuffixWhitelist, service.SettingKeyRegistrationEmailDomainQuotaEnabled,
 			service.SettingKeyRegistrationOverseasVerifyEnabled, service.SettingKeyRegistrationOverseasEmailVerifyEnabled,
 			service.SettingKeyRegistrationRepeatIPVerifyEnabled, service.SettingKeyInvitationCodeEnabled,
@@ -152,6 +152,13 @@ func (r *partnerRepository) UpdateBrand(ctx context.Context, ownerID int64, name
 	return readPartnerSite(ctx, r.client, query, ownerID, name, logo, string(data), service.PartnerClientIP(ctx), string(pending), online)
 }
 
+// Reuse the policy snapshot already joined by the caller. Before domain
+// registration all sites can use the local preview. In a registered directory
+// removing the final binding pauses customer business independently of state.
+const partnerHasAddress = `(
+ COALESCE(jsonb_array_length(NULLIF(value::jsonb->'verified_sites','null'::jsonb)),0)=0
+ OR value::jsonb->'verified_sites' @> jsonb_build_array(jsonb_build_object('site_id',s.id::text)))`
+
 func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*service.PartnerHost, error) {
 	const query = `SELECT s.id,s.owner_id,u.email, s.name,s.logo,d.hostname,s.brand,s.registration,s.assistant_groups,
     s.online_payment,
@@ -178,8 +185,11 @@ func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*s
 		return nil, err
 	}
 	for _, d := range policyValue.VerifiedSites {
-		if d.SiteID == strconv.FormatInt(site.ID, 10) && len(d.Web) > 0 {
-			site.ToolProfile = &service.ToolSite{SiteID: d.SiteID, WebOrigin: d.Web[0], WebOrigins: d.Web, APIOrigins: d.API}
+		if d.SiteID == strconv.FormatInt(site.ID, 10) && (len(d.Web) > 0 || len(d.API) > 0) {
+			site.ToolProfile = &service.ToolSite{SiteID: d.SiteID, WebOrigins: d.Web, APIOrigins: d.API}
+			if len(d.Web) > 0 {
+				site.ToolProfile.WebOrigin = d.Web[0]
+			}
 			if len(d.API) == 0 {
 				site.ToolProfile.APIOrigins = []string{d.Web[0]}
 			}
@@ -188,7 +198,7 @@ func (r *partnerRepository) FindSiteByHost(ctx context.Context, host string) (*s
 		}
 	}
 	site.GroupOffers = policyValue.GroupOffers
-	site.Enabled = allowed && policyValue.Enabled
+	site.Enabled = allowed && policyValue.Enabled && (len(policyValue.VerifiedSites) == 0 || site.ToolProfile != nil)
 	site.OnlinePayment = site.OnlinePayment && policyValue.CollectionEnabled
 	site.CollectionRate = policyValue.CollectionRate
 	site.HelperScript = policyValue.Tools.ScriptURL()

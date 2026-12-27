@@ -332,7 +332,7 @@ func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPo
 		return a, ErrRegistrationVerificationUnavailable
 	}
 	if site := PartnerFromContext(ctx); site != nil && (req.email || mode == registrationOrdinary && p.emailVerifyEnabled || hasCode) {
-		if _, err := site.smtpConfig(); err != nil {
+		if err := site.checkMailer(); err != nil {
 			return a, ErrRegistrationVerificationUnavailable
 		}
 	}
