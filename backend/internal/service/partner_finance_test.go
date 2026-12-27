@@ -13,7 +13,6 @@ import (
 func TestPartnerIncomePermissions(t *testing.T) {
 	money := decimal.NewFromInt(12)
 	v := true
-	vAuto := v
 	for _, tc := range []struct {
 		action    string
 		admin, ok bool
@@ -29,7 +28,16 @@ func TestPartnerIncomePermissions(t *testing.T) {
 	for _, v := range []string{"-1", "0", "1e999999999", "1e-999999999", "0.000000001", "1.000000009"} {
 		d := decimal.RequireFromString(v)
 		require.False(t, FinanceCommand{Action: "transfer", Amount: &d, RequestID: "test"}.valid(false))
-		require.False(t, FinanceCommand{Action: "auto", Amount: &d, Automatic: &vAuto, RequestID: "test"}.valid(false))
+	}
+	// Toggling transfers does not move a caller-specified amount. Its normal
+	// payload omits money, but any decimal supplied still reaches the receipt.
+	require.True(t, FinanceCommand{Action: "auto", Automatic: &v, RequestID: "test"}.valid(false))
+	for _, raw := range []string{"1e999999999", "1e-999999999"} {
+		n := decimal.RequireFromString(raw)
+		for _, action := range []string{"auto", "payee", "approve", "paid", "reject"} {
+			cmd := FinanceCommand{Action: action, Amount: &n, Payee: "synthetic", Automatic: &v, PayoutID: 1, ExpectedState: "requested", Reason: "receipt", RequestID: "test"}
+			require.False(t, cmd.valid(action != "auto" && action != "payee"), action)
+		}
 	}
 	d := decimal.RequireFromString("0.00000001")
 	require.True(t, FinanceCommand{Action: "withdraw", Amount: &d, RequestID: "test"}.valid(false))
