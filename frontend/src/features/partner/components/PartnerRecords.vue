@@ -46,7 +46,7 @@
       <button class="btn btn-sm btn-secondary" :disabled="loading || page <= 1" @click="load(page - 1)">{{ t('partner.admin.first') }}</button>
       <button class="btn btn-sm btn-secondary" :disabled="loading || page >= pages" @click="load(page + 1)">{{ t('partner.admin.last') }}</button>
     </div>
-    <PartnerCustomerFunds v-if="editing && !adminSiteId" :customer="editing" @close="editing = null" @settled="complete" />
+    <PartnerCustomerFunds :paused="paused" v-if="editing && !adminSiteId" :customer="editing" @close="editing = null" @settled="complete" />
   </section>
 </template>
 
@@ -58,7 +58,7 @@ import { partnerList, setPartnerCustomerState, type PartnerEvent, type PartnerCu
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
-const props = defineProps<{ mode: 'customers' | 'events'; adminSiteId?: number }>()
+const props = defineProps<{ mode: 'customers' | 'events'; adminSiteId?: number; paused?: boolean }>()
 const { t, te } = useI18n()
 const app = useAppStore()
 const editing = ref<PartnerCustomer | null>(null)

@@ -54,7 +54,7 @@
         </div>
         <ToolDistribution v-if="current === 'home'" :model-value="workspace.policy.tools" :host="workspace.site.host" />
         <PartnerWallet v-if="current === 'wallet'" :site="workspace.site" @balance="workspace.site.wallet_balance = $event" />
-        <PartnerInvitations v-if="current === 'codes'" :key="'codes'" balance-codes />
+        <PartnerInvitations v-if="current === 'codes'" :key="'codes'" balance-codes :paused="!operating" />
         <form v-show="current === 'settings'" class="card space-y-5 p-5" @submit.prevent="save">
           <label class="block"><span class="input-label">{{ t('partner.name') }}</span>
             <input v-model="form.name" class="input" />
@@ -70,8 +70,8 @@
         </form>
         <PartnerInvitations v-if="current === 'invitations'" key="invitations" />
         <PartnerRegistrationEditor v-if="current === 'registration'" />
-        <PartnerGroups v-if="canEditGroups && current === 'groups'" />
-        <PartnerRecords v-if="current === 'customers' || current === 'events'" :key="current" :mode="current" @balance="workspace.site.wallet_balance = $event" />
+        <PartnerGroups v-if="operating && current === 'groups'" />
+        <PartnerRecords :paused="!operating" v-if="current === 'customers' || current === 'events'" :key="current" :mode="current" @balance="workspace.site.wallet_balance = $event" />
       </template>
     </div>
   </AppLayout>
@@ -99,8 +99,8 @@ const workspace = ref<PartnerWorkspace>()
 const busy = ref(false)
 const failure = ref('')
 const tabs = ['home', 'settings', 'wallet', 'codes', 'groups', 'registration', 'invitations', 'customers', 'events'] as const
-const canEditGroups = computed(() => !!workspace.value?.policy.enabled && workspace.value.site?.state === 'active')
-const visibleTabs = computed(() => tabs.filter(tab => tab !== 'groups' || canEditGroups.value))
+const operating = computed(() => !!workspace.value?.policy.enabled && workspace.value.site?.state === 'active')
+const visibleTabs = computed(() => tabs.filter(tab => tab !== 'groups' || operating.value))
 const current = ref<typeof tabs[number]>('home')
 const form = ref<Pick<PartnerSite, 'name' | 'logo' | 'site_brand'>>({ name: '', logo: '', site_brand: {} })
 const previewURL = computed(() => {

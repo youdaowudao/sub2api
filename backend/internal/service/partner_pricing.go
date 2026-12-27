@@ -14,7 +14,7 @@ const (
 	PartnerPriceManual  PartnerPriceMode = "manual"
 )
 
-// A nil rule means +20%. An explicit 0% sells at cost (subject to fees).
+// A nil rule means +20%. An explicit 0% sells at cost.
 // Value is a fraction (0.2 for 20%), a fixed multiplier increment, or a retail
 // multiplier quoted at ReferenceRate. Never persist a rounded manual ratio.
 type PartnerPriceRule struct {
@@ -32,10 +32,10 @@ type PartnerPrice struct {
 }
 
 // ResolvePartnerPrice uses the current rate for the selected group, including
-// any independent media rate. ownerFee is zero when the customer bears the fee.
-func ResolvePartnerPrice(purchase decimal.Decimal, rule *PartnerPriceRule, ownerFee decimal.Decimal) (PartnerPrice, error) {
-	if purchase.IsNegative() || ownerFee.IsNegative() || !ownerFee.LessThan(decimal.NewFromInt(1)) {
-		return PartnerPrice{}, errors.New("invalid partner purchase rate or fee")
+// any independent media rate.
+func ResolvePartnerPrice(purchase decimal.Decimal, rule *PartnerPriceRule) (PartnerPrice, error) {
+	if purchase.IsNegative() {
+		return PartnerPrice{}, errors.New("invalid partner purchase rate")
 	}
 	sale := purchase.Mul(decimal.New(12, -1))
 	if rule != nil {
@@ -58,19 +58,8 @@ func ResolvePartnerPrice(purchase decimal.Decimal, rule *PartnerPriceRule, owner
 			return PartnerPrice{}, errors.New("unknown partner price mode")
 		}
 	}
-	// Only the fee floor is rounded upward. For a new setting the caller
-	// must reject FloorApplied and show the minimum. For an existing setting
-	// keep the original rule and flag the repricing for the owner.
-	minimum := purchase
-	if ownerFee.IsPositive() {
-		net := decimal.NewFromInt(1).Sub(ownerFee)
-		var remainder decimal.Decimal
-		minimum, remainder = purchase.QuoRem(net, UsageBillingMonetaryScale)
-		if remainder.IsPositive() {
-			minimum = minimum.Add(decimal.New(1, -UsageBillingMonetaryScale))
-		}
-	}
-	return PartnerPrice{Purchase: purchase, Minimum: minimum, Sale: decimal.Max(sale, minimum), FloorApplied: sale.LessThan(minimum)}, nil
+	// A price below cost is clamped for existing offers and rejected on edit.
+	return PartnerPrice{Purchase: purchase, Minimum: purchase, Sale: decimal.Max(sale, purchase), FloorApplied: sale.LessThan(purchase)}, nil
 }
 
 // PartnerCharge uses actual completed units at the rates frozen on admission.

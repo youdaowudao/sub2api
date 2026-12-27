@@ -148,6 +148,20 @@ describe('partner workspace', () => {
     page.unmount()
   })
 
+  it('allows a paused owner to view previous codes without issuing more', async () => {
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site: { ...site, state: 'paused' } })
+    vi.mocked(listBalanceCodes).mockResolvedValueOnce({ items: [], pages: 1 })
+    const w = mount(PartnerView)
+    await flushPromises()
+    await w.findAll('nav button').find(btn => btn.text() === 'partner.admin.codes')!.trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('partner.transfer.paused')
+    expect(w.get('section form button').attributes('disabled')).toBeDefined()
+    await w.get('section form').trigger('submit')
+    expect(issueBalanceCodes).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
   it('issues a batch with the selected amount and exports just that batch from its row', async () => {
     vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site: { ...site } })
     const code = {

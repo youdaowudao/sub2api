@@ -14,8 +14,7 @@ const (
 )
 
 var (
-	ErrPartnerTransferPaused  = infraerrors.Conflict("PARTNER_TRANSFER_PAUSED", "分站已暂停，客户余额保留，恢复营业后再操作")
-	ErrPartnerTransferReason  = infraerrors.BadRequest("PARTNER_TRANSFER_REASON", "请填写加款或收回的备注")
+	ErrPartnerTransferPaused  = infraerrors.Conflict("PARTNER_TRANSFER_PAUSED", "分站已暂停，恢复营业后可给客户加款。仍可按原单收回余额。")
 	ErrPartnerTransfer        = infraerrors.BadRequest("PARTNER_TRANSFER_INVALID", "请填写正数金额，并核对原单")
 	ErrPartnerRecoveryLimit   = infraerrors.Conflict("PARTNER_RECOVERY_LIMIT", "可收回金额已变化，请核对客户可用余额和原单剩余金额")
 	ErrPartnerRequestMismatch = infraerrors.Conflict("PARTNER_REQUEST_MISMATCH", "该申请已处理，请核对原流水")
@@ -59,9 +58,6 @@ func (u *UserService) TransferPartnerCustomerBalance(ctx context.Context, p *Par
 		strings.TrimSpace(op.RequestID) == "" || (op.Action != PartnerCustomerFund && op.Action != PartnerCustomerReturn) ||
 		op.Action == PartnerCustomerFund && op.SourceID != 0 || op.Action == PartnerCustomerReturn && op.SourceID <= 0 {
 		return nil, ErrPartnerTransfer
-	}
-	if op.Reason == "" {
-		return nil, ErrPartnerTransferReason
 	}
 	receipt, err := p.sites.MoveCustomerMoney(ctx, ownerID, customerID, op)
 	if err != nil {

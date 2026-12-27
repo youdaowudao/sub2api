@@ -64,7 +64,7 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 		return nil, err
 	}
 
-	if err := hour.write(ctx, tx); err != nil {
+	if err := hour.write(ctx, tx, cmd.UserID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -370,7 +370,7 @@ func captureUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, userID int6
 		if err := hour.add(partner, due, balance, frozen, tokens); err != nil {
 			return nil, err
 		}
-		if err := hour.write(ctx, tx); err != nil {
+		if err := hour.write(ctx, tx, userID); err != nil {
 			return nil, err
 		}
 		b, f := balance.InexactFloat64(), frozen.InexactFloat64()

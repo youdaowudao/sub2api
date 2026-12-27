@@ -81,7 +81,8 @@ export default {
     },
     wallet: '充值',
     transfer: {
-      reasonRequired: '请填写加款或收回的原因（必填）',
+      paused: '暂停营业期间，发码和加款已停。可以按原单收回余额。',
+      reasonOptional: '备注（选填）',
       manage: '加款与收回',
       current: '客户当前余额 ¥{value}',
       customer: '客户',
@@ -91,7 +92,7 @@ export default {
       empty: '该客户还没有本站自收码或站长加款记录。',
       summary: '原额 ¥{original} · 已收回 ¥{recovered} · 当前最多可收回 ¥{available}',
       fundHint: '从分站钱包扣 ¥{value}，给这位客户增加 ¥{value}。有欠款时会先补欠款。',
-      returnHint: '从客户余额收回 ¥{value} 到分站钱包。站长需另外把现金退给客户。主站代收请找主站按原订单退款。',
+      returnHint: '从客户余额收回 ¥{value} 到分站钱包。请另行把现金退给客户。',
       posted: '已记账，流水号 #{id}',
       replayed: '已核对流水 #{id}，这次没有重复划款',
     },
@@ -105,7 +106,7 @@ export default {
       submit: '从个人余额转入',
       confirm: '确认从主站个人余额转 ¥{amount} 到「{site}」的分站钱包？即使只转一部分也会用完这次机会，转入后不能自助转回。',
       done: '已转入 ¥{amount}，流水号 #{id}。后续请用进货码补货。',
-      paused: '分站已暂停，恢复营业后可办理转入。',
+      paused: '当前站点状态无法办理转入。',
     },
     topUp: {
       owner_transfer: '个人余额转入',

@@ -12,9 +12,9 @@ const customer: PartnerCustomer = {
   status: 'active', reason: '', balance: 100, concurrency: 2, rpm: 33, created_at: '2026-12-27T00:00:00Z'
 }
 
-function openDialog() {
+function openDialog(paused = false) {
   return mount(PartnerCustomerFunds, {
-    props: { customer },
+    props: { customer, paused },
     global: { stubs: { BaseDialog: { template: '<section><slot /></section>' } } }
   })
 }
@@ -27,11 +27,13 @@ it('sends one credit and reuses its business ID when the response was lost', asy
     // wallet after that, so the returned balance must reflect 18, not 25.
     id: 82, customer_balance: 105, balance: 18, replayed: true
   })
-  await w.get('input[type=number]').setValue('5')
-  await w.get('input:not([type])').setValue('  ')
+  await w.get('input[type=number]').setValue('0')
+  await w.get('input:not([type])').setValue('cash received')
   await w.get('form').trigger('submit')
   expect(transferPartnerBalance).not.toHaveBeenCalled()
-  await w.get('input:not([type])').setValue('cash received')
+  await w.get('input:not([type])').setValue('  ')
+  await w.get('input[type=number]').setValue('5')
+  expect(w.get('input:not([type])').attributes('required')).toBeUndefined()
   await w.get('form').trigger('submit')
   await flushPromises()
   expect(w.get('[role=alert]').text()).toContain('offline')
@@ -41,7 +43,7 @@ it('sends one credit and reuses its business ID when the response was lost', asy
   const calls = vi.mocked(transferPartnerBalance).mock.calls
   expect(calls[0][1].request_id).toBeTruthy()
   expect(calls[1]).toEqual(calls[0])
-  expect(calls[1]).toEqual([9, expect.objectContaining({ amount: 5, action: 'customer_fund', source_id: 0 })])
+  expect(calls[1]).toEqual([9, expect.objectContaining({ amount: 5, action: 'customer_fund', source_id: 0, reason: '' })])
   expect(w.emitted('settled')).toEqual([[18]])
   w.unmount()
 })
@@ -62,14 +64,24 @@ it('ties a return to the selected self-collected receipt and checks its unused r
   expect(transferPartnerBalance).not.toHaveBeenCalled()
   vi.mocked(transferPartnerBalance).mockResolvedValueOnce({ id: 83, balance: 10, customer_balance: 90, replayed: false })
   await w.get('input[type=number]').setValue('10')
-  await w.get('form').trigger('submit')
-  expect(transferPartnerBalance).not.toHaveBeenCalled()
-  await w.get('input:not([type])').setValue('reverse the remaining 10')
+  await w.get('input:not([type])').setValue('  reverse the remaining 10  ')
   await w.get('form').trigger('submit')
   await flushPromises()
   expect(transferPartnerBalance).toHaveBeenCalledWith(9, expect.objectContaining({
-    amount: 10, source_id: 27, action: 'customer_return'
+    amount: 10, source_id: 27, action: 'customer_return', reason: 'reverse the remaining 10'
   }))
   expect(w.emitted('settled')).toEqual([[10]])
+  w.unmount()
+})
+
+it('opens on receipts when paused and blocks new customer credits', async () => {
+  vi.clearAllMocks()
+  vi.mocked(partnerCustomerReceipts).mockResolvedValueOnce({ items: [], pages: 1 })
+  const w = openDialog(true)
+  await flushPromises()
+  expect(partnerCustomerReceipts).toHaveBeenCalledWith(9, 1)
+  expect(w.get('button[aria-pressed=false]').attributes('disabled')).toBeDefined()
+  await w.get('form').trigger('submit')
+  expect(transferPartnerBalance).not.toHaveBeenCalled()
   w.unmount()
 })

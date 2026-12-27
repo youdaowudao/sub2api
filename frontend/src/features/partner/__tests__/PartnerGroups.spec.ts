@@ -14,9 +14,10 @@ const row: PartnerGroupRow = {
 }
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(getPartnerGroups).mockResolvedValue({
-    groups: [row, { ...row, group_id: 7, group_name: 'Wholesale B' }], owner_fee: '0'
-  })
+  const legacyQuote = {
+    groups: [row, { ...row, group_id: 7, group_name: 'Wholesale B' }], owner_fee: '0.016'
+  }
+  vi.mocked(getPartnerGroups).mockResolvedValue(legacyQuote)
 })
 
 function render() {
@@ -45,7 +46,7 @@ it('confirms the changed rows with the old quote and saves only the edits', asyn
     vi.mocked(savePartnerGroups).mockResolvedValue([{ ...row, mode: 'fixed', amount: '0.1', sale: '0.9', revision: 4 }])
     await dialog.get('footer button:last-child').trigger('click')
     await flushPromises()
-    expect(savePartnerGroups).toHaveBeenCalledWith('0', [{
+    expect(savePartnerGroups).toHaveBeenCalledWith([{
       group_id: 5, display_name: 'Basic', description: 'Text', position: 1, enabled: true,
       mode: 'fixed', amount: '0.1', purchase: '0.8', revision: 3
     }])
@@ -84,7 +85,7 @@ it('rejects a price below the floor and retains a valid draft if the supplier ch
 
 it('shows the tracked manual rate and lets the owner restore the original number', async () => {
   const manual = { ...row, mode: 'manual' as const, amount: '1.2', reference_rate: '0.8', purchase: '1', minimum: '1', sale: '1.5' }
-  vi.mocked(getPartnerGroups).mockResolvedValueOnce({ groups: [manual], owner_fee: '0' })
+  vi.mocked(getPartnerGroups).mockResolvedValueOnce({ groups: [manual] })
   const wrapper = render()
   try {
     await flushPromises()
@@ -100,7 +101,7 @@ it('shows the tracked manual rate and lets the owner restore the original number
     vi.mocked(savePartnerGroups).mockResolvedValue([{ ...manual, reference_rate: '1', sale: '1.2', revision: 4 }])
     await modal.get('footer button:last-child').trigger('click')
     await flushPromises()
-    expect(savePartnerGroups).toHaveBeenCalledWith('0', [expect.objectContaining({ mode: 'manual', amount: '1.2', purchase: '1' })])
+    expect(savePartnerGroups).toHaveBeenCalledWith([expect.objectContaining({ mode: 'manual', amount: '1.2', purchase: '1' })])
     expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeDefined()
   } finally {
     wrapper.unmount()

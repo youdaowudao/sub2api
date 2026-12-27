@@ -108,7 +108,7 @@ func TestPartnerCustomerOffers(t *testing.T) {
 	}
 	edit.DisplayName = "retail"
 	edit.Amount = decimal.New(5, -1)
-	saved, err := app.SavePartnerGroups(ctx, owner.ID, decimal.Zero, []service.PartnerGroupEdit{edit})
+	saved, err := app.SavePartnerGroups(ctx, owner.ID, []service.PartnerGroupEdit{edit})
 	require.NoError(t, err)
 	host, err = sites.FindSiteByHost(ctx, site.Host)
 	require.NoError(t, err)
@@ -147,7 +147,7 @@ func TestPartnerCustomerOffers(t *testing.T) {
 	require.NoError(t, err)
 	scoped = service.WithPartnerHost(ctx, host)
 	edit.Enabled = false
-	_, err = app.SavePartnerGroups(ctx, owner.ID, decimal.Zero, []service.PartnerGroupEdit{edit})
+	_, err = app.SavePartnerGroups(ctx, owner.ID, []service.PartnerGroupEdit{edit})
 	require.NoError(t, err)
 	_, err = groupRepo.GetByID(scoped, ownerGroup.ID)
 	require.ErrorIs(t, err, service.ErrGroupNotAllowed)

@@ -34,14 +34,6 @@ func TestPartnerWalletDestinations(t *testing.T) {
 }
 
 func TestPartnerCustomerTransferInputs(t *testing.T) {
-	for _, action := range []string{PartnerCustomerFund, PartnerCustomerReturn} {
-		req := PartnerCustomerTransfer{RequestID: "sample", Action: action, Amount: 12, Reason: "  \t "}
-		if action == PartnerCustomerReturn {
-			req.SourceID = 1
-		}
-		_, err := (&UserService{}).TransferPartnerCustomerBalance(context.Background(), nil, 7, 9, req)
-		require.ErrorIs(t, err, ErrPartnerTransferReason)
-	}
 	// Deliberately omit repositories. Invalid requests must stop before any write.
 	ctx := context.Background()
 	for _, req := range []PartnerCustomerTransfer{

@@ -18,7 +18,6 @@ type PartnerQuote struct {
 	GroupID        int64
 	Purchase       decimal.Decimal
 	Rule           PartnerPriceRule
-	OwnerFee       decimal.Decimal
 }
 
 func (p *PartnerQuote) rate(purchase float64) (float64, error) {
@@ -28,7 +27,7 @@ func (p *PartnerQuote) rate(purchase float64) (float64, error) {
 	base := decimal.NewFromFloat(purchase)
 	// The main group's hand-entered ratio also applies to independently
 	// charged media. A manual quote is anchored to the original reference.
-	quote, err := ResolvePartnerPrice(base, &p.Rule, p.OwnerFee)
+	quote, err := ResolvePartnerPrice(base, &p.Rule)
 	if err != nil {
 		return 0, err
 	}

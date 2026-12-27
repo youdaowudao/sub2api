@@ -1,6 +1,7 @@
 <template>
   <section class="card space-y-4 p-5">
     <p v-if="balanceCodes" class="text-sm text-gray-500">{{ t('partner.codes.hint') }}</p>
+    <p v-if="paused" class="text-sm">{{ t('partner.transfer.paused') }}</p>
     <form class="flex flex-wrap items-end gap-3" @submit.prevent="issue">
       <label v-if="balanceCodes">{{ t('partner.codes.value') }}
         <input v-model.number="value" class="input mt-1" type="number" inputmode="decimal" required step="0.00000001" min="0.00000001" />
@@ -8,7 +9,7 @@
       <label>{{ t('partner.invitations.quantity') }}
         <input v-model.number="count" class="input mt-1" type="number" required min="1" max="1000" />
       </label>
-      <button class="btn btn-primary" :disabled="busy">{{ t('partner.invitations.issue') }}</button>
+      <button class="btn btn-primary" :disabled="busy || paused">{{ t('partner.invitations.issue') }}</button>
       <button class="btn btn-secondary" type="button" :disabled="busy" @click="download()">{{ t('partner.invitations.export') }}</button>
       <button class="btn btn-secondary" type="button" :disabled="busy || !selected.length" @click="cancel">{{ t('partner.invitations.cancel') }}</button>
     </form>
@@ -54,7 +55,7 @@ import { useAppStore } from '@/stores/app'
 
 const { t } = useI18n()
 const app = useAppStore()
-const props = defineProps<{ balanceCodes?: boolean }>()
+const props = defineProps<{ balanceCodes?: boolean; paused?: boolean }>()
 const value = ref(10)
 const rows = ref<(PartnerInvitation | PartnerBalanceCode)[]>([])
 const selected = ref<number[]>([])
@@ -91,6 +92,7 @@ function load(target: number) {
 }
 
 function issue() {
+  if (props.paused) return
   return run(async () => {
     const created = props.balanceCodes ? await issueBalanceCodes(count.value, value.value) : await issueInvitations(count.value)
     batch.value = created.map(row => row.code).join('\n')

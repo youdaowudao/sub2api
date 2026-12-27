@@ -31,47 +31,42 @@ func testPartnerGroupPricing(t *testing.T) {
 	offset := &PartnerPriceRule{Mode: PartnerPriceFixed, Value: d("0.02")}
 	percent := &PartnerPriceRule{Mode: PartnerPricePercent, Value: d("0.5")}
 	for _, tt := range []struct {
-		name, buy, fee, sale string
-		rule                 *PartnerPriceRule
-		floor                bool
+		name, buy, sale string
+		rule            *PartnerPriceRule
+		floor           bool
 	}{
-		{"manual on unchanged zero media rate", "0", "0", "0.02", &PartnerPriceRule{Mode: PartnerPriceManual, Value: d("0.02")}, false},
-		{"initial group", "0.8", "0", "0.96", nil, false},
-		{"no markup", "2.1", "0", "2.1", &PartnerPriceRule{Mode: PartnerPricePercent}, false},
-		{"no artificial price limit", "4", "0", "40004", &PartnerPriceRule{Mode: PartnerPricePercent, Value: d("10000")}, false},
-		{"percent", "0.8", "0", "1.2", percent, false},
-		{"fixed", "0.8", "0", "0.9", &PartnerPriceRule{Mode: PartnerPriceFixed, Value: d("0.1")}, false},
-		{"manual preserves entered price", "0.3", "0", "1", manual, false},
-		{"manual tracks a new purchase price", "0.9", "0", "3", manual, false},
-		{"free independent media", "0", "0", "0", nil, false},
-		{"free independent media fixed markup", "0", "0", "0.02", offset, false},
-		{"free independent media manual ratio", "0", "0", "0", manual, false},
-		{"no markup with fee", "0.8", "0.016", "0.81300814", &PartnerPriceRule{Mode: PartnerPricePercent}, true},
-		{"fixed covers fee", "0.8", "0.016", "0.82", offset, false},
-		{"floor rises when group price rises", "2", "0.016", "2.03252033", offset, true},
-		{"floor goes away without overwriting markup", "2", "0", "2.02", offset, false},
-		{"exact fee boundary", "0.984", "0.016", "1", &PartnerPriceRule{Mode: PartnerPriceFixed, Value: d("0.016")}, false},
-		{"rate below cost", "1", "0", "1", &PartnerPriceRule{Mode: PartnerPriceFixed, Value: d("-0.01")}, true},
+		{"manual on unchanged zero media rate", "0", "0.02", &PartnerPriceRule{Mode: PartnerPriceManual, Value: d("0.02")}, false},
+		{"initial group", "0.8", "0.96", nil, false},
+		{"no markup", "2.1", "2.1", &PartnerPriceRule{Mode: PartnerPricePercent}, false},
+		{"no artificial price limit", "4", "40004", &PartnerPriceRule{Mode: PartnerPricePercent, Value: d("10000")}, false},
+		{"percent", "0.8", "1.2", percent, false},
+		{"fixed", "0.8", "0.9", &PartnerPriceRule{Mode: PartnerPriceFixed, Value: d("0.1")}, false},
+		{"manual preserves entered price", "0.3", "1", manual, false},
+		{"manual tracks a new purchase price", "0.9", "3", manual, false},
+		{"free independent media", "0", "0", nil, false},
+		{"free independent media fixed markup", "0", "0.02", offset, false},
+		{"free independent media manual ratio", "0", "0", manual, false},
+		{"manual markup below purchase", "2", "2", &PartnerPriceRule{Mode: PartnerPriceManual, Value: d("0.25"), ReferenceRate: d("0.30")}, true},
+		{"rate below cost", "1", "1", &PartnerPriceRule{Mode: PartnerPriceFixed, Value: d("-0.01")}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			price, err := ResolvePartnerPrice(d(tt.buy), tt.rule, d(tt.fee))
+			price, err := ResolvePartnerPrice(d(tt.buy), tt.rule)
 			if err != nil || price.FloorApplied != tt.floor || !price.Sale.Equal(d(tt.sale)) || !price.Purchase.Equal(d(tt.buy)) {
 				t.Fatalf("quote=%+v error=%v want %s floor=%v", price, err, tt.sale, tt.floor)
 			}
-			net := decimal.NewFromInt(1).Sub(d(tt.fee))
-			if price.Minimum.Mul(net).LessThan(price.Purchase) || !price.Minimum.Sub(decimal.New(1, -UsageBillingMonetaryScale)).Mul(net).LessThan(price.Purchase) {
-				t.Fatalf("minimum %s is not the first rate covering purchase", price.Minimum)
+			if !price.Minimum.Equal(price.Purchase) {
+				t.Fatalf("minimum=%s want purchase=%s", price.Minimum, price.Purchase)
 			}
 		})
 	}
 	for _, input := range []struct {
-		purchase, fee string
-		rule          *PartnerPriceRule
+		purchase string
+		rule     *PartnerPriceRule
 	}{
-		{"-1", "0", nil}, {"1", "1", nil}, {"1", "-0.01", nil}, {"1", "0", &PartnerPriceRule{Mode: "other"}},
-		{"0.8", "0", &PartnerPriceRule{Mode: PartnerPriceManual, Value: d("1.2")}},
+		{"-1", nil}, {"1", &PartnerPriceRule{Mode: "other"}},
+		{"0.8", &PartnerPriceRule{Mode: PartnerPriceManual, Value: d("1.2")}},
 	} {
-		if _, err := ResolvePartnerPrice(d(input.purchase), input.rule, d(input.fee)); err == nil {
+		if _, err := ResolvePartnerPrice(d(input.purchase), input.rule); err == nil {
 			t.Fatal("accepted an invalid quote")
 		}
 	}

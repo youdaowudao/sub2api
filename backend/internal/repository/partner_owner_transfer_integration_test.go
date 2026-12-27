@@ -85,14 +85,9 @@ func TestPartnerOwnerTransfer(t *testing.T) {
 	exec("UPDATE users SET balance=60 WHERE id=$1", owner.ID)
 	check(60, 0)
 	exec("UPDATE partner_sites SET state='paused' WHERE id=$1", a.ID)
-	_, err = sites.TransferToWallet(ctx, owner.ID, a.ID, 1)
-	require.ErrorIs(t, err, service.ErrPartnerOwnerPaused)
-	require.Zero(t, check(0, 0).EntryID)
-	exec("UPDATE partner_sites SET state='active' WHERE id=$1", a.ID)
+	require.True(t, check(60, 0).Enabled)
 	require.NoError(t, settings.Set(ctx, key, `{"enabled":false}`))
-	_, err = sites.TransferToWallet(ctx, owner.ID, a.ID, 1)
-	require.ErrorIs(t, err, service.ErrPartnerOwnerPaused)
-	require.NoError(t, settings.Set(ctx, key, `{"enabled":true}`))
+	require.True(t, check(60, 0).Enabled)
 
 	type reply struct {
 		receipt *service.PartnerOwnerTransfer
@@ -128,7 +123,6 @@ func TestPartnerOwnerTransfer(t *testing.T) {
 	redeem := service.NewRedeemService(codes, newUserRepositoryWithSQL(client, integrationDB), nil, nil, nil, client, nil, nil)
 	_, err = redeem.RedeemPartnerStock(ctx, owner.ID, stock.Code)
 	require.NoError(t, err)
-	exec("UPDATE partner_sites SET state='paused' WHERE id=$1", a.ID)
 	replay, err := sites.TransferToWallet(ctx, owner.ID, a.ID, 1)
 	require.NoError(t, err)
 	require.True(t, replay.Replayed)

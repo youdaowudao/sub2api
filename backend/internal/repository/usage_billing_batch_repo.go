@@ -95,7 +95,7 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 		return nil, err
 	}
 
-	if err := hour.write(ctx, tx); err != nil {
+	if err := hour.write(ctx, tx, userID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

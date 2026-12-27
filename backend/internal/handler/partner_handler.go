@@ -2,7 +2,6 @@ package handler
 
 import (
 	"errors"
-	"github.com/shopspring/decimal"
 	"net/http"
 	"strconv"
 	"strings"
@@ -270,7 +269,8 @@ func (h *UserHandler) PartnerGroups(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, cfg)
+	// Cached clients expect a numeric legacy field when previewing a quote.
+	response.Success(c, gin.H{"groups": cfg.Groups, "owner_fee": "0"})
 }
 
 func (h *UserHandler) UpdatePartnerGroups(c *gin.Context) {
@@ -279,14 +279,13 @@ func (h *UserHandler) UpdatePartnerGroups(c *gin.Context) {
 		return
 	}
 	var req struct {
-		OwnerFee decimal.Decimal            `json:"owner_fee"`
-		Groups   []service.PartnerGroupEdit `json:"groups"`
+		Groups []service.PartnerGroupEdit `json:"groups"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid group edits")
 		return
 	}
-	cfg, err := h.partner.SavePartnerGroups(c.Request.Context(), scope.ActorID, req.OwnerFee, req.Groups)
+	cfg, err := h.partner.SavePartnerGroups(c.Request.Context(), scope.ActorID, req.Groups)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

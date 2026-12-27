@@ -33,20 +33,19 @@ type PartnerGroupRow struct {
 }
 
 type PartnerGroupCatalog struct {
-	OwnerFee decimal.Decimal   `json:"owner_fee"`
-	Groups   []PartnerGroupRow `json:"groups"`
+	Groups []PartnerGroupRow `json:"groups"`
 }
 
-func (row *PartnerGroupRow) quote(fee decimal.Decimal) error {
+func (row *PartnerGroupRow) quote() error {
 	rule := PartnerPriceRule{Mode: row.Mode, Value: row.Amount, ReferenceRate: row.Reference}
-	price, err := ResolvePartnerPrice(row.Purchase, &rule, fee)
+	price, err := ResolvePartnerPrice(row.Purchase, &rule)
 	if err != nil {
 		return err
 	}
 	row.Sale, row.Minimum, row.FloorApplied = price.Sale, price.Minimum, price.FloorApplied
 	row.Profit = decimal.Zero
 	if row.Sale.IsPositive() {
-		row.Profit = decimal.NewFromInt(1).Sub(fee).Sub(row.Purchase.DivRound(row.Sale, UsageBillingMonetaryScale)).Mul(decimal.NewFromInt(100)).Round(2)
+		row.Profit = decimal.NewFromInt(1).Sub(row.Purchase.DivRound(row.Sale, UsageBillingMonetaryScale)).Mul(decimal.NewFromInt(100)).Round(2)
 	}
 	return nil
 }
@@ -57,15 +56,15 @@ func (s *PartnerService) PartnerGroups(ctx context.Context, owner int64) (*Partn
 		return nil, err
 	}
 	for i := range cat.Groups {
-		if err := cat.Groups[i].quote(cat.OwnerFee); err != nil {
+		if err := cat.Groups[i].quote(); err != nil {
 			return nil, err
 		}
 	}
 	return cat, nil
 }
 
-func preparePartnerGroups(cat *PartnerGroupCatalog, fee decimal.Decimal, edits []PartnerGroupEdit) ([]PartnerGroupRow, error) {
-	if len(edits) == 0 || !fee.Equal(cat.OwnerFee) {
+func preparePartnerGroups(cat *PartnerGroupCatalog, edits []PartnerGroupEdit) ([]PartnerGroupRow, error) {
+	if len(edits) == 0 {
 		return nil, InvalidPartnerSetting("groups")
 	}
 	current := make(map[int64]PartnerGroupRow, len(cat.Groups))
@@ -91,7 +90,7 @@ func preparePartnerGroups(cat *PartnerGroupCatalog, fee decimal.Decimal, edits [
 		if !changed {
 			row.Amount, row.Reference = old.Amount, old.Reference
 		}
-		if err := row.quote(fee); err != nil {
+		if err := row.quote(); err != nil {
 			return nil, InvalidPartnerSetting("price")
 		}
 		if changed && row.FloorApplied {
@@ -103,14 +102,14 @@ func preparePartnerGroups(cat *PartnerGroupCatalog, fee decimal.Decimal, edits [
 	return saved, nil
 }
 
-func (s *PartnerService) SavePartnerGroups(ctx context.Context, owner int64, fee decimal.Decimal, edits []PartnerGroupEdit) ([]PartnerGroupRow, error) {
+func (s *PartnerService) SavePartnerGroups(ctx context.Context, owner int64, edits []PartnerGroupEdit) ([]PartnerGroupRow, error) {
 	var rows []PartnerGroupRow
 	err := s.sites.InTransaction(ctx, func(tx context.Context) error {
 		catalog, err := s.PartnerGroups(tx, owner)
 		if err != nil {
 			return err
 		}
-		rows, err = preparePartnerGroups(catalog, fee, edits)
+		rows, err = preparePartnerGroups(catalog, edits)
 		if err != nil {
 			return err
 		}

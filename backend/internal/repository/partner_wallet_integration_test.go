@@ -9,6 +9,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -47,7 +48,7 @@ func TestPartnerWalletRedemption(t *testing.T) {
 	b, err := sites.CreateSite(ctx, other.ID, "age", map[string]string{})
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		for _, table := range []string{"partner_wallet_entries", "partner_events", "partner_domains"} {
+		for _, table := range []string{"partner_usage_debt", "partner_hourly_usage", "partner_wallet_entries", "partner_events", "partner_domains"} {
 			exec("DELETE FROM "+table+" WHERE site_id IN ($1,$2)", a.ID, b.ID)
 		}
 		exec("DELETE FROM redeem_codes WHERE partner_site_id IN ($1,$2) OR used_by=$3 AND type=$4", a.ID, b.ID, owner.ID, service.RedeemTypePartnerStock)
@@ -205,7 +206,7 @@ func TestPartnerWalletRedemption(t *testing.T) {
 	require.NoError(t, err)
 	_, mixed := customer(a)
 	exec("UPDATE users SET balance=70 WHERE id=$1", mixed)
-	add := service.PartnerCustomerTransfer{RequestID: uuid.NewString(), Action: service.PartnerCustomerFund, Amount: 30, Reason: "manual credit"}
+	add := service.PartnerCustomerTransfer{RequestID: uuid.NewString(), Action: service.PartnerCustomerFund, Amount: 30}
 	_, err = transfer(uidB, add)
 	require.ErrorIs(t, err, service.ErrUserNotFound)
 	added, err := transfer(mixed, add)
@@ -228,7 +229,7 @@ func TestPartnerWalletRedemption(t *testing.T) {
 	wrong, _, err := manager.CustomerReceipts(ctx, other.ID, mixed, 0, 10)
 	require.NoError(t, err)
 	require.Empty(t, wrong)
-	refund := service.PartnerCustomerTransfer{RequestID: uuid.NewString(), Action: service.PartnerCustomerReturn, SourceID: added.ID, Amount: 20, Reason: "manual return"}
+	refund := service.PartnerCustomerTransfer{RequestID: uuid.NewString(), Action: service.PartnerCustomerReturn, SourceID: added.ID, Amount: 20, Reason: "  manual return  "}
 	_, err = transfer(uidB, refund)
 	require.Error(t, err)
 	wrongOrder := refund
@@ -236,21 +237,30 @@ func TestPartnerWalletRedemption(t *testing.T) {
 	wrongOrder.SourceID = entries[0].ID
 	_, err = transfer(mixed, wrongOrder)
 	require.ErrorIs(t, err, service.ErrPartnerRecoveryLimit)
+	// Pausing blocks new business but the owner can reverse a prior credit.
+	exec("UPDATE partner_sites SET state='paused' WHERE id=$1", a.ID)
+	_, err = manager.IssueBalanceCodes(ctx, owner.ID, 1, 1)
+	require.Error(t, err)
 	got, err := transfer(mixed, refund)
+	exec("UPDATE partner_sites SET state='active' WHERE id=$1", a.ID)
 	require.NoError(t, err)
 	require.Equal(t, 80.0, got.CustomerBalance)
 	require.Equal(t, 20.0, got.WalletBalance)
-	blocked := refund
-	blocked.RequestID = uuid.NewString()
-	blocked.Amount = 1
 	for _, pauseAll := range []bool{false, true} {
 		if pauseAll {
 			require.NoError(t, settings.Set(ctx, key, `{"enabled":false}`))
 		} else {
 			exec("UPDATE partner_sites SET state='paused' WHERE id=$1", a.ID)
 		}
+		blocked := add
+		blocked.RequestID = uuid.NewString()
+		blocked.Amount = 1
 		_, err = transfer(mixed, blocked)
 		require.ErrorIs(t, err, service.ErrPartnerTransferPaused)
+		tooMuch := refund
+		tooMuch.RequestID = uuid.NewString()
+		_, err = transfer(mixed, tooMuch)
+		require.ErrorIs(t, err, service.ErrPartnerRecoveryLimit)
 		readback, readErr := transfer(mixed, refund)
 		require.NoError(t, readErr)
 		require.True(t, readback.Replayed)
@@ -338,4 +348,51 @@ func TestPartnerWalletRedemption(t *testing.T) {
 	var changes int
 	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT count(*) FROM partner_events WHERE site_id=$1 AND action IN ('customer_fund','customer_return')", a.ID).Scan(&changes))
 	require.Equal(t, 5, changes)
+
+	// One consumption, 30 paid now and 66 later. Post both kinds of credit
+	// through the same real entry points as the owner and the customer.
+	scope, debtor := customer(a)
+	_, err = redeem.RedeemPartnerStock(ctx, owner.ID, stock(100))
+	require.NoError(t, err)
+	exec("UPDATE users SET balance=30 WHERE id=$1", debtor)
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	h := partnerHour{}
+	d := decimal.NewFromInt
+	after, held, err := deductPartnerBalance(ctx, tx, debtor, a.ID, d(96))
+	require.NoError(t, err)
+	require.NoError(t, h.add(&service.PartnerBilling{SiteID: a.ID, Wholesale: d(80)}, d(96), after, held, 11))
+	require.NoError(t, h.write(ctx, tx, debtor))
+	require.NoError(t, tx.Commit())
+	require.Equal(t, -66.0, balance(scope, debtor))
+	checkSplit := func(paid, main, ownerPart, debt int64) {
+		t.Helper()
+		var actual [7]int64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT sum(amount_paid)::bigint,
+ sum(main_income)::bigint,sum(owner_income)::bigint,sum(amount_due)::bigint,sum(requests)::bigint,sum(tokens)::bigint,
+ (SELECT coalesce(sum(main_due+owner_due),0)::bigint FROM partner_usage_debt WHERE site_id=$1 AND customer_id=$2)
+ FROM partner_hourly_usage WHERE site_id=$1`, a.ID, debtor).Scan(
+			&actual[0], &actual[1], &actual[2], &actual[3], &actual[4], &actual[5], &actual[6]))
+		require.Equal(t, [7]int64{paid, main, ownerPart, 96, 1, 11, debt}, actual)
+	}
+	checkSplit(30, 30, 0, 66)
+	pay := service.PartnerCustomerTransfer{RequestID: uuid.NewString(), Action: service.PartnerCustomerFund, Amount: 60}
+	_, err = transfer(uidB, pay)
+	require.Error(t, err)
+	checkSplit(30, 30, 0, 66)
+	for range 2 {
+		res, e := transfer(debtor, pay)
+		require.NoError(t, e)
+		require.Equal(t, -6.0, res.CustomerBalance)
+		checkSplit(90, 80, 10, 6)
+	}
+	tail, err := manager.IssueBalanceCodes(ctx, owner.ID, 1, 6)
+	require.NoError(t, err)
+	_, err = redeem.Redeem(scope, debtor, tail[0].Code)
+	require.NoError(t, err)
+	_, err = redeem.Redeem(scope, debtor, tail[0].Code)
+	require.Error(t, err)
+	require.Zero(t, balance(scope, debtor))
+	checkSplit(96, 80, 16, 0)
 }

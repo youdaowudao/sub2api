@@ -101,7 +101,6 @@ const original = new Map<number, PartnerGroupRow>()
 const busy = ref(false)
 const confirming = ref(false)
 const error = ref('')
-const fee = ref('0')
 
 function show(value: number | string) {
   return value === '' || !Number.isFinite(Number(value)) ? '—' : String(Number(Number(value).toFixed(8)))
@@ -135,7 +134,7 @@ function preview(row: Row) {
     row.display_name !== old.display_name || row.description !== old.description
   const valid = String(row.input).trim() !== '' && Number.isFinite(sale) &&
     Number.isInteger(row.position) && Number(show(sale)) >= Number(row.minimum)
-  const profit = sale > 0 ? (100 * (1 - Number(fee.value) - purchase / sale)).toFixed(2) : '0'
+  const profit = sale > 0 ? (100 * (1 - purchase / sale)).toFixed(2) : '0'
   const large = Math.abs(sale - Number(old.sale)) >= Number(old.sale) / 2 && sale !== Number(old.sale)
   return { row, changed, value, priceEdited, sale, profit, valid, large }
 }
@@ -155,7 +154,6 @@ async function load() {
   error.value = ''
   try {
     const catalog = await getPartnerGroups()
-    fee.value = catalog.owner_fee
     original.clear()
     display(catalog.groups)
   } catch {
@@ -179,7 +177,7 @@ async function commit() {
       enabled: row.enabled, position: row.position, purchase: row.purchase, revision: row.revision,
       mode: row.mode, amount: priceEdited ? String(value) : row.mode === 'manual' ? row.sale : row.amount
     }))
-    display(await savePartnerGroups(fee.value, payload))
+    display(await savePartnerGroups(payload))
     app.showSuccess(t('partner.saved'))
   } catch {
     error.value = label('conflict')

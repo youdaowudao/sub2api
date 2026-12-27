@@ -180,13 +180,11 @@ export interface PartnerGroupRow extends PartnerGroupEdit {
 }
 
 export async function getPartnerGroups() {
-  return (await apiClient.get<{ owner_fee: string; groups: PartnerGroupRow[] }>('/user/partner/groups')).data
+  return (await apiClient.get<{ groups: PartnerGroupRow[] }>('/user/partner/groups')).data
 }
 
-export async function savePartnerGroups(ownerFee: string, groups: PartnerGroupEdit[]) {
-  return (await apiClient.put<PartnerGroupRow[]>('/user/partner/groups', {
-    owner_fee: ownerFee, groups
-  })).data
+export async function savePartnerGroups(groups: PartnerGroupEdit[]) {
+  return (await apiClient.put<PartnerGroupRow[]>('/user/partner/groups', { groups })).data
 }
 
 export interface PartnerBalanceCode extends PartnerInvitation {

@@ -81,7 +81,8 @@ export default {
     },
     wallet: 'Top up',
     transfer: {
-      reasonRequired: 'Reason for credit or reversal (required)',
+      paused: 'New codes and credits are paused. You can still reverse a credit against the original receipt.',
+      reasonOptional: 'Note (optional)',
       manage: 'Credit or reverse',
       current: 'Current customer balance ¥{value}',
       customer: 'Customer',
@@ -91,7 +92,7 @@ export default {
       empty: 'This customer has no self-collected credits from this site.',
       summary: 'Original ¥{original} · Reversed ¥{recovered} · Available to reverse ¥{available}',
       fundHint: 'Debit ¥{value} from the site wallet and credit ¥{value} to this customer. Outstanding usage is covered first.',
-      returnHint: 'Return ¥{value} to your site wallet. Refund the customer separately. Platform-collected payments are refunded by the platform using the original order.',
+      returnHint: 'Return ¥{value} to your site wallet. Refund the customer separately.',
       posted: 'Recorded entry #{id}',
       replayed: 'Entry #{id} was already recorded. Funds were moved once.',
     },
@@ -105,7 +106,7 @@ export default {
       submit: 'Transfer from personal balance',
       confirm: 'Transfer ¥{amount} from your personal balance to the wallet for {site}? A partial transfer also uses your only opportunity. You cannot transfer the funds back yourself.',
       done: 'Transferred ¥{amount} · Entry #{id}. Use stock codes for future top-ups.',
-      paused: 'Transfers resume when the site reopens.',
+      paused: 'Transfers are unavailable in the current site state.',
     },
     topUp: {
       owner_transfer: 'Personal balance transfer',

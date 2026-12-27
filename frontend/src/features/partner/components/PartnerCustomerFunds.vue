@@ -4,9 +4,10 @@
     <form class="space-y-4" @submit.prevent="submit">
       <p class="break-words font-medium">#{{ customer.id }} · {{ customer.email }}</p>
       <p class="text-sm text-gray-500">{{ t('partner.transfer.current', { value: customer.balance }) }}</p>
+      <p v-if="paused" class="text-sm">{{ t('partner.transfer.paused') }}</p>
       <div class="flex gap-2">
         <button v-for="mode in ['customer_fund', 'customer_return'] as const" :key="mode" type="button"
-          class="btn" :class="mode === action ? 'btn-primary' : 'btn-secondary'" :disabled="busy"
+          class="btn" :class="mode === action ? 'btn-primary' : 'btn-secondary'" :disabled="busy || (paused && mode === 'customer_fund')"
           :aria-pressed="mode === action" @click="switchMode(mode)">{{ t('partner.topUp.' + mode) }}</button>
       </div>
       <fieldset v-if="returning" class="space-y-2" :disabled="busy">
@@ -34,8 +35,8 @@
           step="0.00000001" min="0.00000001" inputmode="decimal" />
       </label>
       <label class="block">
-        <span class="input-label">{{ t('partner.admin.reason') }}</span>
-        <input v-model.trim="reason" required class="input" :placeholder="t('partner.transfer.reasonRequired')" :disabled="busy" />
+        <span class="input-label">{{ t('partner.transfer.reasonOptional') }}</span>
+        <input v-model.trim="reason" class="input" :disabled="busy" />
       </label>
       <p class="rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-800">
         {{ t(returning ? 'partner.transfer.returnHint' : 'partner.transfer.fundHint', { value: amount || 0 }) }}
@@ -62,12 +63,12 @@ import {
   type PartnerCustomer, type PartnerCustomerReceipt, type PartnerTransferInput
 } from '@/api/partner'
 
-const props = defineProps<{ customer: PartnerCustomer }>()
+const props = defineProps<{ customer: PartnerCustomer; paused?: boolean }>()
 const emit = defineEmits<{ close: []; settled: [balance: number] }>()
 const app = useAppStore()
 const { t } = useI18n()
 const amount = ref<number | ''>('')
-const action = ref<PartnerTransferInput['action']>('customer_fund')
+const action = ref<PartnerTransferInput['action']>(props.paused ? 'customer_return' : 'customer_fund')
 const reason = ref('')
 const sourceId = ref(0)
 const rows = ref<PartnerCustomerReceipt[]>([])
@@ -79,7 +80,7 @@ const failure = ref('')
 const listError = ref(false)
 const returning = computed(() => action.value === 'customer_return')
 const selected = computed(() => rows.value.find(row => row.id === sourceId.value))
-const valid = computed(() => !!reason.value.trim() && typeof amount.value === 'number' && amount.value > 0 &&
+const valid = computed(() => (!props.paused || returning.value) && typeof amount.value === 'number' && amount.value > 0 &&
   (!returning.value || (!waiting.value && !!selected.value && amount.value <= selected.value.available)))
 let serial = 0
 let last: PartnerTransferInput | undefined
@@ -89,7 +90,7 @@ function close() {
 }
 
 function switchMode(mode: PartnerTransferInput['action']) {
-  if (busy.value || action.value === mode) return
+  if (busy.value || action.value === mode || (props.paused && mode === 'customer_fund')) return
   serial++
   action.value = mode
   sourceId.value = 0
@@ -141,4 +142,5 @@ async function submit() {
     busy.value = false
   }
 }
+if (returning.value) void load(1)
 </script>

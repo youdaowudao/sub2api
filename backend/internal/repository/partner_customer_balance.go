@@ -59,7 +59,7 @@ func (r *partnerRepository) MoveCustomerMoney(ctx context.Context, ownerID, cust
  total_recharged=total_recharged+CASE WHEN $5=0 THEN $4::numeric ELSE 0 END,updated_at=now()
  WHERE $10 AND u.id=$2 AND u.partner_site_id=$1 AND u.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM prior)
  AND ($5=0 OR (balance >= $4 AND EXISTS(SELECT 1 FROM source)))
- RETURNING u.id,u.balance
+ RETURNING u.id,u.balance,COALESCE(u.frozen_balance,0) AS held
  ), moved AS (
  UPDATE partner_wallets w SET balance=w.balance+CASE WHEN $5=0 THEN -$4::numeric ELSE $4::numeric END
  FROM adjusted a WHERE w.site_id=$1 AND ($5>0 OR w.balance>=$4)
@@ -74,19 +74,24 @@ func (r *partnerRepository) MoveCustomerMoney(ctx context.Context, ownerID, cust
  SELECT $1,$7,$6,$8,jsonb_build_object('customer_id',$2,'balance',customer_after+amount,'wallet',balance_after-amount),
  jsonb_build_object('customer_id',$2,'balance',customer_after,'wallet',balance_after,'receipt',id,'source',NULLIF($5,0)),NULLIF($9,'')::inet FROM posted
  )
- SELECT id,balance_after,customer_after,false,true FROM posted
+ SELECT id,balance_after,customer_after,false,true,
+ CASE WHEN amount<0 AND customer_after+amount+held<0
+      THEN partner_collect_usage_debt($1,$2,least(-amount,-customer_after-amount-held))
+      ELSE 0 END
+ FROM posted CROSS JOIN (SELECT held FROM adjusted) AS funds
  UNION ALL
  -- Return the original receipt ID with the current balances, so retrying
  -- an earlier operation cannot overwrite later activity on the owner dashboard.
  SELECT id,(SELECT balance FROM partner_wallets WHERE site_id=$1),
  (SELECT balance FROM users WHERE id=$2 AND partner_site_id=$1),true,
  (customer_id=$2 AND actor_id=$7 AND kind=$6 AND reason=$8 AND COALESCE(source_id,0)=$5 AND
- amount=CASE WHEN $5=0 THEN -$4::numeric ELSE $4::numeric END)
+ amount=CASE WHEN $5=0 THEN -$4::numeric ELSE $4::numeric END),0
  FROM prior`
 		var matches bool
-		err = scanSingleRow(ctx, client, stmt, []any{site, customerID, op.RequestID, op.Amount, op.SourceID, op.Action, ownerID, op.Reason, service.PartnerClientIP(ctx), operating}, &out.ID, &out.WalletBalance, &out.CustomerBalance, &out.Replayed, &matches)
+		var collected float64
+		err = scanSingleRow(ctx, client, stmt, []any{site, customerID, op.RequestID, op.Amount, op.SourceID, op.Action, ownerID, op.Reason, service.PartnerClientIP(ctx), operating || returning}, &out.ID, &out.WalletBalance, &out.CustomerBalance, &out.Replayed, &matches, &collected)
 		if errors.Is(err, sql.ErrNoRows) {
-			if !operating {
+			if !operating && !returning {
 				return service.ErrPartnerTransferPaused
 			}
 			if returning {

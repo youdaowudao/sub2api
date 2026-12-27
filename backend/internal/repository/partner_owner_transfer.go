@@ -13,7 +13,7 @@ import (
 // request has not debited the user yet. A held refund is already in balance.
 const partnerOwnerFunds = `WITH funds AS (
  SELECT s.id AS site_id,u.id AS owner_id,u.balance,
- s.state='active' AND EXISTS(SELECT 1 FROM settings WHERE key=$2 AND value::jsonb->'enabled'='true'::jsonb) AS operating,
+ s.state IN ('active','paused') AS operating,
  COALESCE((SELECT sum(value) FROM redeem_codes WHERE used_by=u.id AND type IN ('balance','admin_balance') AND value>0),0) AS recharged,
  COALESCE((SELECT sum(refund_amount) FROM payment_orders WHERE user_id=u.id AND order_type='balance' AND status='REFUND_REQUESTED'),0) AS pending,
  e.id AS receipt,e.amount
@@ -29,7 +29,7 @@ func (r *partnerRepository) OwnerTransfer(ctx context.Context, ownerID int64) (*
  SELECT site_id,balance,available,pending,operating,COALESCE(receipt,0),COALESCE(amount,0),(SELECT balance FROM partner_wallets WHERE site_id=eligible.site_id)
  FROM eligible`
 	var result service.PartnerOwnerTransfer
-	err := scanSingleRow(ctx, clientFromContext(ctx, r.client), q, []any{ownerID, service.SettingKeyPartnerPolicy},
+	err := scanSingleRow(ctx, clientFromContext(ctx, r.client), q, []any{ownerID},
 		&result.SiteID, &result.Personal, &result.Available, &result.Pending, &result.Enabled, &result.EntryID, &result.Amount, &result.Wallet)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrPartnerSiteNotFound
@@ -56,23 +56,23 @@ func (r *partnerRepository) TransferToWallet(ctx context.Context, ownerID, expec
 			return err
 		}
 		const post = partnerOwnerFunds + `, debited AS (
- UPDATE users u SET balance=u.balance-$3::numeric,updated_at=now()
- FROM eligible a WHERE u.id=a.owner_id AND a.site_id=$4 AND $3::numeric>0 AND $3::numeric<=a.available
+ UPDATE users u SET balance=u.balance-$2::numeric,updated_at=now()
+ FROM eligible a WHERE u.id=a.owner_id AND a.site_id=$3 AND $2::numeric>0 AND $2::numeric<=a.available
  RETURNING a.site_id,u.id,u.balance
  ), moved AS (
- UPDATE partner_wallets w SET balance=w.balance+$3::numeric
+ UPDATE partner_wallets w SET balance=w.balance+$2::numeric
  FROM debited d WHERE w.site_id=d.site_id
  RETURNING w.site_id,w.balance,d.balance AS personal,d.id
  ), posted AS (
  INSERT INTO partner_wallet_entries(site_id,actor_id,kind,amount,balance_after)
- SELECT site_id,id,'owner_transfer',$3::numeric,balance FROM moved
+ SELECT site_id,id,'owner_transfer',$2::numeric,balance FROM moved
  RETURNING id,amount,balance_after
  )
  SELECT a.site_id,a.operating,COALESCE(a.receipt,p.id,0),COALESCE(a.amount,p.amount,0),a.receipt IS NOT NULL,
  COALESCE((SELECT personal FROM moved),a.balance),
  COALESCE(p.balance_after,(SELECT balance FROM partner_wallets WHERE site_id=a.site_id)),a.pending
- FROM eligible a LEFT JOIN posted p ON true WHERE a.site_id=$4`
-		err = scanSingleRow(ctx, client, post, []any{ownerID, service.SettingKeyPartnerPolicy, strconv.FormatFloat(amount, 'f', -1, 64), locked},
+ FROM eligible a LEFT JOIN posted p ON true WHERE a.site_id=$3`
+		err = scanSingleRow(ctx, client, post, []any{ownerID, strconv.FormatFloat(amount, 'f', -1, 64), locked},
 			&result.SiteID, &result.Enabled, &result.EntryID, &result.Amount, &result.Replayed, &result.Personal, &result.Wallet, &result.Pending)
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrPartnerSiteNotFound

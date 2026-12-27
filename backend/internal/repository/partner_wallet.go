@@ -102,10 +102,10 @@ func (r *redeemCodeRepository) ApplyPartnerCode(ctx context.Context, c *service.
 	}
 	const q = `WITH target AS (
  SELECT s.id FROM partner_sites s JOIN users u ON u.id=$2
- WHERE s.state='active' AND u.status='active' AND u.deleted_at IS NULL AND
- (( $3::bigint=0 AND s.owner_id=$2 AND u.partner_site_id IS NULL) OR
- (s.id=$3 AND u.partner_site_id=s.id))
- AND EXISTS(SELECT 1 FROM settings WHERE key=$6 AND (value::jsonb->'enabled')='true'::jsonb)
+ WHERE u.status='active' AND u.deleted_at IS NULL AND
+ (($3::bigint=0 AND s.owner_id=$2 AND u.partner_site_id IS NULL AND s.state IN ('active','paused')) OR
+ (s.id=$3 AND u.partner_site_id=s.id AND s.state='active'
+ AND EXISTS(SELECT 1 FROM settings WHERE key=$6 AND (value::jsonb->'enabled')='true'::jsonb)))
  ), claimed AS (
  UPDATE redeem_codes c SET status='used',used_at=clock_timestamp(),used_by=$2
  FROM target t WHERE c.id=$1 AND c.type=$4 AND c.status='unused' AND c.value=$5 AND c.value>0
@@ -115,7 +115,7 @@ func (r *redeemCodeRepository) ApplyPartnerCode(ctx context.Context, c *service.
  ), credited AS (
  UPDATE users u SET balance=u.balance+c.value,total_recharged=u.total_recharged+c.value,updated_at=now()
  FROM claimed c WHERE $3>0 AND u.id=$2 AND u.partner_site_id=c.site_id AND u.deleted_at IS NULL AND u.status='active'
- RETURNING u.id
+ RETURNING u.id,u.balance+COALESCE(u.frozen_balance,0) AS funds
  ), moved AS (
  UPDATE partner_wallets w SET balance=w.balance+CASE WHEN $3=0 THEN c.value ELSE -c.value END
  FROM claimed c WHERE w.site_id=c.site_id AND ($3=0 OR (w.balance>=c.value AND EXISTS(SELECT 1 FROM credited)))
@@ -124,10 +124,15 @@ func (r *redeemCodeRepository) ApplyPartnerCode(ctx context.Context, c *service.
  INSERT INTO partner_wallet_entries(site_id,kind,code_id,actor_id,customer_id,amount,balance_after,created_at)
  SELECT site_id,$4,id,$2,CASE WHEN $3>0 THEN $2::bigint END,CASE WHEN $3=0 THEN value ELSE -value END,balance,used_at FROM moved
  RETURNING balance_after
- ) SELECT c.used_at,(SELECT balance_after FROM booked) FROM claimed c`
+ ) SELECT c.used_at,(SELECT balance_after FROM booked),
+ CASE WHEN u.funds<c.value AND EXISTS(SELECT 1 FROM booked)
+      THEN partner_collect_usage_debt(c.site_id,u.id,least(c.value,c.value-u.funds))
+      ELSE 0 END
+ FROM claimed c LEFT JOIN credited u ON true`
 	var usedAt time.Time
 	var balance sql.NullFloat64
-	err := scanSingleRow(ctx, tx.Client(), q, []any{c.ID, userID, siteID, c.Type, c.Value, service.SettingKeyPartnerPolicy}, &usedAt, &balance)
+	var collected float64
+	err := scanSingleRow(ctx, tx.Client(), q, []any{c.ID, userID, siteID, c.Type, c.Value, service.SettingKeyPartnerPolicy}, &usedAt, &balance, &collected)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrRedeemCodeNotFound
 	}

@@ -49,6 +49,7 @@ func TestPartnerVideoHourlyCapture(t *testing.T) {
 		require.NoError(t, err)
 	}
 	t.Cleanup(func() {
+		exec("DELETE FROM partner_usage_debt WHERE site_id=$1", site.ID)
 		exec("DELETE FROM partner_hourly_usage WHERE site_id=$1", site.ID)
 		exec("UPDATE users SET partner_site_id=NULL WHERE id=$1", task.UserID)
 		for _, table := range []string{"partner_events", "partner_domains"} {
@@ -121,6 +122,7 @@ func TestPartnerVideoQueueChecksSiteAtSend(t *testing.T) {
 				require.NoError(t, err)
 			}
 			t.Cleanup(func() {
+				exec("DELETE FROM partner_usage_debt WHERE site_id=$1", site.ID)
 				exec("DELETE FROM partner_hourly_usage WHERE site_id=$1", site.ID)
 				exec("UPDATE users SET partner_site_id=NULL WHERE id=$1", task.UserID)
 				for _, table := range []string{"partner_events", "partner_domains"} {
