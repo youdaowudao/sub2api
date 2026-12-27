@@ -353,6 +353,7 @@ http	GET	/api/v1/user/mcp/grants	handler.(*MCPOAuthHandler).ListGrants-fm	主站
 http	GET	/api/v1/user/partner	handler.(*UserHandler).GetPartner-fm	主站	阶段1，站长用主站登录身份管理自己的分站
 http	GET	/api/v1/user/partner/codes	handler.(*UserHandler).ListBalanceCodes-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	GET	/api/v1/user/partner/customers	handler.(*UserHandler).PartnerCustomers-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
+http	GET	/api/v1/user/partner/customers/:customerID/receipts	handler.(*UserHandler).PartnerCustomerReceipts-fm	主站	阶段 3，站长按本站客户及自收原单加款与收回
 http	GET	/api/v1/user/partner/events	handler.(*UserHandler).PartnerEvents-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
 http	GET	/api/v1/user/partner/invitations	handler.(*UserHandler).PartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	GET	/api/v1/user/partner/registration	handler.(*UserHandler).PartnerRegistration-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
@@ -712,6 +713,7 @@ http	POST	/api/v1/user/notify-email/verify	handler.(*UserHandler).VerifyNotifyEm
 http	POST	/api/v1/user/partner	handler.(*UserHandler).CreatePartner-fm	主站	阶段1，站长用主站登录身份管理自己的分站
 http	POST	/api/v1/user/partner/codes	handler.(*UserHandler).IssueBalanceCodes-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	POST	/api/v1/user/partner/codes/void	handler.(*UserHandler).VoidBalanceCodes-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
+http	POST	/api/v1/user/partner/customers/:customerID/balance	handler.(*UserHandler).TransferPartnerCustomerBalance-fm	主站	阶段 3，站长按本站客户及自收原单加款与收回
 http	POST	/api/v1/user/partner/invitations	handler.(*UserHandler).IssuePartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	POST	/api/v1/user/partner/invitations/void	handler.(*UserHandler).VoidPartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	POST	/api/v1/user/partner/wallet/redeem	handler.(*RedeemHandler).RedeemPartnerStock-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
@@ -1157,6 +1159,7 @@ mcp	GET	/api/v1/user/mcp/grants	handler.(*MCPOAuthHandler).ListGrants-fm	主站	
 mcp	GET	/api/v1/user/partner	handler.(*UserHandler).GetPartner-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/codes	handler.(*UserHandler).ListBalanceCodes-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/customers	handler.(*UserHandler).PartnerCustomers-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/partner/customers/:customerID/receipts	handler.(*UserHandler).PartnerCustomerReceipts-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/events	handler.(*UserHandler).PartnerEvents-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/invitations	handler.(*UserHandler).PartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/registration	handler.(*UserHandler).PartnerRegistration-fm	主站	分站不开 MCP；和网页同一个接口
@@ -1358,6 +1361,7 @@ mcp	POST	/api/v1/user/notify-email/verify	handler.(*UserHandler).VerifyNotifyEma
 mcp	POST	/api/v1/user/partner	handler.(*UserHandler).CreatePartner-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/codes	handler.(*UserHandler).IssueBalanceCodes-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/codes/void	handler.(*UserHandler).VoidBalanceCodes-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/partner/customers/:customerID/balance	handler.(*UserHandler).TransferPartnerCustomerBalance-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/invitations	handler.(*UserHandler).IssuePartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/invitations/void	handler.(*UserHandler).VoidPartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/wallet/redeem	handler.(*RedeemHandler).RedeemPartnerStock-fm	主站	分站不开 MCP；和网页同一个接口

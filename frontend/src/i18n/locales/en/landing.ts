@@ -80,7 +80,24 @@ export default {
       closeFailed: 'Could not load the impact. Try again.'
     },
     wallet: 'Top up',
+    transfer: {
+      reasonRequired: 'Reason for credit or reversal (required)',
+      manage: 'Credit or reverse',
+      current: 'Current customer balance ¥{value}',
+      customer: 'Customer',
+      original: 'Original wallet entry',
+      amount: 'Amount',
+      byCode: 'Balance code #{id}',
+      empty: 'This customer has no self-collected credits from this site.',
+      summary: 'Original ¥{original} · Reversed ¥{recovered} · Available to reverse ¥{available}',
+      fundHint: 'Debit ¥{value} from the site wallet and credit ¥{value} to this customer. Outstanding usage is covered first.',
+      returnHint: 'Return ¥{value} to your site wallet. Refund the customer separately. Platform-collected payments are refunded by the platform using the original order.',
+      posted: 'Recorded entry #{id}',
+      replayed: 'Entry #{id} was already recorded. Funds were moved once.',
+    },
     topUp: {
+      customer_fund: 'Credit customer',
+      customer_return: 'Reverse credit',
       reference: 'Code ID',
       shortcut: 'Quick top-up',
       balance: 'Site wallet balance',
@@ -176,6 +193,8 @@ export default {
       exportFailed: 'Export failed',
     },
     actions: {
+      customer_fund: 'Credited a customer',
+      customer_return: 'Reversed a customer credit',
       groups: 'Changed groups and prices',
       issue_balance_codes: 'Issued balance codes',
       void_balance_codes: 'Voided balance codes',

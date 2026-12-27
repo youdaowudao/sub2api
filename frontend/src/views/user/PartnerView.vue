@@ -71,7 +71,7 @@
         <PartnerInvitations v-if="current === 'invitations'" key="invitations" />
         <PartnerRegistrationEditor v-if="current === 'registration'" />
         <PartnerGroups v-if="canEditGroups && current === 'groups'" />
-        <PartnerRecords v-if="current === 'customers' || current === 'events'" :key="current" :mode="current" />
+        <PartnerRecords v-if="current === 'customers' || current === 'events'" :key="current" :mode="current" @balance="workspace.site.wallet_balance = $event" />
       </template>
     </div>
   </AppLayout>

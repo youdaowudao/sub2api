@@ -46,6 +46,8 @@ func RegisterUserRoutes(
 			user.POST("/partner/invitations/void", h.User.VoidPartnerInvitations)
 			user.GET("/partner/events", h.User.PartnerEvents)
 			user.GET("/partner/customers", h.User.PartnerCustomers)
+			user.GET("/partner/customers/:customerID/receipts", h.User.PartnerCustomerReceipts)
+			user.POST("/partner/customers/:customerID/balance", h.User.TransferPartnerCustomerBalance)
 			user.PUT("/partner/customers/:customerID/state", h.User.SetPartnerCustomerState)
 			user.GET("/video-tasks", h.VideoRelay.ListForUser)
 			if h.ModelPlaza != nil {

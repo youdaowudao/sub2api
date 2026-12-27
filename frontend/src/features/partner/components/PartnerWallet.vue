@@ -32,7 +32,12 @@
             <tr v-for="row in rows" :key="row.id" class="border-t dark:border-dark-600">
               <td class="py-3">{{ new Date(row.created_at).toLocaleString() }}</td>
               <td>{{ t('partner.topUp.' + row.kind) }}</td>
-              <td>{{ row.code_id ? '#' + row.code_id : '—' }}</td>
+              <td class="space-y-1">
+                <p>#{{ row.id }} <span v-if="row.customer_id"> · {{ t('partner.transfer.customer') }} #{{ row.customer_id }}</span></p>
+                <p v-if="row.code_id">{{ t('partner.topUp.reference') }} #{{ row.code_id }}</p>
+                <p v-if="row.source_id">{{ t('partner.transfer.original') }} #{{ row.source_id }}</p>
+                <p v-if="row.reason" class="break-words text-xs text-gray-500">{{ row.reason }}</p>
+              </td>
               <td>{{ row.amount > 0 ? '+' : '' }}{{ row.amount }}</td>
               <td>{{ row.balance_after }}</td>
             </tr>

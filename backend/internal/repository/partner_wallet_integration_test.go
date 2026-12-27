@@ -197,4 +197,145 @@ func TestPartnerWalletRedemption(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, otherPage)
 	require.Zero(t, otherCount)
+	transfer := func(customer int64, operation service.PartnerCustomerTransfer) (*service.PartnerTransferResult, error) {
+		return (&service.UserService{}).TransferPartnerCustomerBalance(ctx, manager, owner.ID, customer, operation)
+	}
+	// Isolate two collection sources: 70 received by main and 30 self-funded.
+	_, err = redeem.RedeemPartnerStock(ctx, owner.ID, stock(30))
+	require.NoError(t, err)
+	_, mixed := customer(a)
+	exec("UPDATE users SET balance=70 WHERE id=$1", mixed)
+	add := service.PartnerCustomerTransfer{RequestID: uuid.NewString(), Action: service.PartnerCustomerFund, Amount: 30, Reason: "manual credit"}
+	_, err = transfer(uidB, add)
+	require.ErrorIs(t, err, service.ErrUserNotFound)
+	added, err := transfer(mixed, add)
+	require.NoError(t, err)
+	require.Equal(t, 100.0, added.CustomerBalance)
+	require.Zero(t, added.WalletBalance)
+	again, err := transfer(mixed, add)
+	require.NoError(t, err)
+	require.True(t, again.Replayed)
+	require.Equal(t, added.ID, again.ID)
+	add.Amount = 25
+	_, err = transfer(mixed, add)
+	require.ErrorIs(t, err, service.ErrPartnerRequestMismatch)
+	book(0, 6)
+	orders, n, err := manager.CustomerReceipts(ctx, owner.ID, mixed, 0, 20)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	require.Equal(t, added.ID, orders[0].ID)
+	require.Equal(t, 30.0, orders[0].Available)
+	wrong, _, err := manager.CustomerReceipts(ctx, other.ID, mixed, 0, 10)
+	require.NoError(t, err)
+	require.Empty(t, wrong)
+	refund := service.PartnerCustomerTransfer{RequestID: uuid.NewString(), Action: service.PartnerCustomerReturn, SourceID: added.ID, Amount: 20, Reason: "manual return"}
+	_, err = transfer(uidB, refund)
+	require.Error(t, err)
+	wrongOrder := refund
+	// A valid self-collected receipt of another customer is also ineligible.
+	wrongOrder.SourceID = entries[0].ID
+	_, err = transfer(mixed, wrongOrder)
+	require.ErrorIs(t, err, service.ErrPartnerRecoveryLimit)
+	got, err := transfer(mixed, refund)
+	require.NoError(t, err)
+	require.Equal(t, 80.0, got.CustomerBalance)
+	require.Equal(t, 20.0, got.WalletBalance)
+	blocked := refund
+	blocked.RequestID = uuid.NewString()
+	blocked.Amount = 1
+	for _, pauseAll := range []bool{false, true} {
+		if pauseAll {
+			require.NoError(t, settings.Set(ctx, key, `{"enabled":false}`))
+		} else {
+			exec("UPDATE partner_sites SET state='paused' WHERE id=$1", a.ID)
+		}
+		_, err = transfer(mixed, blocked)
+		require.ErrorIs(t, err, service.ErrPartnerTransferPaused)
+		readback, readErr := transfer(mixed, refund)
+		require.NoError(t, readErr)
+		require.True(t, readback.Replayed)
+		require.Equal(t, got.ID, readback.ID)
+		require.Equal(t, 80.0, readback.CustomerBalance)
+		require.Equal(t, 20.0, readback.WalletBalance)
+		if pauseAll {
+			require.NoError(t, settings.Set(ctx, key, `{"enabled":true}`))
+		} else {
+			exec("UPDATE partner_sites SET state='active' WHERE id=$1", a.ID)
+		}
+	}
+	duplicate, err := transfer(mixed, refund)
+	require.NoError(t, err)
+	require.True(t, duplicate.Replayed)
+	require.Equal(t, got.ID, duplicate.ID)
+	replay, err := transfer(mixed, service.PartnerCustomerTransfer{RequestID: add.RequestID, Action: add.Action, Amount: 30, Reason: add.Reason})
+	require.NoError(t, err)
+	require.True(t, replay.Replayed)
+	require.Equal(t, added.ID, replay.ID)
+	require.Equal(t, 20.0, replay.WalletBalance)
+	require.Equal(t, 80.0, replay.CustomerBalance)
+	refund.RequestID = uuid.NewString()
+	_, err = transfer(mixed, refund)
+	require.ErrorIs(t, err, service.ErrPartnerRecoveryLimit)
+	book(20, 7)
+	exec("UPDATE users SET balance=7 WHERE id=$1", mixed)
+	refund.Amount = 10
+	_, err = transfer(mixed, refund)
+	require.ErrorIs(t, err, service.ErrPartnerRecoveryLimit)
+	require.Equal(t, 7.0, balance(scopeA, mixed))
+	book(20, 7)
+	refund.Amount = 7
+	for i := 0; i < 2; i++ {
+		op := refund
+		op.RequestID = uuid.NewString()
+		go func() { _, err := transfer(mixed, op); results <- err }()
+	}
+	first, second = <-results, <-results
+	if first == nil {
+		first, second = second, first
+	}
+	require.NoError(t, second)
+	require.ErrorIs(t, first, service.ErrPartnerRecoveryLimit)
+	require.Zero(t, balance(scopeA, mixed))
+	require.Zero(t, balance(scopeB, uidB))
+	book(27, 8)
+	orders, n, err = manager.CustomerReceipts(ctx, owner.ID, mixed, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	require.Equal(t, 27.0, orders[0].Recovered)
+	// Restocking alone is not sufficient proof of a refundable customer payment.
+	// Replenish available funds in another order, then reverse only the remainder.
+	exec("UPDATE users SET balance=70 WHERE id=$1", mixed)
+	refund.Amount = 4
+	refund.RequestID = uuid.NewString()
+	_, err = transfer(mixed, refund)
+	require.ErrorIs(t, err, service.ErrPartnerRecoveryLimit)
+	refund.Amount = 3
+	last, err := transfer(mixed, refund)
+	require.NoError(t, err)
+	require.Equal(t, 67.0, last.CustomerBalance)
+	require.Equal(t, 30.0, last.WalletBalance)
+
+	orders, n, err = manager.CustomerReceipts(ctx, owner.ID, mixed, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	require.Equal(t, 30.0, orders[0].Recovered)
+	require.Zero(t, orders[0].Available)
+	// A station-issued voucher is the other eligible source.
+	refund.SourceID = entries[0].ID
+	refund.Amount = 5
+	refund.RequestID = uuid.NewString()
+	reverseCode, err := transfer(uid, refund)
+	require.NoError(t, err)
+	require.Equal(t, 195.0, reverseCode.CustomerBalance)
+	require.Equal(t, 35.0, reverseCode.WalletBalance)
+	book(35, 10)
+	orders, n, err = manager.CustomerReceipts(ctx, owner.ID, uid, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n)
+	require.Equal(t, 5.0, orders[0].Recovered)
+	require.Equal(t, 95.0, orders[0].Available)
+	require.Equal(t, personal, balance(ctx, owner.ID))
+	var changes int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT count(*) FROM partner_events WHERE site_id=$1 AND action IN ('customer_fund','customer_return')", a.ID).Scan(&changes))
+	require.Equal(t, 5, changes)
 }

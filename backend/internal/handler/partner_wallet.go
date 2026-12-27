@@ -121,3 +121,49 @@ func (h *UserHandler) VoidBalanceCodes(c *gin.Context) {
 	}
 	response.Success(c, gin.H{"count": affected})
 }
+
+func partnerLedgerCustomer(c *gin.Context) (int64, int64, bool) {
+	scope, ok := partnerScope(c, false)
+	if !ok {
+		return 0, 0, false
+	}
+	id, err := strconv.ParseInt(c.Param("customerID"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid customer")
+		return 0, 0, false
+	}
+	c.Header("Cache-Control", "private, no-store")
+	return scope.ActorID, id, true
+}
+
+func (h *UserHandler) PartnerCustomerReceipts(c *gin.Context) {
+	actor, customer, ok := partnerLedgerCustomer(c)
+	if !ok {
+		return
+	}
+	page, size := response.ParsePagination(c)
+	items, total, err := h.partner.CustomerReceipts(c.Request.Context(), actor, customer, (page-1)*size, size)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Paginated(c, items, total, page, size)
+}
+
+func (h *UserHandler) TransferPartnerCustomerBalance(c *gin.Context) {
+	actor, customer, ok := partnerLedgerCustomer(c)
+	if !ok {
+		return
+	}
+	var op service.PartnerCustomerTransfer
+	if c.ShouldBindJSON(&op) != nil {
+		response.BadRequest(c, "请核对原记录和金额")
+		return
+	}
+	receipt, err := h.userService.TransferPartnerCustomerBalance(c.Request.Context(), h.partner, actor, customer, op)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, receipt)
+}

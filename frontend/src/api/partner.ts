@@ -196,6 +196,9 @@ export interface PartnerBalanceCode extends PartnerInvitation {
 
 export interface PartnerWalletEntry {
   code_id: number | null
+  source_id?: number | null
+  customer_id?: number | null
+  reason?: string
   id: number
   kind: string
   amount: number
@@ -227,4 +230,40 @@ export async function issueBalanceCodes(count: number, value: number) {
 
 export async function voidBalanceCodes(ids: number[]) {
   return (await apiClient.post<{ count: number }>(balanceCodeURL + '/void', { ids })).data
+}
+
+export interface PartnerCustomerReceipt {
+  id: number
+  code_id: number | null
+  original: number
+  recovered: number
+  available: number
+  created_at: string
+}
+
+export interface PartnerTransferInput {
+  request_id: string
+  action: 'customer_fund' | 'customer_return'
+  source_id: number
+  amount: number
+  reason: string
+}
+
+export interface PartnerTransferResult {
+  id: number
+  balance: number
+  customer_balance: number
+  replayed: boolean
+}
+
+export async function partnerCustomerReceipts(customerId: number, page: number) {
+  return (await apiClient.get<{ items: PartnerCustomerReceipt[]; pages: number }>(
+    '/user/partner/customers/' + customerId + '/receipts', { params: { page } }
+  )).data
+}
+
+export async function transferPartnerBalance(customerId: number, input: PartnerTransferInput) {
+  return (await apiClient.post<PartnerTransferResult>(
+    '/user/partner/customers/' + customerId + '/balance', input
+  )).data
 }

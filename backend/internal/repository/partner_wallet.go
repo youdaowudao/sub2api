@@ -79,7 +79,7 @@ func (r *partnerRepository) ListBalanceCodes(ctx context.Context, ownerID int64,
 
 func (r *partnerRepository) ListWalletEntries(ctx context.Context, ownerID int64, offset, limit int) ([]service.PartnerWalletEntry, int64, error) {
 	const q = `WITH owned AS (SELECT id FROM partner_sites WHERE owner_id=$1),
- page AS (SELECT id,kind,code_id,amount,balance_after,created_at FROM partner_wallet_entries
+ page AS (SELECT id,kind,code_id,customer_id,source_id,reason,amount,balance_after,created_at FROM partner_wallet_entries
  WHERE site_id=(SELECT id FROM owned) ORDER BY id DESC LIMIT $2 OFFSET $3)
  SELECT COALESCE((SELECT jsonb_agg(to_jsonb(page) ORDER BY id DESC) FROM page),'[]'::jsonb),
  (SELECT count(*) FROM partner_wallet_entries WHERE site_id=(SELECT id FROM owned))`
@@ -121,8 +121,8 @@ func (r *redeemCodeRepository) ApplyPartnerCode(ctx context.Context, c *service.
  FROM claimed c WHERE w.site_id=c.site_id AND ($3=0 OR (w.balance>=c.value AND EXISTS(SELECT 1 FROM credited)))
  RETURNING w.site_id,c.id,c.value,c.used_at,w.balance
  ), booked AS (
- INSERT INTO partner_wallet_entries(site_id,kind,code_id,actor_id,amount,balance_after,created_at)
- SELECT site_id,$4,id,$2,CASE WHEN $3=0 THEN value ELSE -value END,balance,used_at FROM moved
+ INSERT INTO partner_wallet_entries(site_id,kind,code_id,actor_id,customer_id,amount,balance_after,created_at)
+ SELECT site_id,$4,id,$2,CASE WHEN $3>0 THEN $2::bigint END,CASE WHEN $3=0 THEN value ELSE -value END,balance,used_at FROM moved
  RETURNING balance_after
  ) SELECT c.used_at,(SELECT balance_after FROM booked) FROM claimed c`
 	var usedAt time.Time

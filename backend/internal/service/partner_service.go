@@ -112,6 +112,8 @@ type PartnerRepository interface {
 	StorePartnerGroups(ctx context.Context, ownerID int64, rows []PartnerGroupRow) error
 	ListBalanceCodes(ctx context.Context, ownerID int64, batchID int64, offset, limit int) ([]PartnerBalanceCode, int64, error)
 	VoidBalanceCodes(ctx context.Context, ownerID int64, ids []int64) (int64, error)
+	ListCustomerReceipts(ctx context.Context, ownerID, customerID int64, offset, limit int) ([]PartnerCustomerReceipt, int64, error)
+	MoveCustomerMoney(ctx context.Context, ownerID, customerID int64, op PartnerCustomerTransfer) (*PartnerTransferResult, error)
 	ListWalletEntries(ctx context.Context, ownerID int64, offset, limit int) ([]PartnerWalletEntry, int64, error)
 	ListInvitations(ctx context.Context, ownerID int64, offset, limit int) ([]PartnerInvitation, int64, error)
 	VoidInvitations(ctx context.Context, ownerID int64, ids []int64) (int64, error)

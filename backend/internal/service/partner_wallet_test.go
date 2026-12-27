@@ -32,3 +32,26 @@ func TestPartnerWalletDestinations(t *testing.T) {
 		require.True(t, validPartnerFaceValue(value))
 	}
 }
+
+func TestPartnerCustomerTransferInputs(t *testing.T) {
+	for _, action := range []string{PartnerCustomerFund, PartnerCustomerReturn} {
+		req := PartnerCustomerTransfer{RequestID: "sample", Action: action, Amount: 12, Reason: "  \t "}
+		if action == PartnerCustomerReturn {
+			req.SourceID = 1
+		}
+		_, err := (&UserService{}).TransferPartnerCustomerBalance(context.Background(), nil, 7, 9, req)
+		require.ErrorIs(t, err, ErrPartnerTransferReason)
+	}
+	// Deliberately omit repositories. Invalid requests must stop before any write.
+	ctx := context.Background()
+	for _, req := range []PartnerCustomerTransfer{
+		{Amount: -1, Action: PartnerCustomerFund, RequestID: "a"},
+		{Amount: 30, Action: PartnerCustomerReturn, RequestID: "b"},
+		{Amount: 30, Action: PartnerCustomerFund, RequestID: "c", SourceID: 9},
+		{Amount: 30, Action: PartnerCustomerFund},
+		{Amount: 30, Action: "admin_balance", RequestID: "d"},
+	} {
+		_, err := (&UserService{}).TransferPartnerCustomerBalance(ctx, nil, 10, 20, req)
+		require.ErrorIs(t, err, ErrPartnerTransfer)
+	}
+}

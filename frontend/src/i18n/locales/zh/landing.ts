@@ -80,7 +80,24 @@ export default {
       closeFailed: '读取停站影响失败，请重试。'
     },
     wallet: '充值',
+    transfer: {
+      reasonRequired: '请填写加款或收回的原因（必填）',
+      manage: '加款与收回',
+      current: '客户当前余额 ¥{value}',
+      customer: '客户',
+      original: '经营钱包原流水',
+      amount: '本次金额',
+      byCode: '余额码 #{id}',
+      empty: '该客户还没有本站自收码或站长加款记录。',
+      summary: '原额 ¥{original} · 已收回 ¥{recovered} · 当前最多可收回 ¥{available}',
+      fundHint: '从分站钱包扣 ¥{value}，给这位客户增加 ¥{value}。有欠款时会先补欠款。',
+      returnHint: '从客户余额收回 ¥{value} 到分站钱包。站长需另外把现金退给客户。主站代收请找主站按原订单退款。',
+      posted: '已记账，流水号 #{id}',
+      replayed: '已核对流水 #{id}，这次没有重复划款',
+    },
     topUp: {
+      customer_fund: '站长加款',
+      customer_return: '原单收回',
       reference: '码编号',
       shortcut: '快速充值',
       balance: '分站钱包余额',
@@ -176,6 +193,8 @@ export default {
       exportFailed: '导出失败',
     },
     actions: {
+      customer_fund: '给客户加款',
+      customer_return: '按原单收回',
       groups: '修改分组与售价',
       issue_balance_codes: '生成余额码',
       void_balance_codes: '作废余额码',

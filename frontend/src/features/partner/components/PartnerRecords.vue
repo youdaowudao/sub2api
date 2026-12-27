@@ -12,6 +12,9 @@
         <template v-if="'email' in row">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="break-words font-medium">#{{ row.id }} · {{ row.email }}</p>
+            <button v-if="!adminSiteId" type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="editing = row">
+              {{ t('partner.transfer.manage') }}
+            </button>
             <button type="button" class="btn btn-sm btn-secondary" :disabled="busy" @click="update(row)">
               {{ t(row.status === 'active' ? 'partner.admin.disabled' : 'partner.admin.activated') }}
             </button>
@@ -43,10 +46,12 @@
       <button class="btn btn-sm btn-secondary" :disabled="loading || page <= 1" @click="load(page - 1)">{{ t('partner.admin.first') }}</button>
       <button class="btn btn-sm btn-secondary" :disabled="loading || page >= pages" @click="load(page + 1)">{{ t('partner.admin.last') }}</button>
     </div>
+    <PartnerCustomerFunds v-if="editing && !adminSiteId" :customer="editing" @close="editing = null" @settled="complete" />
   </section>
 </template>
 
 <script setup lang="ts">
+import PartnerCustomerFunds from './PartnerCustomerFunds.vue'
 import { ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { partnerList, setPartnerCustomerState, type PartnerEvent, type PartnerCustomer } from '@/api/partner'
@@ -56,6 +61,13 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 const props = defineProps<{ mode: 'customers' | 'events'; adminSiteId?: number }>()
 const { t, te } = useI18n()
 const app = useAppStore()
+const editing = ref<PartnerCustomer | null>(null)
+const emit = defineEmits<{ balance: [value: number] }>()
+async function complete(balance: number) {
+  editing.value = null
+  emit('balance', balance)
+  await load(page.value)
+}
 const sides = ['before', 'after'] as const
 const rows = ref<(PartnerCustomer | PartnerEvent)[]>([])
 const page = ref(1)
