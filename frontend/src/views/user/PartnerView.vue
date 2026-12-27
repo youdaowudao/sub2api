@@ -58,10 +58,15 @@
             </button>
           </div>
           <p v-if="!workspace.policy.enabled">{{ t('partner.pausedAll') }}</p>
+          <p v-else-if="workspace.site.admin_paused">{{ t('partner.adminPaused') }}</p>
+          <p v-else-if="workspace.site.owner_paused">{{ t('partner.ownerPaused') }}</p>
           <p v-else>{{ t(workspace.site.state === 'active' ? 'partner.active' : 'partner.paused') }}</p>
+          <button class="btn btn-secondary" type="button" data-testid="owner-state" :disabled="busy" @click="toggleSite">
+            {{ t(workspace.site.owner_paused ? 'partner.ownerResume' : 'partner.ownerPause') }}
+          </button>
           <p v-if="workspace.site.pause_reason" class="break-all text-gray-500">{{ workspace.site.pause_reason }}</p>
           <div class="flex flex-wrap gap-2">
-            <a v-if="previewURL && previewURL !== workspace.site.temporary" :href="previewURL" target="_blank" rel="noopener noreferrer" class="btn btn-primary">{{ t('partner.openSite') }}</a>
+            <a data-testid="open-site" v-if="previewURL && previewURL !== workspace.site.temporary" :href="previewURL" target="_blank" rel="noopener noreferrer" class="btn btn-primary">{{ t('partner.openSite') }}</a>
             <button type="button" class="btn btn-secondary" @click="current = 'settings'">{{ t('partner.settings') }}</button>
             <button type="button" class="btn btn-secondary" @click="current = 'guide'">{{ t('partner.guide') }}</button>
           </div>
@@ -98,9 +103,12 @@
               </template>
               <span v-else class="text-emerald-600">{{ t('partner.addressLive') }}</span>
             </div>
-            <button type="button" :disabled="busy || !draftSaved" class="btn btn-secondary" @click="activateDomains">
+            <button type="button" :disabled="busy || !draftSaved || blockedSwitch" class="btn btn-secondary" @click="activateDomains">
               {{ t(verifying ? 'partner.verifying' : requestedNames.length ? 'partner.checkAndEnable' : 'partner.retireCustom') }}
             </button>
+            <p v-if="waitSeconds" class="text-sm text-amber-700 dark:text-amber-300">
+              {{ t('partner.switchIn') }} <time class="font-mono tabular-nums">{{ remainingTime }}</time>
+            </p>
             <p v-if="addressMessage" role="status" class="text-sm">{{ addressMessage }}</p>
           </div>
           <div v-if="workspace.site.addresses && (workspace.site.addresses.web?.length || workspace.site.addresses.api?.length)" class="space-y-1 text-sm">
@@ -127,14 +135,14 @@ import PartnerRegistrationEditor from '@/features/partner/components/PartnerRegi
 import PartnerGroups from '@/features/partner/components/PartnerGroups.vue'
 import PartnerFinance from '@/features/partner/components/PartnerFinance.vue'
 import PartnerRecords from '@/features/partner/components/PartnerRecords.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ImageUpload from '@/components/common/ImageUpload.vue'
 import PartnerGuide from '@/features/partner/components/PartnerGuide.vue'
 import SiteAddressFields from '@/features/brand/components/SiteAddressFields.vue'
 import SiteBrandEditor from '@/features/brand/components/SiteBrandEditor.vue'
-import { getWorkspace, enableDomains, saveBrand, type PartnerSite, type PartnerWorkspace } from '@/api/partner'
+import { getWorkspace, setOwnerState, enableDomains, saveBrand, type PartnerSite, type PartnerWorkspace } from '@/api/partner'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
@@ -172,6 +180,51 @@ const hostNames = (values?: { web?: string[]; api?: string[] }) => {
 const requestedNames = computed(() => hostNames(workspace.value?.site?.requested_addresses))
 const liveNames = computed(() => new Set(hostNames(workspace.value?.site?.addresses)))
 
+const waitSeconds = ref(0)
+let timer: ReturnType<typeof setInterval> | undefined
+
+function stopClock() {
+  if (timer !== undefined) clearInterval(timer)
+  timer = undefined
+}
+
+function startClock(seconds: number) {
+  stopClock()
+  waitSeconds.value = seconds
+  if (seconds <= 0) return
+  const deadline = Date.now() + seconds * 1000
+  timer = setInterval(() => {
+    waitSeconds.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+    if (!waitSeconds.value) stopClock()
+  }, 1000)
+}
+
+onUnmounted(stopClock)
+const remainingTime = computed(() =>
+  [Math.floor(waitSeconds.value / 60), waitSeconds.value % 60].map(num => String(num).padStart(2, '0')).join(':')
+)
+const blockedSwitch = computed(() => {
+  if (!waitSeconds.value) return false
+  const next = new Set(requestedNames.value)
+  return requestedNames.value.some(host => !liveNames.value.has(host)) &&
+    [...liveNames.value].some(host => !next.has(host))
+})
+
+async function toggleSite() {
+  const site = workspace.value?.site
+  if (!site || busy.value) return
+  const active = !!site.owner_paused
+  if (!window.confirm(t(active ? 'partner.confirmOwnerResume' : 'partner.confirmOwnerPause'))) return
+  busy.value = true
+  try {
+    Object.assign(site, await setOwnerState(active))
+  } catch (error) {
+    appStore.showError(extractApiErrorMessage(error, t('common.saveFailed')))
+  } finally {
+    busy.value = false
+  }
+}
+
 const previewURL = computed(() => {
   const w = workspace.value
   if (!w?.policy.enabled || w.site?.state !== 'active' || !w.site.host) return ''
@@ -205,7 +258,7 @@ function structuredCloneForAddresses(value?: PartnerSite['addresses']) {
 
 async function activateDomains() {
   const site = workspace.value?.site
-  if (busy.value || !site?.domain_proof || !workspace.value) return
+  if (blockedSwitch.value || busy.value || !site?.domain_proof || !workspace.value) return
   busy.value = verifying.value = true
   addressMessage.value = ''
   try {
@@ -214,6 +267,8 @@ async function activateDomains() {
     showSite(updated)
     addressMessage.value = t('partner.addressLive')
   } catch (error) {
+    const seconds = Number((error as { metadata?: { wait_seconds?: string } })?.metadata?.wait_seconds)
+    if (Number.isFinite(seconds) && seconds > 0) startClock(seconds)
     addressMessage.value = extractApiErrorMessage(error, t('partner.verifyAgain'))
   } finally {
     busy.value = verifying.value = false
@@ -221,6 +276,7 @@ async function activateDomains() {
 }
 
 function showSite(site: PartnerSite) {
+  startClock(site.domain_wait_seconds ?? 0)
   form.value = { requested_addresses: structuredCloneForAddresses(site.requested_addresses ?? site.addresses), online_payment: site.online_payment, name: site.name, logo: site.logo, site_brand: site.site_brand ?? {} }
 }
 

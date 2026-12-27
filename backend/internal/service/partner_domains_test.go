@@ -95,7 +95,7 @@ func (r *partnerDomainFixture) PreparePartnerDomains(context.Context, int64, Sit
 	r.prepared++
 	return 3, nil
 }
-func (r *partnerDomainFixture) PublishPartnerDomains(_ context.Context, _ int64, draft SiteAddresses, proof string) error {
+func (r *partnerDomainFixture) PublishPartnerDomains(_ context.Context, _ int64, draft SiteAddresses, proof string, _ bool) error {
 	if r.snapshot.Site.Proof != proof {
 		return ErrPartnerDomainChanged
 	}
@@ -173,6 +173,13 @@ func TestPartnerOwnerVerificationKeepsBackupUntilAndAfterSuccess(t *testing.T) {
 		t.Fatal("foreign hostname changed live registration")
 	}
 
+	// A second attempt to replace must be blocked before DNS work.
+	site.Requested = &SiteAddresses{Web: []string{"https://old.example"}}
+	before := store.prepared
+	if err := verify(false, false); err == nil || !strings.Contains(err.Error(), "PARTNER_DOMAIN_COOLDOWN") || store.prepared != before {
+		t.Fatalf("second switch should report remaining time, got %v", err)
+	}
+
 	site.Requested = &SiteAddresses{}
 	if err := verify(false, false); err != nil {
 		t.Fatal(err)
@@ -185,5 +192,21 @@ func TestPartnerOwnerVerificationKeepsBackupUntilAndAfterSuccess(t *testing.T) {
 	}
 	if _, ok := app.ToolDirectory.Load().ResolveRequest("ming.shops.example", "/"); !ok {
 		t.Fatal("backup went offline on unbinding")
+	}
+}
+
+func TestPartnerReplacementOnlyAfterSuccessfulCustomSwap(t *testing.T) {
+	before := SiteAddresses{Web: []string{"https://a.example", "https://b.example"}, API: []string{"https://a.example"}}
+	same := SiteAddresses{Web: []string{"https://b.example"}, API: []string{"https://a.example"}}
+	for _, a := range []SiteAddresses{
+		{}, same, {Web: []string{"https://a.example"}},
+		{Web: []string{"https://b.example", "https://a.example", "https://c.example"}},
+	} {
+		if a.Replaces(before) || a.Replaces(SiteAddresses{}) {
+			t.Fatalf("first registration, retirement, additional host or role changes cannot spend a switch: %v", a)
+		}
+	}
+	if !(SiteAddresses{Web: []string{"https://b.example"}, API: []string{"https://c.example"}}).Replaces(before) {
+		t.Fatal("swapping A for C is a site-wide replacement")
 	}
 }

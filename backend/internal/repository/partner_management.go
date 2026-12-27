@@ -11,7 +11,7 @@ import (
 
 func (r *partnerRepository) Directory(ctx context.Context, q service.PartnerDirectoryQuery) (*service.PartnerDirectory, error) {
 	const stmt = `WITH matches AS (
- SELECT s.id,s.owner_id,u.email,s.name,s.state,s.pause_reason,s.created_at,s.requested_addresses,d.hostname AS host,
+ SELECT s.id,s.owner_id,u.email,s.name,s.state,s.owner_paused,s.admin_paused,s.pause_reason,s.created_at,s.requested_addresses,d.hostname AS host,
  (SELECT count(*) FROM users c WHERE c.partner_site_id=s.id AND c.deleted_at IS NULL) AS customers
  FROM partner_sites s JOIN users u ON u.id=s.owner_id AND u.partner_site_id IS NULL
  LEFT JOIN partner_domains d ON d.site_id=s.id AND d.platform AND d.active
@@ -32,26 +32,36 @@ func (r *partnerRepository) Directory(ctx context.Context, q service.PartnerDire
 	return &result, nil
 }
 
-func (r *partnerRepository) SetState(ctx context.Context, actorID, siteID int64, active bool, reason string) error {
+func (r *partnerRepository) SetState(ctx context.Context, scope service.PartnerScope, active bool, reason string) (service.PartnerOperation, error) {
+	// Lock the site before computing both flags. Even while the other party
+	// holds the site, a change to this actor's own flag must be persisted.
 	const stmt = `WITH previous AS (
- SELECT id,state FROM partner_sites WHERE id=$1 FOR UPDATE
+ SELECT id,state,owner_paused,admin_paused,pause_reason FROM partner_sites
+ WHERE ($1::boolean AND id=$2) OR (NOT $1 AND owner_id=$3) FOR UPDATE
+ ), desired AS (
+ SELECT p.*,CASE WHEN $1 THEN owner_paused ELSE NOT $4::boolean END AS own,
+             CASE WHEN $1 THEN NOT $4::boolean ELSE admin_paused END AS platform
+ FROM previous p
  ), changed AS (
- UPDATE partner_sites AS s SET state=$2,pause_reason=CASE WHEN $2='active' THEN '' ELSE $3 END,updated_at=now()
- FROM previous p WHERE s.id=p.id AND p.state IS DISTINCT FROM $2 RETURNING s.id,p.state AS previous_state
- ), event AS (
+ UPDATE partner_sites s SET owner_paused=d.own,admin_paused=d.platform,
+ state=CASE WHEN d.own OR d.platform THEN 'paused' ELSE 'active' END,
+ pause_reason=CASE WHEN NOT $1 THEN d.pause_reason WHEN $4 THEN '' ELSE $5 END,updated_at=now()
+ FROM desired d WHERE s.id=d.id AND (d.owner_paused,d.admin_paused) IS DISTINCT FROM (d.own,d.platform)
+ RETURNING s.id,s.state,s.owner_paused,s.admin_paused,s.pause_reason,d.state AS previous_state
+ ), audit AS (
  INSERT INTO partner_events(site_id,actor_id,action,reason,before_data,after_data,client_ip)
- SELECT id,$4,CASE WHEN $2='active' THEN 'resume' ELSE 'pause' END,$3,jsonb_build_object('state',previous_state),jsonb_build_object('state',$2::text),NULLIF($5,'')::inet FROM changed
- ) SELECT id FROM previous`
-	state := "paused"
-	if active {
-		state = "active"
-	}
-	var id int64
-	err := scanSingleRow(ctx, r.client, stmt, []any{siteID, state, reason, actorID, service.PartnerClientIP(ctx)}, &id)
+ SELECT id,$3,CASE WHEN $1 THEN '' ELSE 'owner_' END || CASE WHEN $4 THEN 'resume' ELSE 'pause' END,
+ $5,jsonb_build_object('state',previous_state),jsonb_build_object('state',state,'owner_paused',owner_paused,'admin_paused',admin_paused),NULLIF($6,'')::inet FROM changed
+ )
+ SELECT id,state,owner_paused,admin_paused,pause_reason FROM changed
+ UNION ALL SELECT * FROM previous WHERE NOT EXISTS (SELECT 1 FROM changed)`
+	var row service.PartnerOperation
+	err := scanSingleRow(ctx, r.client, stmt, []any{scope.Admin, scope.SiteID, scope.ActorID, active, reason, service.PartnerClientIP(ctx)},
+		&row.SiteID, &row.State, &row.OwnerPaused, &row.AdminPaused, &row.PauseReason)
 	if errors.Is(err, sql.ErrNoRows) {
-		return service.ErrPartnerSiteNotFound
+		return row, service.ErrPartnerSiteNotFound
 	}
-	return err
+	return row, err
 }
 
 func (r *partnerRepository) ReadEvents(ctx context.Context, scope service.PartnerScope, offset, limit int) ([]service.PartnerEvent, int64, error) {

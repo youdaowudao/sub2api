@@ -85,7 +85,38 @@ func (p *PartnerPolicy) Allocate(username, email string) PartnerAllocation {
 	return a
 }
 
+// Only a successful custom hostname swap starts a new hour. Changing which
+// entry is preferred, adding a backup and withdrawing a broken route remain safe.
+func (a SiteAddresses) Replaces(live SiteAddresses) bool {
+	names := func(o SiteAddresses) map[string]bool {
+		result := make(map[string]bool)
+		for _, role := range [][]string{o.Web, o.API} {
+			for _, origin := range role {
+				result[origin] = true
+			}
+		}
+		return result
+	}
+	old, next := names(live), names(a)
+	missing := func(from, in map[string]bool) bool {
+		for host := range from {
+			if !in[host] {
+				return true
+			}
+		}
+		return false
+	}
+	return missing(old, next) && missing(next, old)
+}
+
 func (site *PartnerSite) SetDomainView() {
+	site.DomainWaitSeconds = 0
+	if site.DomainReplacedAt != nil {
+		remain := time.Until(site.DomainReplacedAt.Add(time.Hour))
+		if remain > 0 {
+			site.DomainWaitSeconds = int((remain + time.Second - 1) / time.Second)
+		}
+	}
 	if site.Published == nil {
 		return
 	}
@@ -133,7 +164,7 @@ type bindingReader interface {
 type partnerDomains interface {
 	Bindings(context.Context) ([]ManagedBinding, error)
 	PreparePartnerDomains(context.Context, int64, SiteAddresses, string) (int64, error)
-	PublishPartnerDomains(context.Context, int64, SiteAddresses, string) error
+	PublishPartnerDomains(context.Context, int64, SiteAddresses, string, bool) error
 	PartnerCertificate(context.Context, string) (string, error)
 }
 
@@ -254,8 +285,9 @@ func (s *SettingService) ReloadPartnerDomains(ctx context.Context) error {
 }
 
 var (
-	ErrPartnerDomainChanged = infraerrors.Conflict("PARTNER_DOMAIN_CHANGED", "域名设置已更新，请刷新后重新核验")
-	ErrPartnerDomainTaken   = infraerrors.Conflict("PARTNER_DOMAIN_TAKEN", "这个网址已被使用，请检查填写的地址")
+	ErrPartnerDomainCooldown = infraerrors.Conflict("PARTNER_DOMAIN_COOLDOWN", "每小时可更换一次域名，请等倒计时结束后再试")
+	ErrPartnerDomainChanged  = infraerrors.Conflict("PARTNER_DOMAIN_CHANGED", "域名设置已更新，请刷新后重新核验")
+	ErrPartnerDomainTaken    = infraerrors.Conflict("PARTNER_DOMAIN_TAKEN", "这个网址已被使用，请检查填写的地址")
 )
 
 func (s *PartnerService) CertificateProbe(ctx context.Context, host string) (string, error) {

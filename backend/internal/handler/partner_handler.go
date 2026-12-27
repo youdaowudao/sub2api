@@ -246,7 +246,15 @@ type partnerStateRequest struct {
 }
 
 func (h *UserHandler) SetPartnerState(c *gin.Context) {
-	scope, ok := partnerScope(c, true)
+	h.changePartnerState(c, true)
+}
+
+func (h *UserHandler) SetOwnedPartnerState(c *gin.Context) {
+	h.changePartnerState(c, false)
+}
+
+func (h *UserHandler) changePartnerState(c *gin.Context, admin bool) {
+	scope, ok := partnerScope(c, admin)
 	if !ok {
 		return
 	}
@@ -255,12 +263,12 @@ func (h *UserHandler) SetPartnerState(c *gin.Context) {
 		response.BadRequest(c, "Expected active")
 		return
 	}
-	err := h.partner.SetState(c.Request.Context(), scope.ActorID, scope.SiteID, *req.Active, strings.TrimSpace(req.Reason))
+	result, err := h.partner.SetState(c.Request.Context(), scope, *req.Active, strings.TrimSpace(req.Reason))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, gin.H{"active": *req.Active})
+	response.Success(c, result)
 }
 
 func (h *UserHandler) PartnerEvents(c *gin.Context)      { h.listPartnerEvents(c, false) }

@@ -129,6 +129,37 @@ func TestPartnerCreationIsAtomicAndIsolated(t *testing.T) {
 	require.True(t, host.Enabled)
 	require.Equal(t, "Site A", host.Name)
 
+	// The customer admission path must honor both independent holds, including
+	// a second hold while the site is already paused. Owner operations are
+	// always scoped by the logged-in owner even when the request has a site ID.
+	ownerScope := service.PartnerScope{ActorID: a.ID}
+	platformScope := service.PartnerScope{ActorID: b.ID, SiteID: id, Admin: true}
+	other, e := app.SetState(ctx, service.PartnerScope{ActorID: b.ID, SiteID: id}, false, "")
+	if e == nil {
+		require.NotEqual(t, id, other.SiteID)
+	}
+	checkState := func(by service.PartnerScope, active, ownerPaused, adminPaused bool) {
+		t.Helper()
+		state, err := app.SetState(ctx, by, active, "test")
+		require.NoError(t, err)
+		require.Equal(t, id, state.SiteID)
+		require.Equal(t, ownerPaused, state.OwnerPaused)
+		require.Equal(t, adminPaused, state.AdminPaused)
+		require.Equal(t, !ownerPaused && !adminPaused, state.State == "active")
+		route, err := app.ResolveSite(ctx, hostname)
+		require.NoError(t, err)
+		require.Equal(t, !ownerPaused && !adminPaused, route.Enabled)
+	}
+	checkState(ownerScope, false, true, false)
+	checkState(ownerScope, false, true, false)
+	checkState(platformScope, false, true, true)
+	checkState(ownerScope, true, false, true)
+	checkState(ownerScope, false, true, true)
+	checkState(platformScope, true, true, false)
+	checkState(ownerScope, true, false, false)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT count(*) FROM partner_events WHERE site_id=$1 AND action IN ('owner_pause','owner_resume','pause','resume')", id).Scan(&events))
+	require.Equal(t, 6, events)
+
 	// This uses the actual owner snapshot, drafted settings, unique claim and
 	// serving query. The public routing check itself is covered with fake DNS.
 	workspace, err := app.Workspace(ctx, a.ID, false)
@@ -137,7 +168,7 @@ func TestPartnerCreationIsAtomicAndIsolated(t *testing.T) {
 	proof := workspace.Site.Proof
 	_, err = store.PreparePartnerDomains(ctx, a.ID, *addresses, proof)
 	require.NoError(t, err)
-	require.NoError(t, store.PublishPartnerDomains(ctx, a.ID, *addresses, proof))
+	require.NoError(t, store.PublishPartnerDomains(ctx, a.ID, *addresses, proof, false))
 	for _, host := range []string{hostname, "www.a.example", "api.a.example"} {
 		actual, e := app.ResolveSite(ctx, host)
 		require.NoError(t, e)
@@ -155,7 +186,7 @@ func TestPartnerCreationIsAtomicAndIsolated(t *testing.T) {
 	// custom host and the backup still refer to the original customer accounts.
 	_, err = app.SaveBrand(ctx, a.ID, "Site A", "", brand, nil, &service.SiteAddresses{Web: []string{"abc"}})
 	require.NoError(t, err)
-	require.ErrorIs(t, store.PublishPartnerDomains(ctx, a.ID, *addresses, proof), service.ErrPartnerDomainChanged)
+	require.ErrorIs(t, store.PublishPartnerDomains(ctx, a.ID, *addresses, proof, true), service.ErrPartnerDomainChanged)
 	for _, origin := range []string{hostname, "www.a.example"} {
 		live, e := app.ResolveSite(ctx, origin)
 		require.NoError(t, e)
@@ -176,4 +207,29 @@ func TestPartnerCreationIsAtomicAndIsolated(t *testing.T) {
 		require.NoError(t, e)
 		require.Equal(t, a.ID, original.OwnerID)
 	}
+
+	// A failed claim never starts the timer. Locking before final publication
+	// must also reject a second verification that started from an old snapshot.
+	replace := func(name string, want error) {
+		next := &service.SiteAddresses{Web: []string{"https://" + name}}
+		draft, e := app.SaveBrand(ctx, a.ID, "Site A", "", brand, nil, next)
+		require.NoError(t, e)
+		_, e = store.PreparePartnerDomains(ctx, a.ID, *next, draft.Proof)
+		require.NoError(t, e)
+		e = store.PublishPartnerDomains(ctx, a.ID, *next, draft.Proof, true)
+		if want == nil {
+			require.NoError(t, e)
+		} else {
+			require.ErrorIs(t, e, want)
+		}
+	}
+	replace("next.a.example", nil)
+	replace("newer.a.example", service.ErrPartnerDomainChanged)
+	profile, err = app.Workspace(ctx, a.ID, false)
+	require.NoError(t, err)
+	require.Positive(t, profile.Site.DomainWaitSeconds)
+	require.Equal(t, "next.a.example", profile.Site.Host)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE partner_sites SET domain_replaced_at=now()-interval '1 hour' WHERE id=$1", id)
+	require.NoError(t, err)
+	replace("newer.a.example", nil)
 }

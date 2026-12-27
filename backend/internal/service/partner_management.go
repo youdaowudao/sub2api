@@ -26,6 +26,8 @@ type PartnerSummary struct {
 	Email       string         `json:"email"`
 	Host        string         `json:"host"`
 	Name        string         `json:"name"`
+	OwnerPaused bool           `json:"owner_paused"`
+	AdminPaused bool           `json:"admin_paused"`
 	State       string         `json:"state"`
 	PauseReason string         `json:"pause_reason"`
 	Customers   int64          `json:"customers"`
@@ -38,6 +40,16 @@ type PartnerScope struct {
 	ActorID int64
 	SiteID  int64
 	Admin   bool
+}
+
+// PartnerOperation returns the effective serving state and the independent holds.
+type PartnerOperation struct {
+	Active      bool   `json:"active"`
+	SiteID      int64  `json:"-"`
+	State       string `json:"state"`
+	OwnerPaused bool   `json:"owner_paused"`
+	AdminPaused bool   `json:"admin_paused"`
+	PauseReason string `json:"pause_reason"`
 }
 
 type PartnerEvent struct {
@@ -69,12 +81,13 @@ func (s *PartnerService) Directory(ctx context.Context, q PartnerDirectoryQuery)
 	return s.sites.Directory(ctx, q)
 }
 
-func (s *PartnerService) SetState(ctx context.Context, actorID, siteID int64, active bool, reason string) error {
-	err := s.sites.SetState(ctx, actorID, siteID, active, reason)
+func (s *PartnerService) SetState(ctx context.Context, scope PartnerScope, active bool, reason string) (PartnerOperation, error) {
+	row, err := s.sites.SetState(ctx, scope, active, reason)
 	if err == nil {
-		notifyPartnerState(siteID, active)
+		row.Active = row.State == "active"
+		notifyPartnerState(row.SiteID, row.Active)
 	}
-	return err
+	return row, err
 }
 
 func (s *PartnerService) Events(ctx context.Context, scope PartnerScope, offset, limit int) ([]PartnerEvent, int64, error) {

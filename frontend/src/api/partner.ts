@@ -1,7 +1,15 @@
 import { apiClient } from './client'
 import type { PartnerPolicy, SiteBrand, SiteOrigins } from '@/types'
 
-export interface PartnerSite {
+interface SiteStatus {
+  state: string
+  owner_paused?: boolean
+  admin_paused?: boolean
+  pause_reason: string
+}
+
+export interface PartnerSite extends SiteStatus {
+  domain_wait_seconds?: number
   temporary?: string
   domain_proof?: string
   published?: SiteOrigins
@@ -13,8 +21,6 @@ export interface PartnerSite {
   name: string
   logo: string
   host: string
-  state: string
-  pause_reason: string
   site_brand: SiteBrand | null
   created_at: string
   opened_by: 'age' | 'recharge' | 'both'
@@ -71,15 +77,13 @@ export interface PartnerRegistration {
   captcha_scene_policy: import('@/utils/captchaScenes').CaptchaScenePolicy | null
 }
 
-export interface PartnerSummary {
+export interface PartnerSummary extends SiteStatus {
   requested_addresses?: SiteOrigins
   id: number
   owner_id: number
   email: string
   host: string
   name: string
-  state: string
-  pause_reason: string
   customers: number
   created_at: string
 }
@@ -128,8 +132,12 @@ export async function getPartnerDirectory(search = '', page = 1) {
   return (await apiClient.get<PartnerDirectory>('/admin/partners', { params: { search, page } })).data
 }
 
+export async function setOwnerState(active: boolean) {
+  return (await apiClient.put<SiteStatus>('/user/partner/state', { active })).data
+}
+
 export async function setPartnerState(id: number, active: boolean, reason: string) {
-  return (await apiClient.put<{ active: boolean }>('/admin/partners/' + id + '/state', { active, reason })).data
+  return (await apiClient.put<SiteStatus>('/admin/partners/' + id + '/state', { active, reason })).data
 }
 
 function managementPath(adminSiteId?: number) {

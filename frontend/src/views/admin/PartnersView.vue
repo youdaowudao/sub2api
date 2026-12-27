@@ -22,12 +22,13 @@
                   <button type="button" class="btn btn-secondary btn-sm" @click="review(item)">{{ t('partner.reviewRequest') }}</button>
                 </p>
                 <p class="text-sm">{{ t(item.state === 'active' ? 'partner.active' : 'partner.paused') }} · {{ t('partner.admin.customerCount') }} {{ item.customers }}</p>
-                <p v-if="item.pause_reason" class="max-w-xl break-all text-sm">{{ item.pause_reason }}</p>
+                <p v-if="item.owner_paused" class="text-sm text-amber-700 dark:text-amber-300">{{ t('partner.ownerPaused') }}</p>
+                <p v-if="item.pause_reason"  class="max-w-xl break-all text-sm">{{ item.pause_reason }}</p>
               </div>
               <div class="flex flex-wrap gap-2">
                 <button v-for="mode in modes" :key="mode" class="btn btn-sm btn-secondary" @click="openItem(item, mode)">{{ t('partner.admin.' + mode) }}</button>
                 <button type="button" :disabled="loading" class="btn btn-sm btn-secondary" @click="changeStatus(item)">
-                  {{ t(item.state === 'active' ? 'partner.admin.suspend' : 'partner.admin.resume') }}
+                  {{ t(item.admin_paused ? 'partner.admin.resume' : 'partner.admin.suspend') }}
                 </button>
               </div>
             </li>
@@ -108,15 +109,16 @@ async function load(target: number) {
 }
 
 async function changeStatus(selected: PartnerSummary) {
-  const active = selected.state !== 'active'
+  const active = !!selected.admin_paused
   const reason = window.prompt(t('partner.admin.reason') + ' · ' + selected.host)
   if (reason === null) return
   loading.value = true
   try {
-    await setPartnerState(selected.id, active, reason.trim())
-    if (directory.value) directory.value.running += active ? 1 : -1
-    selected.state = active ? 'active' : 'paused'
-    selected.pause_reason = active ? '' : reason.trim()
+    const result = await setPartnerState(selected.id, active, reason.trim())
+    if (directory.value && result.state !== selected.state) {
+      directory.value.running += result.state === 'active' ? 1 : -1
+    }
+    Object.assign(selected, result)
   } catch (err) {
     appStore.showError(extractApiErrorMessage(err, t('common.saveFailed')))
   } finally {

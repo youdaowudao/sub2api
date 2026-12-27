@@ -117,22 +117,26 @@ func ParsePartnerPolicy(raw string) *PartnerPolicy {
 }
 
 type PartnerSite struct {
-	OnlinePayment bool           `json:"online_payment"`
-	Requested     *SiteAddresses `json:"requested_addresses,omitempty"`
-	Addresses     *SiteAddresses `json:"addresses,omitempty"`
-	WalletBalance float64        `json:"wallet_balance"`
-	ID            int64          `json:"id"`
-	Name          string         `json:"name"`
-	Logo          string         `json:"logo"`
-	Temporary     string         `json:"temporary,omitempty"`
-	Proof         string         `json:"domain_proof,omitempty"`
-	Published     *SiteAddresses `json:"published,omitempty"`
-	Host          string         `json:"host"`
-	State         string         `json:"state"`
-	Brand         *SiteBrand     `json:"site_brand"`
-	OpenedBy      string         `json:"opened_by"`
-	PauseReason   string         `json:"pause_reason"`
-	CreatedAt     time.Time      `json:"created_at"`
+	DomainReplacedAt  *time.Time     `json:"domain_replaced_at,omitempty"`
+	DomainWaitSeconds int            `json:"domain_wait_seconds"`
+	OnlinePayment     bool           `json:"online_payment"`
+	Requested         *SiteAddresses `json:"requested_addresses,omitempty"`
+	Addresses         *SiteAddresses `json:"addresses,omitempty"`
+	WalletBalance     float64        `json:"wallet_balance"`
+	ID                int64          `json:"id"`
+	Name              string         `json:"name"`
+	Logo              string         `json:"logo"`
+	Temporary         string         `json:"temporary,omitempty"`
+	Proof             string         `json:"domain_proof,omitempty"`
+	Published         *SiteAddresses `json:"published,omitempty"`
+	Host              string         `json:"host"`
+	OwnerPaused       bool           `json:"owner_paused"`
+	AdminPaused       bool           `json:"admin_paused"`
+	State             string         `json:"state"`
+	Brand             *SiteBrand     `json:"site_brand"`
+	OpenedBy          string         `json:"opened_by"`
+	PauseReason       string         `json:"pause_reason"`
+	CreatedAt         time.Time      `json:"created_at"`
 }
 
 type PartnerWorkspace struct {
@@ -169,7 +173,7 @@ type PartnerRepository interface {
 	ListInvitations(ctx context.Context, ownerID int64, offset, limit int) ([]PartnerInvitation, int64, error)
 	VoidInvitations(ctx context.Context, ownerID int64, ids []int64) (int64, error)
 	Directory(ctx context.Context, query PartnerDirectoryQuery) (*PartnerDirectory, error)
-	SetState(ctx context.Context, actorID, siteID int64, active bool, reason string) error
+	SetState(ctx context.Context, scope PartnerScope, active bool, reason string) (PartnerOperation, error)
 	ReadEvents(ctx context.Context, scope PartnerScope, offset, limit int) ([]PartnerEvent, int64, error)
 	ListCustomers(ctx context.Context, scope PartnerScope, search string, offset, limit int) ([]PartnerCustomer, int64, error)
 	SetCustomerState(ctx context.Context, scope PartnerScope, userID int64, active bool, reason string) error

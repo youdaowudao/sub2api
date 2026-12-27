@@ -1,7 +1,7 @@
 import { describe, it, vi, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import PartnerView from '../PartnerView.vue'
-import { enableDomains, getOwnerTransfer, postOwnerTransfer, issueBalanceCodes, listBalanceCodes, exportBalanceCodes, redeemPartnerStock, listWalletEntries, getWorkspace, saveBrand, listInvitations, exportInvitations, issueInvitations, voidInvitations } from '@/api/partner'
+import { setOwnerState, enableDomains, getOwnerTransfer, postOwnerTransfer, issueBalanceCodes, listBalanceCodes, exportBalanceCodes, redeemPartnerStock, listWalletEntries, getWorkspace, saveBrand, listInvitations, exportInvitations, issueInvitations, voidInvitations } from '@/api/partner'
 import type { PartnerSite, PartnerWorkspace } from '@/api/partner'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -10,7 +10,7 @@ vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showS
 const applyBalance = vi.fn()
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ applyBalance }) }))
 vi.mock('@/api/totp', () => ({ sendVerifyCode: vi.fn() }))
-vi.mock('@/api/partner', () => ({ enableDomains: vi.fn(), postOwnerTransfer: vi.fn(), getOwnerTransfer: vi.fn().mockResolvedValue({ site_id: 3, available: 0, enabled: true }), getWorkspace: vi.fn(), issueBalanceCodes: vi.fn(), listBalanceCodes: vi.fn(), exportBalanceCodes: vi.fn(), listWalletEntries: vi.fn().mockResolvedValue({ items: [], pages: 1 }), redeemPartnerStock: vi.fn(), saveBrand: vi.fn(), listInvitations: vi.fn(), exportInvitations: vi.fn(), issueInvitations: vi.fn(), voidInvitations: vi.fn() }))
+vi.mock('@/api/partner', () => ({ setOwnerState: vi.fn(), enableDomains: vi.fn(), postOwnerTransfer: vi.fn(), getOwnerTransfer: vi.fn().mockResolvedValue({ site_id: 3, available: 0, enabled: true }), getWorkspace: vi.fn(), issueBalanceCodes: vi.fn(), listBalanceCodes: vi.fn(), exportBalanceCodes: vi.fn(), listWalletEntries: vi.fn().mockResolvedValue({ items: [], pages: 1 }), redeemPartnerStock: vi.fn(), saveBrand: vi.fn(), listInvitations: vi.fn(), exportInvitations: vi.fn(), issueInvitations: vi.fn(), voidInvitations: vi.fn() }))
 vi.mock('@/features/partner/components/PartnerRecords.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/features/partner/components/PartnerRegistrationEditor.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/utils/apiError', () => ({ extractApiErrorMessage: (err: Error) => err.message }))
@@ -30,6 +30,53 @@ const site: PartnerSite = { id: 3, name: 'A', host: 'partner-3.localhost', logo:
 beforeEach(() => { vi.clearAllMocks() })
 
 describe('partner workspace', () => {
+  it('can pause its own site and never promises to override a platform pause', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const state = { state: 'paused', owner_paused: true, admin_paused: true, pause_reason: 'platform' }
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, site: { ...site, state: 'paused', admin_paused: true } })
+    vi.mocked(setOwnerState).mockResolvedValueOnce(state).mockResolvedValueOnce({ ...state, owner_paused: false })
+    const wrapper = mount(PartnerView)
+    try {
+      await flushPromises()
+      const toggle = () => wrapper.get('[data-testid="owner-state"]')
+      await toggle().trigger('click')
+      await flushPromises()
+      expect(setOwnerState).toHaveBeenCalledWith(false)
+      expect(toggle().text()).toContain('partner.ownerResume')
+      await toggle().trigger('click')
+      await flushPromises()
+      expect(setOwnerState).toHaveBeenLastCalledWith(true)
+      expect(wrapper.text()).toContain('partner.adminPaused')
+      expect(wrapper.find('[data-testid="open-site"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('counts down real replacements after reload and unlocks locally at expiry', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    const active = { web: ['https://a.example'], api: [] }
+    const requested = { web: ['https://b.example'], api: [] }
+    const draft = { ...site, addresses: active, published: active, requested_addresses: requested, domain_proof: 'draft-b', domain_wait_seconds: 61 }
+    vi.mocked(getWorkspace).mockResolvedValueOnce({ ...progress, ready: true, site: draft })
+    const wrapper = mount(PartnerView)
+    try {
+      await flushPromises()
+      await wrapper.findAll('nav button').find(b => b.text() === 'partner.settings')!.trigger('click')
+      const button = () => wrapper.findAll('button').find(b => b.text() === 'partner.checkAndEnable')!
+      expect(button().attributes('disabled')).toBeDefined()
+      expect(wrapper.get('time').text()).toContain('01:01')
+      await vi.advanceTimersByTimeAsync(61000)
+      expect(wrapper.find('time').exists()).toBe(false)
+      expect(button().attributes('disabled')).toBeUndefined()
+      expect(getWorkspace).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the backup available across failed verification, activation and refresh', async () => {
     const backup = 'https://ming.shops.example'
     const requested = { web: ['https://store.example:443/'], api: [] }
