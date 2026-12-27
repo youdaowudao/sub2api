@@ -1067,6 +1067,8 @@ export default {
         showByUserTooltip: '切换用户视图，显示每个用户的并发使用情况',
         totalRows: '共 {count} 项',
         totalUsers: '共 {count} 位',
+        usedConcurrency: '已用并发 {count}',
+        runningRequests: '运行中请求 {count}',
         sharedCapacityHint: '运行中请求数 / 账号共享并发容量',
         disabledHint: '已在设置中关闭实时监控。',
         empty: '暂无数据',

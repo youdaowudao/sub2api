@@ -13,6 +13,7 @@ enableAutoUnmount(afterEach);
 
 const {
   getSettings,
+  updateRequestBodyFix,
   updateWSIngressSettings,
   updateSettings,
   getWebSearchEmulationConfig,
@@ -43,6 +44,7 @@ const {
   showSuccess,
 } = vi.hoisted(() => ({
   getSettings: vi.fn(),
+  updateRequestBodyFix: vi.fn(),
   updateWSIngressSettings: vi.fn(),
   updateSettings: vi.fn(),
   getWebSearchEmulationConfig: vi.fn(),
@@ -98,6 +100,7 @@ const localeRef = vi.hoisted(() => ({ value: "zh-CN" }));
 vi.mock("@/api", () => ({
   adminAPI: {
     settings: {
+      updateRequestBodyFix,
       updateWSIngressSettings,
       getSettings,
       updateSettings,
@@ -495,6 +498,7 @@ const baseSettingsResponse = {
   openai_ttft_mode: "semantic",
   openai_ws_new_account_default_mode: "off",
   openai_native_tpm_stream_recovery_enabled: true,
+  openai_responses_history_failover_enabled: false,
   enable_fingerprint_unification: true,
   enable_metadata_passthrough: false,
   enable_cch_signing: false,
@@ -690,6 +694,7 @@ describe("admin SettingsView email domain quota copy", () => {
 describe("admin SettingsView payment visible method controls", () => {
   beforeEach(() => {
     getSettings.mockReset();
+    updateRequestBodyFix.mockReset();
     updateWSIngressSettings.mockReset();
     updateSettings.mockReset();
     getWebSearchEmulationConfig.mockReset();
@@ -780,6 +785,52 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     fetchPublicSettings.mockResolvedValue(undefined);
     adminSettingsFetch.mockResolvedValue(undefined);
+  });
+
+  it("saves and rolls back each body fix without saving the whole form", async () => {
+    const off = { revision: 0, ws_bridge_tool_detection: false, http_tool_rewrite: false };
+    const bridge = { ...off, revision: 1, ws_bridge_tool_detection: true };
+    const both = { ...bridge, revision: 2, http_tool_rewrite: true };
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, request_body_fixes: { saved: off, effective: off } });
+    updateRequestBodyFix.mockResolvedValueOnce({ saved: bridge, effective: bridge })
+      .mockResolvedValueOnce({ saved: both, effective: both })
+      .mockResolvedValueOnce({ saved: { ...off, revision: 3, http_tool_rewrite: true }, effective: { ...off, revision: 3, http_tool_rewrite: true } });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const switches = wrapper.get('[data-testid="request-body-fixes"]').findAll('input[type="checkbox"]');
+    expect(switches).toHaveLength(2);
+    for (const [index, enabled] of [[0,true],[1,true],[0,false]] as const) {
+      await switches[index]!.setValue(enabled);
+      await flushPromises();
+      expect((switches[index]!.element as HTMLInputElement).checked).toBe(enabled);
+    }
+    expect(updateRequestBodyFix.mock.calls).toEqual([
+      ["ws_bridge_tool_detection",true,0],["http_tool_rewrite",true,1],["ws_bridge_tool_detection",false,2],
+    ]);
+    expect((switches[1]!.element as HTMLInputElement).checked).toBe(true);
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(updateWSIngressSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each(["stale","unknown","inconsistent"])("never shows an unconfirmed HTTP rollback as saved: %s", async (failure) => {
+    const saved = { revision: 4, ws_bridge_tool_detection: true, http_tool_rewrite: true };
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, request_body_fixes: { saved, effective: saved } });
+    if(failure==="inconsistent") updateRequestBodyFix.mockResolvedValueOnce({ saved: {...saved, revision: 5, http_tool_rewrite:false},effective: saved });
+    else updateRequestBodyFix.mockRejectedValueOnce({ status: failure==="stale"?409:503 });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const card=wrapper.get('[data-testid="request-body-fixes"]');
+    const httpSwitch = () => card.findAll('input[type="checkbox"]')[1]!;
+    await httpSwitch().setValue(false);
+    await flushPromises();
+    expect(updateRequestBodyFix).toHaveBeenCalledWith("http_tool_rewrite",false,4);
+    expect((httpSwitch().element as HTMLInputElement).checked).toBe(true);
+    expect(httpSwitch().attributes("disabled")).toBeDefined();
+    expect(card.text()).toContain("admin.settings.requestBodyFixes."+(failure==="stale"?"conflict":"unknown"));
+    wrapper.unmount();
   });
 
   it("loads WS configuration from the existing settings request and saves only the dedicated card", async () => {
@@ -1122,6 +1173,35 @@ describe("admin SettingsView payment visible method controls", () => {
     await wrapper.get("form").trigger("submit");
     await flushPromises();
     expect(updateSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("only offers enabled, domestic OpenAI-compatible groups for the DSH binding", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, auto_connect_dsh_group_id: 51 });
+    getGroups.mockResolvedValueOnce([
+      { id: 50, name: "Ordinary", platform: "openai", status: "active" },
+      { id: 51, name: "Domestic", platform: "openai", display_category: "domestic", status: "active" },
+      { id: 52, name: "Other protocol", platform: "gemini", display_category: "domestic", status: "active" },
+      { id: 53, name: "Disabled", platform: "openai", display_category: "domestic", status: "inactive" },
+      { id: 54, name: "Provider", platform: "deepseek", display_category: "domestic", status: "active" },
+    ]);
+    const wrapper = mountView();
+    await flushPromises();
+    const target = wrapper.get('[data-testid="auto-connect-dsh-group"]');
+    const ids = target.findAll("option").map(o => o.attributes("value")).filter((v): v is string => !!v && /^\d+$/.test(v));
+    expect(ids).toEqual(["0", "51", "54"]);
+    const picker = wrapper.findAllComponents(SelectStub).find(c => c.element === target.element)!;
+    expect(picker.props("modelValue")).toBe(51);
+    picker.vm.$emit("update:modelValue", 54);
+    updateSettings.mockResolvedValueOnce({ ...baseSettingsResponse, auto_connect_dsh_group_id: 54 });
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("auto_connect_dsh_group_id", 54);
+    expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("auto_connect_codex_group_id");
+    picker.vm.$emit("update:modelValue", 0);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("auto_connect_dsh_group_id", 0);
     wrapper.unmount();
   });
 
@@ -2418,6 +2498,184 @@ describe("admin SettingsView payment visible method controls", () => {
       await flushPromises();
       expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("gemini_image_response_read_max_mib", value);
     }
+    wrapper.unmount();
+  });
+
+  it("keeps stream diagnostics in System Settings and only sends explicit changes", async () => {
+    const now = 1_800_000_000_000;
+    const week = 168 * 3600 * 1000;
+    let until = 0;
+    const response = () => ({
+      ...baseSettingsResponse,
+      ops_monitoring_enabled: true,
+      openai_stream_diagnostics_until: until,
+      openai_stream_diagnostics_server_time: now,
+    });
+    getSettings.mockImplementation(async () => response());
+    updateSettings.mockImplementation(async payload => {
+      if (payload.openai_stream_diagnostics_enabled !== undefined) {
+        until = payload.openai_stream_diagnostics_enabled ? now + week : 0;
+      }
+      return response();
+    });
+    const wrapper = mountView();
+    try {
+      await flushPromises();
+      const tabs = wrapper.findAll('[role="tab"]').map(tab => tab.attributes("id"));
+      expect(tabs[tabs.indexOf("settings-tab-features") + 1]).toBe("settings-tab-diagnostics");
+      await wrapper.get("#settings-tab-diagnostics").trigger("click");
+      const toggle = wrapper.get<HTMLInputElement>('[data-testid="stream-diagnostics-toggle"]');
+      expect(toggle.element.checked).toBe(false);
+      expect(toggle.element.disabled).toBe(false);
+      for (const next of [true, false]) {
+        await toggle.setValue(next);
+        await wrapper.get("form").trigger("submit.prevent");
+        await flushPromises();
+        const payload = updateSettings.mock.lastCall?.[0];
+        expect(payload.openai_stream_diagnostics_enabled).toBe(next);
+        expect(payload).not.toHaveProperty("openai_stream_diagnostics_until");
+        expect(payload).not.toHaveProperty("openai_stream_diagnostics_server_time");
+        expect(toggle.element.checked).toBe(next);
+        expect(wrapper.text().includes("admin.settings.diagnostics.until")).toBe(next);
+        await wrapper.get("#settings-tab-general").trigger("click");
+        await wrapper.get("form").trigger("submit.prevent");
+        await flushPromises();
+        expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("openai_stream_diagnostics_enabled");
+        await wrapper.get("#settings-tab-diagnostics").trigger("click");
+      }
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("blocks unsupported diagnostics and lets an admin stop an existing window when monitoring is off", async () => {
+    for (const [until, disabled] of [[undefined, true], [0, true], [6000, false]] as const) {
+      getSettings.mockResolvedValue({
+        ...baseSettingsResponse,
+        ops_monitoring_enabled: false,
+        openai_stream_diagnostics_until: until,
+        openai_stream_diagnostics_server_time: 1000,
+      });
+      const wrapper = mountView();
+      try {
+        await flushPromises();
+        await wrapper.get("#settings-tab-diagnostics").trigger("click");
+        const toggle = wrapper.get<HTMLInputElement>('[data-testid="stream-diagnostics-toggle"]');
+        expect(toggle.element.disabled).toBe(disabled);
+        expect(toggle.element.checked).toBe(Boolean(until));
+      } finally {
+        wrapper.unmount();
+      }
+    }
+  });
+
+  it("reflects server expiry without sending a settings request", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      openai_stream_diagnostics_until: 1235000,
+      openai_stream_diagnostics_server_time: 1234000,
+    });
+    const wrapper = mountView();
+    try {
+      await flushPromises();
+      await wrapper.get("#settings-tab-diagnostics").trigger("click");
+      const toggle = wrapper.get<HTMLInputElement>('[data-testid="stream-diagnostics-toggle"]');
+      expect(toggle.element.checked).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(toggle.element.checked).toBe(false);
+      expect(wrapper.text()).not.toContain("admin.settings.diagnostics.until");
+      expect(getSettings).toHaveBeenCalledTimes(1);
+      expect(updateSettings).not.toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("saves and reloads the shared history switch independently of TPM recovery", async () => {
+    let enabled = false;
+    getSettings.mockImplementation(async () => ({
+      ...baseSettingsResponse,
+      openai_responses_history_failover_enabled: enabled,
+    }));
+    updateSettings.mockImplementation(async (payload) => {
+      enabled = payload.openai_responses_history_failover_enabled;
+      return { ...baseSettingsResponse, ...payload };
+    });
+    const selector = '[data-testid="openai-responses-history-failover-toggle"]';
+    for (const next of [true, false]) {
+      const wrapper = mountView();
+      await flushPromises();
+      await openGatewayTab(wrapper);
+      const toggle = wrapper.get<HTMLInputElement>(selector);
+      const details = wrapper.get<HTMLDetailsElement>('[data-testid="responses-history-details"]');
+      expect(details.element.open).toBe(false);
+      expect(details.get("summary").text()).toContain("openaiResponsesHistoryFailoverHint");
+      details.get<HTMLElement>("summary").element.click();
+      expect(details.element.open).toBe(true);
+      expect(details.text()).toContain("historyEncrypted");
+      expect(details.text()).toContain("historyCompaction");
+      details.get<HTMLElement>("summary").element.click();
+      expect(details.element.open).toBe(false);
+      expect(toggle.element.checked).toBe(!next);
+      expect(toggle.attributes("disabled")).toBeUndefined();
+      await toggle.setValue(next);
+      await wrapper.find("form").trigger("submit.prevent");
+      await flushPromises();
+      expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+        openai_responses_history_failover_enabled: next,
+        openai_native_tpm_stream_recovery_enabled: true,
+      }));
+      expect(toggle.element.checked).toBe(next);
+      wrapper.unmount();
+    }
+    const reloaded = mountView();
+    await flushPromises();
+    await openGatewayTab(reloaded);
+    expect(reloaded.get<HTMLInputElement>(selector).element.checked).toBe(false);
+    reloaded.unmount();
+  });
+
+  it("omits the history switch for older servers", async () => {
+    const { openai_responses_history_failover_enabled: _missing, ...legacy } = baseSettingsResponse;
+    getSettings.mockResolvedValueOnce(legacy);
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    expect(wrapper.get('[data-testid="openai-responses-history-failover-toggle"]').attributes("disabled")).toBeDefined();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty("openai_responses_history_failover_enabled");
+    wrapper.unmount();
+  });
+
+  it("shows the actual history switch value when the server contradicts the save", async () => {
+    updateSettings.mockResolvedValueOnce({ ...baseSettingsResponse });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="openai-responses-history-failover-toggle"]');
+    await toggle.setValue(true);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(toggle.element.checked).toBe(false);
+    expect(wrapper.text()).toContain("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnconfirmed");
+    expect(showSuccess).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("marks the history switch as unconfirmed when saving fails", async () => {
+    updateSettings.mockRejectedValueOnce(new Error("save failed"));
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    await wrapper.get<HTMLInputElement>('[data-testid="openai-responses-history-failover-toggle"]').setValue(true);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(wrapper.text()).toContain("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnconfirmed");
+    expect(showError).toHaveBeenCalled();
+    expect(showSuccess).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 

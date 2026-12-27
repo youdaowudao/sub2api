@@ -46,6 +46,9 @@ const (
 	nativeMemoryReplyThenClose
 	nativeMemoryCyberPolicy
 	nativeMemorySafetyPolicy
+	nativeMemoryPartial
+	nativeMemoryRateLimit
+	nativeMemoryEscapedRateLimit
 )
 
 type nativeMemoryUpstream struct {
@@ -122,11 +125,27 @@ func (u *nativeMemoryUpstream) serveWS(w http.ResponseWriter, r *http.Request) {
 		case <-u.ctx.Done():
 			return
 		}
+		if action == nativeMemoryPartial {
+			if err := conn.Write(u.ctx, coderws.MessageText, []byte(`{"type":"response.output_text.delta","delta":"partial"}`)); err != nil {
+				return
+			}
+			select {
+			case action = <-obs.complete:
+			case <-u.ctx.Done():
+				return
+			}
+		}
 		event := nativeMemoryCompleted(obs.id)
 		if action == nativeMemoryCyberPolicy {
 			event = nativeMemoryCyberFailed(obs.id)
 		} else if action == nativeMemorySafetyPolicy {
 			event = nativeMemorySafetyFailed(obs.id)
+		} else if action == nativeMemoryRateLimit || action == nativeMemoryEscapedRateLimit {
+			message := strings.Repeat("a", 1024)
+			if action == nativeMemoryEscapedRateLimit {
+				message = strings.Repeat(`\u0061`, 1024)
+			}
+			event = fmt.Sprintf(`{"type":"response.failed","response":{"id":%q,"model":"gpt-5.1","status":"failed","error":{"code":"rate_limit_exceeded","message":"%s"},"usage":{"input_tokens":7,"output_tokens":3}}}`, obs.id, message)
 		}
 		if err := conn.Write(u.ctx, coderws.MessageText, []byte(event)); err != nil {
 			return
@@ -196,10 +215,13 @@ type nativeMemoryHarness struct {
 	upstream       *nativeMemoryUpstream
 	server         *httptest.Server
 	done           chan struct{}
+	usage          *openAIWSUsageHandlerUsageLogRepoStub
+	slots          *concurrencyCacheMock
 	moderationRepo *contentModerationHandlerTestRepo
 }
 
 type nativeMemoryHarnessOptions struct {
+	rateLimits     *openAIWSFailoverHandlerAccountRepoStub
 	ingressMode    string
 	moderation     bool
 	moderationGate *nativeMemoryModerationGate
@@ -301,12 +323,18 @@ func newNativeMemoryHarness(t *testing.T, total, ws, connection, user, readLimit
 	cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes = bridgeAt
 	groupID := int64(4201)
 	account := service.Account{ID: 9901, Name: "native-memory-fixture", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 8, Credentials: map[string]any{"api_key": "fixture-only", "base_url": upstreamServer.URL}, Extra: map[string]any{"openai_apikey_responses_websockets_v2_enabled": true, "openai_apikey_responses_websockets_v2_mode": mode}}
-	accountRepo := &openAIWSUsageHandlerAccountRepoStub{account: account}
+	var accountRepo service.AccountRepository = &openAIWSUsageHandlerAccountRepoStub{account: account}
+	var rateLimits *service.RateLimitService
+	if len(options) > 0 && options[0].rateLimits != nil {
+		options[0].rateLimits.accounts = []service.Account{account}
+		accountRepo = options[0].rateLimits
+		rateLimits = service.NewRateLimitService(accountRepo, nil, cfg, nil, nil)
+	}
 	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	cache := &concurrencyCacheMock{acquireUserSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil }, acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil }}
 	concurrency := service.NewConcurrencyService(cache)
 	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 64)}
-	gateway := service.NewOpenAIGatewayService(accountRepo, usageRepo, nil, nil, nil, nil, nil, cfg, nil, concurrency, service.NewBillingService(cfg, nil), nil, billingCache, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, settingService, nil)
+	gateway := service.NewOpenAIGatewayService(accountRepo, usageRepo, nil, nil, nil, nil, nil, cfg, nil, concurrency, service.NewBillingService(cfg, nil), rateLimits, billingCache, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, settingService, nil)
 	handler := &OpenAIGatewayHandler{cfg: cfg, contentModerationService: moderationService, gatewayService: gateway, billingCacheService: billingCache, apiKeyService: &service.APIKeyService{}, concurrencyHelper: NewConcurrencyHelper(concurrency, SSEPingFormatNone, time.Second)}
 	done := make(chan struct{}, 64)
 	router := gin.New()
@@ -359,7 +387,7 @@ func newNativeMemoryHarness(t *testing.T, total, ws, connection, user, readLimit
 			moderationService.Stop()
 		}
 	})
-	return &nativeMemoryHarness{ctx: ctx, budget: budget, sampler: sampler, upstream: upstream, server: server, done: done, moderationRepo: moderationRepo}
+	return &nativeMemoryHarness{ctx: ctx, budget: budget, sampler: sampler, upstream: upstream, server: server, done: done, usage: usageRepo, slots: cache, moderationRepo: moderationRepo}
 }
 
 func (h *nativeMemoryHarness) dial(t *testing.T, user int, thread string, expectedStatus int) *coderws.Conn {
@@ -710,6 +738,78 @@ func TestWSNativeMemoryRetainedTurnStillCountsAgainstSharedHTTPBudget(t *testing
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, fmt.Sprintf("%d:%x", len(httpBody), sha256.Sum256(httpBody)), string(output))
 	require.Eventually(t, func() bool { return h.budget.Snapshot().Used == 0 }, time.Second, 10*time.Millisecond)
+}
+
+// The upstream has already produced output. Exhausting the optional lineage
+// decoder must not replace the metered terminal frame or replay the turn.
+func TestWSNativeFailedUsageSurvivesDiagnosticBudget(t *testing.T) {
+	const tight = 24 << 10
+	for _, tc := range []struct {
+		name       string
+		action     int
+		connection int64
+		denials    uint64
+	}{
+		{"escaped_budget_exhausted", nativeMemoryEscapedRateLimit, tight, 1},
+		{"escaped_with_room", nativeMemoryEscapedRateLimit, 48 << 10, 0},
+		{"plain_same_budget", nativeMemoryRateLimit, tight, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accounts := &openAIWSFailoverHandlerAccountRepoStub{}
+			h := newNativeMemoryHarness(t, 32<<20, 24<<20, 8<<20, 16<<20, 4<<20, 0,
+				nativeMemoryHarnessOptions{ingressMode: service.OpenAIWSIngressModeCtxPool, rateLimits: accounts})
+			baseline := h.budget.Snapshot()
+			require.Zero(t, baseline.Used)
+			conn := h.dial(t, 1701, "failed-usage", http.StatusSwitchingProtocols)
+			body := []byte(`{"type":"response.create","model":"gpt-5.1","store":false,"stream":true,"input":[{"type":"message","role":"user","content":"hello"}]}`)
+			require.NoError(t, conn.Write(h.ctx, coderws.MessageText, body))
+			obs := h.observe(t)
+			require.Equal(t, "ws", obs.transport)
+			// Reading the delta proves the upstream writer has dropped its scratch.
+			// Hold response.failed until the connection limit is fixed.
+			obs.complete <- nativeMemoryPartial
+			ctx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
+			defer cancel()
+			_, delta, err := conn.Read(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "partial", gjson.GetBytes(delta, "delta").String())
+			// The delta and failure add no replay items. With <=3 KiB held
+			// and a <=256 B turn, strict-state peak <= 3072 + (512+1536+256)
+			// + (16384+3*257+3*256+257) = 23556 B. The escaped error message
+			// alone needs 4*(6*1024+2)+8192 = 32776 B in recordFailed.
+			before := h.budget.Snapshot()
+			require.Equal(t, baseline.WSDenied, before.WSDenied)
+			require.LessOrEqual(t, before.WSUsed, int64(3<<10))
+			require.LessOrEqual(t, obs.bytes, int64(256))
+			require.True(t, h.budget.SetLimits(before.Limit, before.WSLimit, tc.connection, before.UserWSLimit))
+			obs.complete <- tc.action
+			_, terminal, err := conn.Read(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "response.failed", gjson.GetBytes(terminal, "type").String())
+			require.Equal(t, obs.id, gjson.GetBytes(terminal, "response.id").String())
+			require.Equal(t, "rate_limit_exceeded", gjson.GetBytes(terminal, "response.error.code").String())
+			require.Equal(t, strings.Repeat("a", 1024), gjson.GetBytes(terminal, "response.error.message").String())
+			require.Equal(t, int64(7), gjson.GetBytes(terminal, "response.usage.input_tokens").Int())
+			require.Equal(t, int64(3), gjson.GetBytes(terminal, "response.usage.output_tokens").Int())
+			require.Equal(t, before.WSDenied+tc.denials, h.budget.Snapshot().WSDenied)
+			h.close(t, conn)
+
+			require.Equal(t, int64(1), h.upstream.turns.Load())
+			require.Equal(t, []int64{9901}, accounts.rateLimitedIDs)
+			require.Len(t, h.usage.created, 1)
+			log := <-h.usage.created
+			require.Equal(t, int64(9901), log.AccountID)
+			require.Equal(t, obs.id, log.RequestID)
+			require.Equal(t, 7, log.InputTokens)
+			require.Equal(t, 3, log.OutputTokens)
+			require.Equal(t, int32(1), atomic.LoadInt32(&h.slots.releaseAccountCalled))
+			require.Equal(t, int32(1), atomic.LoadInt32(&h.slots.releaseUserCalled))
+			after := h.budget.Snapshot()
+			require.Equal(t, before.WSDenied+tc.denials, after.WSDenied)
+			require.Equal(t, baseline.WSUsed, after.WSUsed)
+			require.Equal(t, baseline.Used, after.Used)
+		})
+	}
 }
 
 func TestWSNativeMemoryModelAndModerationBody(t *testing.T) {

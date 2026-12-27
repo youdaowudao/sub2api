@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -174,6 +175,7 @@ type UpdateSettingsRequest struct {
 	AutoConnectCodexGroupID       *int64 `json:"auto_connect_codex_group_id"`
 	AutoConnectClaudeGroupID      *int64 `json:"auto_connect_claude_group_id"`
 	AutoConnectAntigravityGroupID *int64 `json:"auto_connect_antigravity_group_id"`
+	AutoConnectDSHGroupID         *int64 `json:"auto_connect_dsh_group_id"`
 
 	PurchaseSubscriptionEnabled *bool                 `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL     *string               `json:"purchase_subscription_url"`
@@ -261,6 +263,8 @@ type UpdateSettingsRequest struct {
 	OpenAIWSNewAccountDefaultMode          *string `json:"openai_ws_new_account_default_mode"`
 	GeminiImageResponseReadMaxMiB          *int    `json:"gemini_image_response_read_max_mib"`
 	OpenAINativeTPMStreamRecoveryEnabled   *bool   `json:"openai_native_tpm_stream_recovery_enabled"`
+	OpenAIResponsesHistoryFailoverEnabled  *bool   `json:"openai_responses_history_failover_enabled"`
+	OpenAIStreamDiagnosticsEnabled         *bool   `json:"openai_stream_diagnostics_enabled"`
 	EnableFingerprintUnification           *bool   `json:"enable_fingerprint_unification"`
 	EnableMetadataPassthrough              *bool   `json:"enable_metadata_passthrough"`
 	EnableCCHSigning                       *bool   `json:"enable_cch_signing"`
@@ -559,6 +563,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if req.GeminiImageResponseReadMaxMiB == nil {
 		omitted[service.SettingKeyGeminiImageResponseReadMaxMiB] = struct{}{}
 	}
+	if req.OpenAIResponsesHistoryFailoverEnabled == nil {
+		omitted[service.SettingKeyOpenAIResponsesHistoryFailoverEnabled] = struct{}{}
+	}
 	if req.OpenAINativeTPMStreamRecoveryEnabled == nil {
 		omitted[service.SettingKeyOpenAINativeTPMStreamRecoveryEnabled] = struct{}{}
 	}
@@ -661,6 +668,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	autoConnectCodexGroupID := setAutoConnectGroup(service.SettingKeyAutoConnectCodexGroupID, req.AutoConnectCodexGroupID, previousSettings.AutoConnectCodexGroupID)
 	autoConnectClaudeGroupID := setAutoConnectGroup(service.SettingKeyAutoConnectClaudeGroupID, req.AutoConnectClaudeGroupID, previousSettings.AutoConnectClaudeGroupID)
 	autoConnectAntigravityGroupID := setAutoConnectGroup(service.SettingKeyAutoConnectAntigravityGroupID, req.AutoConnectAntigravityGroupID, previousSettings.AutoConnectAntigravityGroupID)
+	autoConnectDSHGroupID := setAutoConnectGroup(service.SettingKeyAutoConnectDSHGroupID, req.AutoConnectDSHGroupID, previousSettings.AutoConnectDSHGroupID)
 	previousAuthSourceDefaults, err := h.settingService.GetAuthSourceDefaultSettings(c.Request.Context())
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -1857,6 +1865,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AutoConnectCodexGroupID:                autoConnectCodexGroupID,
 		AutoConnectClaudeGroupID:               autoConnectClaudeGroupID,
 		AutoConnectAntigravityGroupID:          autoConnectAntigravityGroupID,
+		AutoConnectDSHGroupID:                  autoConnectDSHGroupID,
 		PurchaseSubscriptionEnabled:            purchaseEnabled,
 		PurchaseSubscriptionURL:                purchaseURL,
 		TableDefaultPageSize:                   req.TableDefaultPageSize,
@@ -1931,7 +1940,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.EnableFingerprintUnification
 		}(),
-		GeminiImageResponseReadMaxMiB: geminiImageResponseReadMaxMiB,
+		GeminiImageResponseReadMaxMiB:         geminiImageResponseReadMaxMiB,
+		OpenAIResponsesHistoryFailoverEnabled: boolValueOrDefault(req.OpenAIResponsesHistoryFailoverEnabled, previousSettings.OpenAIResponsesHistoryFailoverEnabled),
 		OpenAINativeTPMStreamRecoveryEnabled: func() bool {
 			if req.OpenAINativeTPMStreamRecoveryEnabled != nil {
 				return *req.OpenAINativeTPMStreamRecoveryEnabled
@@ -2364,6 +2374,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		},
 		ForceEmailOnThirdPartySignup: boolValueOrDefault(req.ForceEmailOnThirdPartySignup, previousAuthSourceDefaults.ForceEmailOnThirdPartySignup),
 	}
+	settings.OpenAIStreamDiagnosticsUntil = previousSettings.OpenAIStreamDiagnosticsUntil
+	if req.OpenAIStreamDiagnosticsEnabled != nil {
+		settings.SetOpenAIStreamDiagnostics(*req.OpenAIStreamDiagnosticsEnabled)
+	}
 	if err := h.settingService.UpdateSettingsWithAuthSourceDefaultsOmitting(c.Request.Context(), settings, authSourceDefaults, omitted, previousSettings); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -2592,6 +2606,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AutoConnectCodexGroupID:                                updatedSettings.AutoConnectCodexGroupID,
 		AutoConnectClaudeGroupID:                               updatedSettings.AutoConnectClaudeGroupID,
 		AutoConnectAntigravityGroupID:                          updatedSettings.AutoConnectAntigravityGroupID,
+		AutoConnectDSHGroupID:                                  updatedSettings.AutoConnectDSHGroupID,
 		PurchaseSubscriptionEnabled:                            updatedSettings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:                                updatedSettings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                                   updatedSettings.TableDefaultPageSize,
@@ -2626,6 +2641,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		EnableFingerprintUnification:                           updatedSettings.EnableFingerprintUnification,
 		GeminiImageResponseReadMaxMiB:                          updatedSettings.GeminiImageResponseReadMaxMiB,
 		OpenAINativeTPMStreamRecoveryEnabled:                   updatedSettings.OpenAINativeTPMStreamRecoveryEnabled,
+		OpenAIResponsesHistoryFailoverEnabled:                  updatedSettings.OpenAIResponsesHistoryFailoverEnabled,
+		OpenAIStreamDiagnosticsUntil:                           updatedSettings.OpenAIStreamDiagnosticsUntil,
+		OpenAIStreamDiagnosticsServerTime:                      time.Now().UnixMilli(),
 		OpenAIWSNewAccountDefaultMode:                          updatedSettings.OpenAIWSNewAccountDefaultMode,
 		EnableMetadataPassthrough:                              updatedSettings.EnableMetadataPassthrough,
 		EnableCCHSigning:                                       updatedSettings.EnableCCHSigning,

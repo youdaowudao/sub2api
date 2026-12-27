@@ -6,6 +6,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
+import { getStoredUserID } from '@/api/tokenRefresh'
 import { requestAccessToken } from '@/api/client'
 import type { TicketItem, TicketSummary } from '@/api/tickets'
 import { sessionIdentity } from '@/utils/authSessionIdentity'
@@ -24,6 +25,16 @@ const TOKEN_EXPIRES_AT_KEY = 'token_expires_at' // 存储过期时间戳而非�
 const PENDING_AUTH_SESSION_KEY = 'pending_auth_session'
 const AUTO_REFRESH_INTERVAL = 60 * 1000 // 60 seconds for user data refresh
 const TOKEN_REFRESH_BUFFER = 120 * 1000 // 120 seconds before expiry to refresh token
+
+function sessionChangedError() {
+  return Object.assign(new Error('Authentication session changed while refreshing.'), {
+    code: 'AUTH_SESSION_CHANGED'
+  })
+}
+
+function sessionChanged(error: unknown) {
+  return (error as { code?: string } | null)?.code === 'AUTH_SESSION_CHANGED'
+}
 
 type PendingAuthTokenField = 'pending_auth_token' | 'pending_oauth_token'
 
@@ -91,6 +102,11 @@ export const useAuthStore = defineStore('auth', () => {
   const pendingAuthSession = ref<PendingAuthSessionSummary | null>(null)
   let refreshIntervalId: ReturnType<typeof setTimeout> | null = null
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
+  // Profile reads from the timer, dashboard and payments can finish out of order.
+  // Token rotation keeps the session, while login, restoration and logout replace it.
+  let sessionVersion = 0
+  let profileRequest = 0
+  let appliedProfileRequest = 0
 
   const tickets = ref<Omit<TicketSummary, 'open' | 'unread'>>()
   const openTickets = new Set<number>()
@@ -210,6 +226,7 @@ export const useAuthStore = defineStore('auth', () => {
       try {
         const profile: User = JSON.parse(savedUser)
         if (user.value?.id !== profile.id) resetTickets()
+        if (user.value?.id !== profile.id || token.value !== savedToken) sessionVersion++
         token.value = savedToken
         user.value = profile
         refreshTokenValue.value = savedRefreshToken
@@ -402,6 +419,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function setAuthFromResponse(response: AuthResponse): void {
+    sessionVersion++
     // Store token and user
     resetTickets()
     token.value = response.access_token
@@ -461,6 +479,7 @@ export const useAuthStore = defineStore('auth', () => {
    * @param newToken - 后端签发的 JWT access token
    */
   async function setToken(newToken: string): Promise<User> {
+    const session = ++sessionVersion
     // Clear any previous state first (avoid mixing sessions)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
     stopAutoRefresh()
@@ -485,6 +504,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     try {
       const userData = await refreshUser()
+      if (session !== sessionVersion) throw sessionChangedError()
       startAutoRefresh()
 
       // Start proactive token refresh if we have refresh token and expiry info
@@ -496,7 +516,9 @@ export const useAuthStore = defineStore('auth', () => {
       clearPendingAuthSession()
       return userData
     } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      if (session === sessionVersion && !sessionChanged(error)) {
+        clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      }
       throw error
     }
   }
@@ -554,6 +576,8 @@ export const useAuthStore = defineStore('auth', () => {
       throw new Error('Not authenticated')
     }
 
+    const session = sessionVersion
+    const request = ++profileRequest
     const requestBalanceSeq = balanceSeq
     const accountID = user.value?.id ?? 0
     const generation = logoutVersion.value
@@ -573,23 +597,30 @@ export const useAuthStore = defineStore('auth', () => {
       : undefined
     try {
       const response = await authAPI.getCurrentUser(guardProfile ? { sessionGuard: isCurrent } : undefined, withTickets)
-      if (guardProfile) {
-        const current = localStorage.getItem(AUTH_TOKEN_KEY)
-        if (!isCurrent(current) || requestAccessToken(response.config) !== current || response.data.id !== accountID) {
-          throw new Error('Authentication session changed before the profile returned')
-        }
+      const current = localStorage.getItem(AUTH_TOKEN_KEY)
+      if (
+        session !== sessionVersion ||
+        (startedToken !== current && (!current || getStoredUserID() !== response.data.id)) ||
+        (guardProfile && (!isCurrent(current) || requestAccessToken(response.config) !== current || response.data.id !== accountID))
+      ) {
+        throw sessionChangedError()
       }
+      // Repeated startup reads the summary once. A faster profile-only reply
+      // supersedes the profile, but cannot supersede a same-session summary.
+      if (ticketRequest && ticketRequest.generation === ticketGeneration && response.data.tickets && isCurrent(localStorage.getItem(AUTH_TOKEN_KEY))) {
+        applyTicketSummary(response.data.tickets, ticketRequest)
+      }
+      // Only a later successful profile read supersedes this one.
+      if (request < appliedProfileRequest && user.value) return user.value
+      appliedProfileRequest = request
       if (response.data.run_mode) {
         runMode.value = response.data.run_mode
       }
-      const { run_mode: _run_mode, tickets: summary, ...userData } = response.data
+      const { run_mode: _run_mode, tickets: _summary, ...userData } = response.data
       if (generation !== logoutVersion.value || isLoggingOut.value || (user.value?.id ?? 0) !== accountID) {
         throw new Error('Authentication session changed before the profile returned')
       }
       if (accountID && userData.id !== accountID) resetTickets()
-      if (ticketRequest && ticketRequest.generation === ticketGeneration && summary && isCurrent(localStorage.getItem(AUTH_TOKEN_KEY))) {
-        applyTicketSummary(summary, ticketRequest)
-      }
       if (requestBalanceSeq !== balanceSeq && user.value?.id === userData.id) {
         userData.balance = user.value.balance
       }
@@ -601,7 +632,14 @@ export const useAuthStore = defineStore('auth', () => {
       return userData
     } catch (error) {
       // For a guarded startup, the client owns terminal 401 handling with the actual sent token.
-      if (!guardProfile && (error as { status?: number }).status === 401) {
+      if (
+        !guardProfile &&
+        (error as { status?: number } | null)?.status === 401 &&
+        session === sessionVersion &&
+        request === profileRequest &&
+        startedToken === localStorage.getItem(AUTH_TOKEN_KEY) &&
+        !sessionChanged(error)
+      ) {
         clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
       }
       throw error
@@ -613,6 +651,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
+    sessionVersion++
     // Stop auto-refresh
     stopAutoRefresh()
     // Stop token refresh

@@ -77,6 +77,22 @@ func TestStripOpenAIInvalidEncryptedContentItems(t *testing.T) {
 		require.Equal(t, "input_text", survivor["type"])
 	})
 
+	t.Run("typed_map_slice_input", func(t *testing.T) {
+		t.Parallel()
+		reqBody := map[string]any{
+			"input": []map[string]any{
+				{"type": "compaction", "id": "cmp_bad", "encrypted_content": "stale-cipher"},
+				{"type": "compaction", "id": "cmp_good", "encrypted_content": "fresh-cipher"},
+			},
+		}
+		stripped := stripOpenAIInvalidEncryptedContentItems(reqBody, invalid)
+		require.Equal(t, 1, stripped)
+		input, ok := reqBody["input"].([]map[string]any)
+		require.True(t, ok)
+		require.Len(t, input, 1)
+		require.Equal(t, "cmp_good", input[0]["id"])
+	})
+
 	t.Run("no_hit_no_change", func(t *testing.T) {
 		t.Parallel()
 		reqBody := map[string]any{

@@ -405,6 +405,13 @@
           <template #cell-actions="{ row }">
             <!-- 一行操作：一键导入（双行字，强调色）+ 手动配置 + 导入到 CC Switch + 编辑 + 删除 -->
             <div data-tour="key-actions" class="flex items-stretch">
+              <CodexImportButton
+                v-if="!appStore.cachedPublicSettings?.partner_customer && !publicSettings?.partner_customer && row.group?.status === 'active' && supportsDSH(row.group) && isImportableKey(row)"
+                :api-key="row"
+                app="dsh"
+                stacked
+                class="mr-0.5"
+              />
               <!-- 没有可导入目标的行保留同宽空位，各行按钮对齐 -->
               <div :class="appStore.cachedPublicSettings?.tool_site_id ? 'w-[6.25rem]' : 'w-[4.75rem]'" class="mr-0.5 flex flex-none items-center">
                 <div v-if="canImportKey(row) && appStore.cachedPublicSettings?.tool_site_id" class="grid w-full grid-cols-1 gap-1">
@@ -1287,7 +1294,7 @@
 import { groupPickerPosition } from '@/utils/groupPickerPosition'
 import { sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
 import {
-  buildGroupSelectOptionsByCategory, GROUP_DISPLAY_CATEGORY_ICONS, groupCategory, groupGroupsByCategory, groupIconPlatform,
+  supportsDSH, buildGroupSelectOptionsByCategory, GROUP_DISPLAY_CATEGORY_ICONS, groupCategory, groupGroupsByCategory, groupIconPlatform,
 } from '@/utils/groupDisplay'
 import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
 	import { useI18n } from 'vue-i18n'

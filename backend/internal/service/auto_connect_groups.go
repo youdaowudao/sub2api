@@ -8,14 +8,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-var autoConnectSettingKeys = []string{
+var assistantGroupKeys = []string{
 	SettingKeyAutoConnectCodexGroupID,
 	SettingKeyAutoConnectClaudeGroupID,
 	SettingKeyAutoConnectAntigravityGroupID,
-	SettingKeyQuickImportImageGroupID,
+	SettingKeyAutoConnectDSHGroupID,
+}
+
+var autoConnectSettingKeys = append([]string{SettingKeyQuickImportImageGroupID}, assistantGroupKeys...)
+
+func supportsDSH(platform, displayCategory string) bool {
+	return displayCategory == "domestic" && domain.UsesOpenAIGateway(platform)
 }
 
 // Keep application choices scoped to the selling site. Available contains
@@ -27,6 +34,8 @@ var connectApps = map[string]string{
 
 func canConnectApp(app string, g *Group) bool {
 	switch app {
+	case "dsh":
+		return supportsDSH(g.Platform, g.DisplayCategory)
 	case "codex":
 		return g.Platform == PlatformOpenAI
 	case "image":
@@ -91,6 +100,9 @@ func (s *SettingService) SelectAutoConnectGroups(ctx context.Context, available 
 		}
 		id, err := strconv.ParseInt(value, 10, 64)
 		if err != nil || id > maxQuickImportGroupID || (id < 0 && (id != -1 || key != SettingKeyQuickImportImageGroupID)) {
+			if key == SettingKeyAutoConnectDSHGroupID {
+				continue // An invalid binding disables only DSH.
+			}
 			return nil, fmt.Errorf("invalid auto-connect group setting %s", key)
 		}
 		ids[key] = id
@@ -99,11 +111,21 @@ func (s *SettingService) SelectAutoConnectGroups(ctx context.Context, available 
 	for app, key := range connectApps {
 		out[app] = pickConnectGroup(available, app, ids[key], at)
 	}
+	out["dsh"] = nil // Present but unbound. Older servers omit the field entirely.
+	if id := ids[SettingKeyAutoConnectDSHGroupID]; id > 0 {
+		for i := range available {
+			g := &available[i]
+			if g.ID == id && g.IsActive() && supportsDSH(g.Platform, g.DisplayCategory) {
+				out["dsh"] = g
+				break
+			}
+		}
+	}
 	return out, nil
 }
 
 type autoConnectGroupReader interface {
-	ListAutoConnectGroupPlatforms(ctx context.Context, ids []int64) (map[int64]string, error)
+	ListAutoConnectGroups(ctx context.Context, ids []int64) (map[int64]GroupOption, error)
 }
 
 func (s *SettingService) validateAutoConnectGroups(ctx context.Context, settings *SystemSettings, omitted OmittedSettingKeys) error {
@@ -115,6 +137,7 @@ func (s *SettingService) validateAutoConnectGroups(ctx context.Context, settings
 		{SettingKeyAutoConnectCodexGroupID, settings.AutoConnectCodexGroupID, PlatformOpenAI},
 		{SettingKeyAutoConnectClaudeGroupID, settings.AutoConnectClaudeGroupID, PlatformAnthropic},
 		{SettingKeyAutoConnectAntigravityGroupID, settings.AutoConnectAntigravityGroupID, PlatformGemini},
+		{SettingKeyAutoConnectDSHGroupID, settings.AutoConnectDSHGroupID, ""},
 	}
 	var ids []int64
 	for _, choice := range choices {
@@ -133,12 +156,20 @@ func (s *SettingService) validateAutoConnectGroups(ctx context.Context, settings
 	if !ok {
 		return errors.New("auto-connect group validation unavailable")
 	}
-	platforms, err := reader.ListAutoConnectGroupPlatforms(ctx, ids)
+	groups, err := reader.ListAutoConnectGroups(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("validate auto-connect groups: %w", err)
 	}
 	for _, choice := range choices {
-		if _, skip := omitted[choice.key]; !skip && choice.id > 0 && platforms[choice.id] != choice.platform {
+		if _, skip := omitted[choice.key]; skip || choice.id == 0 {
+			continue
+		}
+		group := groups[choice.id]
+		matches := group.Platform == choice.platform
+		if choice.key == SettingKeyAutoConnectDSHGroupID {
+			matches = supportsDSH(group.Platform, group.DisplayCategory)
+		}
+		if !matches {
 			return infraerrors.BadRequest("AUTO_CONNECT_GROUP_INVALID", "Choose an enabled auto-connect group for the selected platform")
 		}
 	}
@@ -149,7 +180,11 @@ func (s *SettingService) validateAutoConnectGroups(ctx context.Context, settings
 // does not affect any of the in-process caches refreshed by an admin save.
 func cachedSettingOmissions(omitted OmittedSettingKeys) int {
 	count := len(omitted)
-	for _, key := range autoConnectSettingKeys[:3] {
+	// Only the committed value and the runtime batch publish this switch.
+	if _, skip := omitted[SettingKeyOpenAIResponsesHistoryFailoverEnabled]; skip {
+		count--
+	}
+	for _, key := range assistantGroupKeys {
 		if _, skip := omitted[key]; skip {
 			count--
 		}

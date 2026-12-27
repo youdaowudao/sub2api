@@ -24,11 +24,16 @@ type fableRecoveryRepo struct {
 	sessionWindowMockRepo
 	clearedScopes []string
 	clearErr      error
+	accountClear  bool
 }
 
 func (r *fableRecoveryRepo) ClearModelRateLimit(_ context.Context, _ int64, scope string) error {
 	r.clearedScopes = append(r.clearedScopes, scope)
 	return r.clearErr
+}
+
+func (r *fableRecoveryRepo) ClearAnthropicOAuthRateLimitIfObserved(_ context.Context, _ int64, _, _ time.Time) (bool, error) {
+	return r.accountClear, nil
 }
 
 func newFableRecoveryAccount(reason string, extraLimits map[string]any) *Account {

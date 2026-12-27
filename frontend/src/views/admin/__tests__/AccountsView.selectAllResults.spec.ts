@@ -97,8 +97,12 @@ const AccountBulkActionsBarStub = {
 }
 
 const AccountTableFiltersStub = {
-  emits: ['change'],
-  template: '<button data-test="change-filter" @click="$emit(\'change\')">change filter</button>'
+  emits: ['update:filters', 'change'],
+  template: `
+    <button data-test="change-filter" @click="$emit('update:filters', { platform: 'grok' }); $emit('change')">
+      change filter
+    </button>
+  `
 }
 
 const mountView = () => mount(AccountsView, {
@@ -112,7 +116,10 @@ const mountView = () => mount(AccountsView, {
         props: ['data'],
         template: '<div><div data-test="select-page-header"><slot name="header-select" /></div><div data-test="data-table"><div v-for="row in data" :key="row.id"><slot name="cell-select" :row="row" /></div></div></div>'
       },
-      Pagination: true,
+      Pagination: {
+        props: ['total'],
+        template: '<span data-test="pagination-total">{{ total }}</span>'
+      },
       ConfirmDialog: true,
       AccountTableActions: { template: '<div><slot name="beforeCreate" /><slot name="after" /></div>' },
       AccountTableFilters: AccountTableFiltersStub,
@@ -165,6 +172,7 @@ describe('admin AccountsView select all filtered results', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -235,10 +243,24 @@ describe('admin AccountsView select all filtered results', () => {
       include_scheduler_score: '0'
     }))
 
+    const { sort_by, sort_order } = listAccounts.mock.calls[0][2]
+    vi.useFakeTimers()
+    listAccounts.mockResolvedValueOnce({ items: makeAccounts(1), total: 1, page: 1, page_size: 20, pages: 1 })
     await wrapper.get('[data-test="change-filter"]').trigger('click')
 
     expect(wrapper.findComponent(AccountBulkActionsBarStub).exists()).toBe(false)
     expect(wrapper.findAll<HTMLInputElement>('[data-test="data-table"] input').every(input => !input.element.checked)).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(listAccounts.mock.lastCall?.[2]).toMatchObject({ platform: 'grok', sort_by, sort_order })
+    expect(wrapper.get('[data-test="pagination-total"]').text()).toBe('1')
+    const rows = wrapper.findAll<HTMLInputElement>('[data-test="data-table"] input')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].element.checked).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('[data-test="select-page-header"] input').element.checked).toBe(false)
+    expect(wrapper.findComponent(AccountBulkActionsBarStub).exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('keeps the original page selection when loading all results fails', async () => {
@@ -268,6 +290,7 @@ describe('admin AccountsView select all filtered results', () => {
     expect(wrapper.get('[data-test="selected-count"]').text()).toBe('20')
     expect(wrapper.get('[data-test="all-results-selected"]').text()).toBe('false')
     expect(showError).toHaveBeenCalledWith('admin.accounts.bulkActions.selectAllFailed')
+    wrapper.unmount()
   })
 })
 

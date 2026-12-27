@@ -113,11 +113,11 @@ type wsRawToolOutput struct {
 
 func wsDecodeRawToolOutput(raw json.RawMessage, mem *wsMaterializer) (map[string]any, wsRawToolOutput, bool, error) {
 	var view wsRawToolOutput
-	if strings.TrimSpace(wsRawToolOutputPartType(raw)) != "custom_tool_call_output" || wsRawItemNeedsNormalization(raw) {
+	if strings.TrimSpace(wsRawToolOutputPartType(raw)) != "custom_tool_call_output" || rawInputNeedsNormalization(raw, mem.preciseTools) {
 		return nil, view, false, nil
 	}
 	rawOutput, exists := openAIWSRawFieldViewValid(raw, "output", false)
-	if !exists || len(rawOutput) == 0 || rawOutput[0] != '[' || apicompat.ResponsesRawItemRequiresToolDecode(rawOutput) {
+	if !exists || len(rawOutput) == 0 || rawOutput[0] != '[' || rawInputHasTool(rawOutput, mem.preciseTools) {
 		return nil, view, false, nil
 	}
 	// Validate the entire array on borrowed raw intervals before any view
@@ -143,7 +143,7 @@ func wsDecodeRawToolOutput(raw json.RawMessage, mem *wsMaterializer) (map[string
 	}
 	// With the exact count known, charge and allocate the three pre-sized
 	// slices and small maps only for a fully supported output array.
-	owner, err := pkghttputil.ReserveWSBodyMemoryOwner(mem.ctx, int64(count)*partViewBytes)
+	owner, err := pkghttputil.ReserveRequestBodyMemoryOwner(mem.ctx, int64(count)*partViewBytes)
 	if err != nil {
 		// The view is optional. The old decoder gets its original chance
 		// without a failed speculative reservation poisoning the materializer.

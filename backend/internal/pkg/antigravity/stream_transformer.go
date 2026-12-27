@@ -44,7 +44,13 @@ type StreamingProcessor struct {
 	outputTokens      int
 	cacheReadTokens   int
 	imageOutputTokens int
-	hasContent        bool
+	overrideUsage     *ClaudeUsage
+
+	// A Gemini candidate can finish before the last usage-only frame.
+	deferTerminal       bool
+	pendingStopReason   string
+	startedWithCacheHit bool
+	hasContent          bool
 
 	promptBlocked bool
 	// visibleContent 表示已开始过 text 或 tool_use 块（思考块不算）。
@@ -59,6 +65,14 @@ func NewStreamingProcessor(originalModel string) *StreamingProcessor {
 		blockType:     BlockTypeNone,
 		originalModel: originalModel,
 	}
+}
+
+// NewCumulativeStreamingProcessor keeps content delivery live but defers the
+// terminal usage and stop events until the caller finishes the upstream SSE.
+func NewCumulativeStreamingProcessor(originalModel string) *StreamingProcessor {
+	p := NewStreamingProcessor(originalModel)
+	p.deferTerminal = true
+	return p
 }
 
 // SetThinkingSignaturePrefix sets a prefix for the signatures of thinking blocks.
@@ -150,7 +164,9 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 		p.imageOutputTokens = geminiResp.UsageMetadata.ImageOutputTokens()
 	}
 
-	if p.streamFailed {
+	if p.streamFailed || p.pendingStopReason != "" {
+		// A usage-only trailer can still update the counters above. Repeated
+		// STOP frames must not reopen a block or change the original reason.
 		return result.Bytes()
 	}
 
@@ -192,23 +208,36 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 // 若整个流未收到任何可解析的上游数据（messageStartSent == false），
 // 则不补发任何结束事件，防止客户端收到没有 message_start 的残缺流。
 func (p *StreamingProcessor) Finish() ([]byte, *ClaudeUsage) {
+	usage := p.UsageSnapshot()
+	if !p.messageStartSent || p.messageStopSent {
+		return nil, usage
+	}
+	if p.pendingStopReason != "" {
+		return p.emitTerminal(p.pendingStopReason, usage), usage
+	}
+	p.deferTerminal = false
+	return p.emitFinish(""), usage
+}
+
+// UsageSnapshot returns usage observed so far without finalizing a failed or canceled stream.
+func (p *StreamingProcessor) UsageSnapshot() *ClaudeUsage {
 	usage := &ClaudeUsage{
 		InputTokens:          p.inputTokens,
 		OutputTokens:         p.outputTokens,
 		CacheReadInputTokens: p.cacheReadTokens,
 		ImageOutputTokens:    p.imageOutputTokens,
 	}
-
-	if !p.messageStartSent {
-		return nil, usage
+	if p.overrideUsage != nil {
+		copyUsage := *p.overrideUsage
+		usage = &copyUsage
 	}
+	return usage
+}
 
-	var result bytes.Buffer
-	if !p.messageStopSent {
-		_, _ = result.Write(p.emitFinish(""))
-	}
-
-	return result.Bytes(), usage
+// PendingRefusal reports a classified refusal whose terminal event has not
+// been sent. An interrupted stream must still retain this policy decision.
+func (p *StreamingProcessor) PendingRefusal() bool {
+	return p.pendingStopReason == "refusal" && !p.messageStopSent
 }
 
 // MessageStartSent 报告流中是否已发出过 message_start 事件（即是否收到过有效的上游数据）
@@ -244,6 +273,7 @@ func (p *StreamingProcessor) emitMessageStart(v1Resp *V1InternalResponse) []byte
 		responseID = generateAnthropicMsgID()
 	}
 
+	p.startedWithCacheHit = p.deferTerminal && usage.CacheReadInputTokens > 0
 	var usageValue any = usage
 	if p.usageMapHook != nil {
 		usageMap := usageToMap(usage)
@@ -590,17 +620,28 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 		stopReason = "refusal"
 	}
 
-	usage := ClaudeUsage{
-		InputTokens:          p.inputTokens,
-		OutputTokens:         p.outputTokens,
-		CacheReadInputTokens: p.cacheReadTokens,
-		ImageOutputTokens:    p.imageOutputTokens,
+	if p.deferTerminal {
+		p.pendingStopReason = stopReason
+		return result.Bytes()
 	}
+	_, _ = result.Write(p.emitTerminal(stopReason, p.UsageSnapshot()))
+	return result.Bytes()
+}
 
+func (p *StreamingProcessor) emitTerminal(stopReason string, usage *ClaudeUsage) []byte {
+	var result bytes.Buffer
 	var usageValue any = usage
-	if p.usageMapHook != nil {
-		usageMap := usageToMap(usage)
-		p.usageMapHook(usageMap)
+	// The cumulative counter retains the initial cache hit on absent/null
+	// fields. Only a reported correction can take that value back to zero.
+	clearCacheRead := p.startedWithCacheHit && p.overrideUsage != nil && usage.CacheReadInputTokens == 0
+	if p.usageMapHook != nil || clearCacheRead {
+		usageMap := usageToMap(*usage)
+		if clearCacheRead {
+			usageMap["cache_read_input_tokens"] = 0
+		}
+		if p.usageMapHook != nil {
+			p.usageMapHook(usageMap)
+		}
 		usageValue = usageMap
 	}
 
@@ -624,6 +665,17 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 	}
 
 	return result.Bytes()
+}
+
+// OverrideUsage sets authoritative cumulative usage counters before Finish()
+// serializes the terminal message_delta event.
+func (p *StreamingProcessor) OverrideUsage(u ClaudeUsage) {
+	copyUsage := u
+	p.overrideUsage = &copyUsage
+	p.inputTokens = u.InputTokens
+	p.outputTokens = u.OutputTokens
+	p.cacheReadTokens = u.CacheReadInputTokens
+	p.imageOutputTokens = u.ImageOutputTokens
 }
 
 // formatSSE 格式化 SSE 事件

@@ -4461,6 +4461,7 @@
         <!-- Tab: Gateway — Claude Code, Scheduling -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
           <WSIngressSettingsCard :config="wsIngressConfig" @saved="wsIngressConfig = $event" />
+          <RequestBodyFixesCard v-if="requestBodyFixes" :view="requestBodyFixes" @saved="requestBodyFixes = $event" />
           <!-- Claude Code Settings -->
           <div class="card">
             <div
@@ -5506,6 +5507,37 @@
                   v-model="form.openai_native_tpm_stream_recovery_enabled"
                   :disabled="!nativeTPMRecoverySupported || loading || loadFailed || saving"
                   data-testid="openai-native-tpm-recovery-toggle"
+                />
+              </div>
+
+              <div class="flex items-center justify-between gap-5 md:col-span-2">
+                <div>
+                  <label for="openai-responses-history-failover" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailover") }}
+                  </label>
+                  <details class="mt-0.5 text-xs text-gray-500 dark:text-gray-400" data-testid="responses-history-details">
+                    <summary class="cursor-pointer">
+                      {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverHint") }}
+                    </summary>
+                    <ul class="mt-2 list-disc space-y-1 pl-4">
+                      <li>{{ t("admin.settings.gatewayForwarding.historyEncrypted") }}</li>
+                      <li>{{ t("admin.settings.gatewayForwarding.historyCompaction") }}</li>
+                      <li>{{ t("admin.settings.gatewayForwarding.historyReplay") }}</li>
+                      <li>{{ t("admin.settings.gatewayForwarding.historyExhaustion") }}</li>
+                    </ul>
+                  </details>
+                  <p v-if="historyFailoverSaveUnconfirmed" role="status" class="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                    {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnconfirmed") }}
+                  </p>
+                  <p v-else-if="!historyFailoverSupported" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnsupported") }}
+                  </p>
+                </div>
+                <Toggle
+                  id="openai-responses-history-failover"
+                  v-model="form.openai_responses_history_failover_enabled"
+                  :disabled="!historyFailoverSupported || loading || loadFailed || saving"
+                  data-testid="openai-responses-history-failover-toggle"
                 />
               </div>
 
@@ -8222,6 +8254,42 @@
 
         </div><!-- /Tab: Features -->
 
+        <div v-show="activeTab === 'diagnostics'" class="card">
+          <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+            <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+              {{ t("admin.settings.diagnostics.title") }}
+            </h2>
+          </div>
+          <div class="flex items-start justify-between gap-5 px-6 py-5">
+            <div>
+              <label for="stream-diagnostics" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                {{ t("admin.settings.diagnostics.label") }}
+              </label>
+              <p class="mt-1 max-w-2xl text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.diagnostics.hint") }}
+              </p>
+              <p v-if="diagnosticsUntil === null" class="mt-2 text-sm text-amber-600 dark:text-amber-400">
+                {{ t("admin.settings.diagnostics.unsupported") }}
+              </p>
+              <p v-else-if="!form.ops_monitoring_enabled" class="mt-2 text-sm text-amber-600 dark:text-amber-400">
+                {{ t("admin.settings.diagnostics.monitoringOff") }}
+              </p>
+              <p v-if="diagnosticsChanged" role="status" class="mt-2 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.diagnostics.pending") }}
+              </p>
+              <p v-else-if="diagnosticsUntil" role="status" class="mt-2 text-sm font-medium text-primary-700 dark:text-primary-300">
+                {{ t("admin.settings.diagnostics.until", { time: new Date(diagnosticsUntil).toLocaleString(locale) }) }}
+              </p>
+            </div>
+            <Toggle
+              id="stream-diagnostics"
+              v-model="diagnosticsEnabled"
+              :disabled="diagnosticsUntil === null || loading || loadFailed || saving || (!form.ops_monitoring_enabled && !diagnosticsUntil)"
+              data-testid="stream-diagnostics-toggle"
+            />
+          </div>
+        </div>
+
         <!-- Tab: Email -->
         <!-- Tab: Payment -->
         <div v-show="activeTab === 'payment'" class="space-y-6">
@@ -9326,8 +9394,8 @@ import CheckinConfigToggle from '@/components/admin/checkin/CheckinConfigToggle.
 import { adminCheckinAPI, type CheckinConfigSnapshot } from '@/api/admin/checkin';
 import type { CaptchaScene, CaptchaScenePolicy } from '@/utils/captchaScenes';
 import GroupOptionsStatus from '@/components/admin/GroupOptionsStatus.vue'
-import { buildAdminGroupSelectOptions } from '@/utils/groupDisplay'
-import { ref, reactive, computed, onMounted, watch } from "vue";
+import { buildAdminGroupSelectOptions, supportsDSH } from '@/utils/groupDisplay'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
 import { adminAPI } from "@/api";
@@ -9349,6 +9417,7 @@ import type {
   AuthSourceType,
   SystemSettings,
   WSIngressConfigView,
+  BodyFixView,
   AutoUpstreamCooldownView,
   UpstreamFailureRules,
   UpdateSettingsRequest,
@@ -9387,6 +9456,7 @@ import GroupBadge from "@/components/common/GroupBadge.vue";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import WSIngressSettingsCard from "@/components/admin/settings/WSIngressSettingsCard.vue";
+import RequestBodyFixesCard from "@/components/admin/settings/RequestBodyFixesCard.vue";
 import UpstreamFailureRulesCard from "@/components/admin/settings/UpstreamFailureRulesCard.vue";
 import AutoUpstreamCooldownCard from "@/components/admin/settings/AutoUpstreamCooldownCard.vue";
 import ProxySelector from "@/components/common/ProxySelector.vue";
@@ -9438,6 +9508,7 @@ import {
 
 const { t, locale } = useI18n();
 const wsIngressConfig = ref<WSIngressConfigView | null>(null);
+const requestBodyFixes = ref<BodyFixView | null>(null);
 const upstreamFailureRules = ref<UpstreamFailureRules>();
 const autoUpstreamCooldown = ref<AutoUpstreamCooldownView | null>(null);
 const appStore = useAppStore();
@@ -9480,6 +9551,7 @@ type SettingsTab =
   | "general"
   | "agreement"
   | "features"
+  | "diagnostics"
   | "security"
   | "users"
   | "gateway"
@@ -9492,6 +9564,7 @@ const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
   { key: "agreement" as SettingsTab, icon: "document" as const },
   { key: "features" as SettingsTab, icon: "bolt" as const },
+  { key: "diagnostics" as SettingsTab, icon: "search" as const },
   { key: "security" as SettingsTab, icon: "shield" as const },
   { key: "users" as SettingsTab, icon: "user" as const },
   { key: "gateway" as SettingsTab, icon: "server" as const },
@@ -9557,6 +9630,36 @@ const loadFailed = ref(false);
 const saving = ref(false);
 const nativeTPMRecoverySupported = ref(false);
 const nativeTPMRecoverySaveUnconfirmed = ref(false);
+const historyFailoverSupported = ref(false);
+const historyFailoverSaveUnconfirmed = ref(false);
+
+const diagnosticsUntil = ref<number | null>(null);
+const diagnosticsEnabled = ref(false);
+const diagnosticsChanged = computed(() =>
+  diagnosticsUntil.value !== null && diagnosticsEnabled.value !== (diagnosticsUntil.value > 0)
+);
+let diagnosticsTimer: ReturnType<typeof setTimeout> | undefined;
+onUnmounted(() => clearTimeout(diagnosticsTimer));
+
+function syncStreamDiagnostics(settings: SystemSettings) {
+  clearTimeout(diagnosticsTimer);
+  const until = settings.openai_stream_diagnostics_until;
+  const now = settings.openai_stream_diagnostics_server_time;
+  if (typeof until !== "number" || typeof now !== "number") {
+    diagnosticsUntil.value = null;
+    diagnosticsEnabled.value = false;
+    return;
+  }
+  // The server enforces expiry. This timer only updates an open settings page.
+  diagnosticsEnabled.value = until > now;
+  diagnosticsUntil.value = diagnosticsEnabled.value ? until : 0;
+  if (diagnosticsEnabled.value) {
+    diagnosticsTimer = setTimeout(() => {
+      diagnosticsUntil.value = 0;
+      diagnosticsEnabled.value = false;
+    }, until - now);
+  }
+}
 const testingSmtp = ref(false);
 const sendingTestEmail = ref(false);
 const smtpPasswordManuallyEdited = ref(false);
@@ -10252,6 +10355,7 @@ const form = reactive<SettingsForm>({
   auto_connect_codex_group_id: 0,
   auto_connect_claude_group_id: 0,
   auto_connect_antigravity_group_id: 0,
+  auto_connect_dsh_group_id: 0,
   quick_import_gpt_group_ids: [],
   quick_import_text_model_id: "",
   user_account_block_duration_hours: DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS,
@@ -10457,6 +10561,7 @@ const form = reactive<SettingsForm>({
   openai_ws_new_account_default_mode: "off",
   gemini_image_response_read_max_mib: 200,
   openai_native_tpm_stream_recovery_enabled: true,
+  openai_responses_history_failover_enabled: false,
   enable_fingerprint_unification: true,
   enable_metadata_passthrough: false,
   enable_cch_signing: false,
@@ -10944,6 +11049,7 @@ const autoConnectGroupFields = computed(() => [
   { key: "quick_import_image_group_id", label: t("admin.settings.site.quickImportImageGroup"), platform: "image", testId: "quick-import-image-group" },
   { key: "auto_connect_claude_group_id", label: "Claude", platform: "anthropic", testId: "auto-connect-claude-group" },
   { key: "auto_connect_antigravity_group_id", label: "Antigravity", platform: "gemini", testId: "auto-connect-antigravity-group" },
+  { key: "auto_connect_dsh_group_id", label: "DeepSeek Harness (DSH)", platform: "dsh", testId: "auto-connect-dsh-group" },
 ] as const);
 type AutoConnectGroupField = (typeof autoConnectGroupFields.value)[number]["key"];
 const savedAutoConnectGroupIds = reactive<Record<AutoConnectGroupField, number>>({
@@ -10951,6 +11057,7 @@ const savedAutoConnectGroupIds = reactive<Record<AutoConnectGroupField, number>>
   quick_import_image_group_id: 0,
   auto_connect_claude_group_id: 0,
   auto_connect_antigravity_group_id: 0,
+  auto_connect_dsh_group_id: 0,
 });
 
 function setAutoConnectGroup(key: AutoConnectGroupField, value: string | number | boolean | null) {
@@ -10963,6 +11070,7 @@ function settingsGroupLabel(id: number) {
 
 const autoConnectGroupOptions = computed(() => Object.fromEntries(autoConnectGroupFields.value.map(field => {
   const candidates = eligibleGroups.value.filter(group => {
+    if (field.platform === "dsh") return supportsDSH(group);
     if (field.platform === "image") {
       return (group.platform === "openai" || group.platform === "composite") && group.allow_image_generation;
     }
@@ -10971,7 +11079,7 @@ const autoConnectGroupOptions = computed(() => Object.fromEntries(autoConnectGro
   const options = buildAdminGroupSelectOptions(candidates, group => ({ value: group.id, label: group.name, disabled: false }), t);
   const id = form[field.key] ?? 0;
   return [field.key, [
-    { value: 0, label: t("admin.settings.site.quickImportImageGroupUnset") },
+    { value: 0, label: t(field.platform === "dsh" ? "admin.settings.site.autoConnectDshUnset" : "admin.settings.site.quickImportImageGroupUnset") },
     ...(field.platform === "image" ? [{ value: -1, label: t("admin.settings.site.quickImportImageGroupNone") }] : []),
     ...options,
     ...(id > 0 && !candidates.some(group => group.id === id) ? [{
@@ -11607,12 +11715,19 @@ async function loadSettings() {
   loadFailed.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
+    syncStreamDiagnostics(settings);
     wsIngressConfig.value = settings.ws_ingress_config ?? null;
+    requestBodyFixes.value = settings.request_body_fixes ?? null;
     upstreamFailureRules.value = settings.upstream_failure_rules;
     autoUpstreamCooldown.value = settings.auto_upstream_cooldown ?? null;
     nativeTPMRecoverySupported.value =
       typeof settings.openai_native_tpm_stream_recovery_enabled === "boolean";
     nativeTPMRecoverySaveUnconfirmed.value = false;
+    historyFailoverSupported.value =
+      typeof settings.openai_responses_history_failover_enabled === "boolean";
+    historyFailoverSaveUnconfirmed.value = false;
+    form.openai_responses_history_failover_enabled =
+      settings.openai_responses_history_failover_enabled === true;
     if (nativeTPMRecoverySupported.value) {
       form.openai_native_tpm_stream_recovery_enabled =
         settings.openai_native_tpm_stream_recovery_enabled;
@@ -11638,7 +11753,9 @@ async function loadSettings() {
     if (form.partner_policy) form.partner_policy.settlement_hours ??= 24;
     partnerWasEnabled.value = settings.partner_policy?.enabled === true;
     for (const [key, value] of Object.entries(settings)) {
-      if (key === "ws_ingress_config" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" || key === "openai_native_tpm_stream_recovery_enabled") continue;
+      if (key === "ws_ingress_config" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||
+          key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled" ||
+          key === "openai_stream_diagnostics_until" || key === "openai_stream_diagnostics_server_time") continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
@@ -12278,6 +12395,12 @@ async function saveSettings() {
       ...(nativeTPMRecoverySupported.value
         ? { openai_native_tpm_stream_recovery_enabled: form.openai_native_tpm_stream_recovery_enabled }
         : {}),
+      ...(diagnosticsChanged.value
+        ? { openai_stream_diagnostics_enabled: diagnosticsEnabled.value }
+        : {}),
+      ...(historyFailoverSupported.value
+        ? { openai_responses_history_failover_enabled: form.openai_responses_history_failover_enabled }
+        : {}),
       enable_fingerprint_unification: form.enable_fingerprint_unification,
       enable_metadata_passthrough: form.enable_metadata_passthrough,
       enable_cch_signing: form.enable_cch_signing,
@@ -12476,6 +12599,14 @@ async function saveSettings() {
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
+    syncStreamDiagnostics(updated);
+    const diagnosticsUnconfirmed = payload.openai_stream_diagnostics_enabled !== undefined &&
+      (diagnosticsUntil.value === null || diagnosticsEnabled.value !== payload.openai_stream_diagnostics_enabled);
+    const savedHistoryFailover = updated.openai_responses_history_failover_enabled;
+    historyFailoverSaveUnconfirmed.value =
+      historyFailoverSupported.value && savedHistoryFailover !== payload.openai_responses_history_failover_enabled;
+    historyFailoverSupported.value = typeof savedHistoryFailover === "boolean";
+    form.openai_responses_history_failover_enabled = savedHistoryFailover === true;
     nativeTPMRecoverySupported.value =
       typeof updated.openai_native_tpm_stream_recovery_enabled === "boolean";
     nativeTPMRecoverySaveUnconfirmed.value = false;
@@ -12504,7 +12635,9 @@ async function saveSettings() {
     form.partner_policy = updated.partner_policy ?? form.partner_policy;
     partnerWasEnabled.value = updated.partner_policy?.enabled === true;
     for (const [key, value] of Object.entries(updated)) {
-      if (key === "ws_ingress_config" || key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" || key === "openai_native_tpm_stream_recovery_enabled") continue;
+      if (key === "ws_ingress_config" || key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||
+          key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled" ||
+          key === "openai_stream_diagnostics_until" || key === "openai_stream_diagnostics_server_time") continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
@@ -12589,7 +12722,11 @@ async function saveSettings() {
     // Refresh cached settings so sidebar/header update immediately
     await appStore.fetchPublicSettings(true);
     await adminSettingsStore.fetch(true);
-    if (wsOk) {
+    if (diagnosticsUnconfirmed) {
+      appStore.showError(t("admin.settings.diagnostics.unconfirmed"));
+    } else if (historyFailoverSaveUnconfirmed.value) {
+      appStore.showError(t("admin.settings.gatewayForwarding.openaiResponsesHistoryFailoverUnconfirmed"));
+    } else if (wsOk) {
       appStore.showSuccess(t("admin.settings.settingsSaved"));
     }
   } catch (error: unknown) {
@@ -12614,6 +12751,9 @@ async function saveSettings() {
     }
     if (nativeTPMRecoverySupported.value) {
       nativeTPMRecoverySaveUnconfirmed.value = true;
+    }
+    if (historyFailoverSupported.value) {
+      historyFailoverSaveUnconfirmed.value = true;
     }
     appStore.showError(
       extractApiErrorMessage(error, t("admin.settings.failedToSave")),

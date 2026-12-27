@@ -107,20 +107,20 @@ func paymentSiteMatches(ctx context.Context, o *dbent.PaymentOrder) bool {
 
 // No internal personal balance code is generated. The conditional order update
 // owns the credit; losing the lease or failing to credit rolls back both.
-func (s *PaymentService) fulfillPartnerOrder(ctx context.Context, o *dbent.PaymentOrder) error {
+func (s *PaymentService) fulfillPartnerOrder(ctx context.Context, o *dbent.PaymentOrder) (bool, error) {
 	if o.Status == OrderStatusCompleted {
-		return nil
+		return false, nil
 	}
 	if o.PaidAt == nil || (o.Status != OrderStatusPaid && o.Status != OrderStatusFailed && o.Status != OrderStatusRecharging) {
-		return infraerrors.BadRequest("INVALID_STATUS", "该订单尚未付款或已进入退款流程")
+		return false, infraerrors.BadRequest("INVALID_STATUS", "该订单尚未付款或已进入退款流程")
 	}
 	lease, err := s.acquirePaymentFulfillmentLease(ctx, o)
 	if err != nil || lease == nil {
-		return err
+		return false, err
 	}
 	if err = s.bookPartnerPayment(ctx, o, lease); err != nil {
 		s.markFailed(ctx, o.ID, lease, err)
-		return err
+		return false, err
 	}
 	if o.OrderType == PartnerCustomerOrder {
 		s.invalidateRefundBalanceCache(ctx, o.UserID)
@@ -128,7 +128,7 @@ func (s *PaymentService) fulfillPartnerOrder(ctx context.Context, o *dbent.Payme
 	s.writeAuditLog(ctx, o.ID, "PARTNER_PAYMENT_POSTED", "system", map[string]any{
 		"site_id": paidSiteID(o), "target": o.OrderType, "paid": o.PayAmount, "credited": o.Amount, "fee_rate": o.FeeRate,
 	})
-	return nil
+	return true, nil
 }
 
 func (s *PaymentService) bookPartnerPayment(ctx context.Context, o *dbent.PaymentOrder, lease *paymentFulfillmentLease) error {

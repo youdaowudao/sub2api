@@ -108,6 +108,27 @@ func geminiInflightEstimate(billing *service.BillingCacheService, model string, 
 	return req
 }
 
+// Native generateContent may produce several distinct searches. Reserve one
+// call for the tool, then bill only the actual distinct queries on completion.
+func geminiGenerateContentInflightEstimate(billing *service.BillingCacheService, model string, body []byte) service.InflightEstimateRequest {
+	req := geminiInflightEstimate(billing, model, body)
+	if !req.ImageEndpoint {
+		return req
+	}
+	tools := gjson.GetBytes(body, "tools")
+	if tools.IsArray() {
+		tools.ForEach(func(_, tool gjson.Result) bool {
+			if tool.Get("googleSearch").IsObject() || tool.Get("google_search").IsObject() {
+				req.GeminiGrounding = true
+				req.SearchCalls = 1
+				return false
+			}
+			return true
+		})
+	}
+	return req
+}
+
 func geminiCompatInflightEstimate(c *gin.Context, billing *service.BillingCacheService, group *service.Group, model string, body []byte) service.InflightEstimateRequest {
 	req := tokenInflightEstimate(model, body)
 	if billing == nil || !billing.InflightReservationEnabled() {

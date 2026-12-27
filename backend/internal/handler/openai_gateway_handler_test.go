@@ -2248,6 +2248,7 @@ type openAIResponsesWSUsageLogCase struct {
 	bridgeExpectedLogs         int
 	bridgeSlowClient           bool // The client sends its frame, then neither reads nor closes.
 	bridgeModeration           *service.ContentModerationService
+	opsLogger                  *service.OpsService
 	localPrewarmFirst          bool
 	directBridgeReferenceProbe bool
 	// secondTurnCloseExpected：第二个 turn 被拒（连接被 1008 关闭）。
@@ -3688,8 +3689,14 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	}
 	handlerDone := make(chan struct{})
 	directErrCh := make(chan error, 1)
-	router.GET(routePath, func(c *gin.Context) {
+	router.Use(func(c *gin.Context) {
 		defer close(handlerDone)
+		c.Next()
+	})
+	if tc.opsLogger != nil {
+		router.Use(OpsErrorLoggerMiddleware(tc.opsLogger))
+	}
+	router.GET(routePath, func(c *gin.Context) {
 		if !tc.directBridgeReferenceProbe {
 			h.ResponsesWebSocket(c)
 			return

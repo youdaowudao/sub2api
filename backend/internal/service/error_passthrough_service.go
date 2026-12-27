@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -58,6 +59,9 @@ type cachedPassthroughRule struct {
 }
 
 const maxBodyMatchLen = 8 << 10 // 8KB，错误信息不会在 8KB 之后才出现
+
+// This reserved keyword opts a rule into local Composite account selection errors.
+const compositeNoAvailableAccountsKeyword = "composite_no_available_accounts"
 
 // NewErrorPassthroughService 创建错误透传规则服务
 func NewErrorPassthroughService(
@@ -155,20 +159,28 @@ func (s *ErrorPassthroughService) Delete(ctx context.Context, id int64) error {
 // MatchRule 匹配透传规则
 // 返回第一个匹配的规则，如果没有匹配则返回 nil
 func (s *ErrorPassthroughService) MatchRule(platform string, statusCode int, body []byte) *model.ErrorPassthroughRule {
-	rules := s.getCachedRules()
+	return s.matchRule([]string{strings.ToLower(platform)}, statusCode, body, false)
+}
+
+func (s *ErrorPassthroughService) matchRule(platforms []string, statusCode int, body []byte, localComposite bool) *model.ErrorPassthroughRule {
+	return s.matchRules(s.getCachedRules(), platforms, statusCode, body, localComposite)
+}
+
+func (s *ErrorPassthroughService) matchRules(rules []*cachedPassthroughRule, platforms []string, statusCode int, body []byte, localComposite bool) *model.ErrorPassthroughRule {
 	if len(rules) == 0 {
 		return nil
 	}
 
-	lowerPlatform := strings.ToLower(platform)
 	var bodyLower string // 延迟初始化，只在需要关键词匹配时计算
 	var bodyLowerDone bool
 
 	for _, rule := range rules {
-		if !rule.Enabled {
+		if !rule.Enabled || slices.Contains(rule.lowerKeywords, compositeNoAvailableAccountsKeyword) != localComposite {
 			continue
 		}
-		if !s.platformMatchesCached(rule, lowerPlatform) {
+		if len(rule.lowerPlatforms) > 0 && !slices.ContainsFunc(platforms, func(platform string) bool {
+			return s.platformMatchesCached(rule, platform)
+		}) {
 			continue
 		}
 		if s.ruleMatchesOptimized(rule, statusCode, body, &bodyLower, &bodyLowerDone) {
@@ -179,12 +191,16 @@ func (s *ErrorPassthroughService) MatchRule(platform string, statusCode int, bod
 	return nil
 }
 
-// getCachedRules 获取缓存的规则列表（按优先级排序）
-func (s *ErrorPassthroughService) getCachedRules() []*cachedPassthroughRule {
+// The published snapshot is immutable. Nil means cold. An empty slice
+// indicates a successful read with no configured rules.
+func (s *ErrorPassthroughService) localRules() []*cachedPassthroughRule {
 	s.localCacheMu.RLock()
-	rules := s.localCache
-	s.localCacheMu.RUnlock()
+	defer s.localCacheMu.RUnlock()
+	return s.localCache
+}
 
+func (s *ErrorPassthroughService) getCachedRules() []*cachedPassthroughRule {
+	rules := s.localRules()
 	if rules != nil {
 		return rules
 	}

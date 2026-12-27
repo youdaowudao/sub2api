@@ -870,6 +870,7 @@ http	PUT	/api/v1/admin/settings/registration-ip-blacklist	admin.(*SettingHandler
 http	PUT	/api/v1/admin/settings/stream-timeout	admin.(*SettingHandler).UpdateStreamTimeoutSettings-fm	主站	管理后台
 http	PUT	/api/v1/admin/settings/video-price-warning	admin.(*SettingHandler).UpdateVideoPriceWarning-fm	主站	管理后台
 http	PUT	/api/v1/admin/settings/web-search-emulation	admin.(*SettingHandler).UpdateWebSearchEmulationConfig-fm	主站	管理后台
+http	PUT	/api/v1/admin/settings/request-body-fixes	admin.(*SettingHandler).UpdateRequestBodyFix-fm	主站	管理后台
 http	PUT	/api/v1/admin/settings/ws-ingress	admin.(*SettingHandler).UpdateWSIngressSettings-fm	主站	管理后台
 http	PUT	/api/v1/admin/tls-fingerprint-profiles/:id	admin.(*TLSFingerprintProfileHandler).Update-fm	主站	管理后台
 http	PUT	/api/v1/admin/user-attributes/:id	admin.(*UserAttributeHandler).UpdateDefinition-fm	主站	管理后台
@@ -1473,6 +1474,7 @@ mcp	PUT	/api/v1/admin/settings/registration-ip-blacklist	admin.(*SettingHandler)
 mcp	PUT	/api/v1/admin/settings/stream-timeout	admin.(*SettingHandler).UpdateStreamTimeoutSettings-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/settings/video-price-warning	admin.(*SettingHandler).UpdateVideoPriceWarning-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/settings/web-search-emulation	admin.(*SettingHandler).UpdateWebSearchEmulationConfig-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	PUT	/api/v1/admin/settings/request-body-fixes	admin.(*SettingHandler).UpdateRequestBodyFix-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/settings/ws-ingress	admin.(*SettingHandler).UpdateWSIngressSettings-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/tls-fingerprint-profiles/:id	admin.(*TLSFingerprintProfileHandler).Update-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/user-attributes/:id	admin.(*UserAttributeHandler).UpdateDefinition-fm	主站	分站不开 MCP；和网页同一个接口

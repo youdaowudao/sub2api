@@ -23,7 +23,7 @@
       <button v-else-if="'qr' in tip && contact?.qr" type="button" class="flex-none text-primary-600 hover:underline" data-testid="quick-start-tip-action" @click="showQr = true">{{ contact.scanText }} →</button>
       <a v-else-if="'qr' in tip && contact?.link" :href="contact.link" target="_blank" rel="noopener noreferrer" data-testid="quick-start-tip-action">{{ contact.label }} →</a>
     </p>
-    <button type="button" class="ml-auto inline-flex items-center gap-1 text-sm text-primary-600 dark:text-primary-400" data-testid="quick-start-expand" @click="expanded = true">
+    <button type="button" class="ml-auto inline-flex items-center gap-1 text-sm text-primary-600 dark:text-primary-400" v-if="!hasUsage" data-testid="quick-start-expand" @click="manuallyCollapsed = false">
       {{ t('dashboard.quickStart.expand') }}<Icon name="chevronDown" size="sm" />
     </button>
     <QqGroupDialog v-if="contact?.qr" :brand="brand" :show="showQr" @close="showQr = false" />
@@ -41,7 +41,7 @@
       <button v-if="contact?.help" type="button" class="header-help ml-auto hidden lg:inline-flex" data-testid="quick-start-header-help" @click="openContact">
         {{ contact.help }}
       </button>
-      <button type="button" class="ml-4 max-sm:ml-auto flex-none text-sm text-gray-500 hover:text-gray-700 dark:text-dark-400 dark:hover:text-dark-200" data-testid="quick-start-collapse" @click="expanded = false">
+      <button type="button" class="ml-4 max-sm:ml-auto flex-none text-sm text-gray-500 hover:text-gray-700 dark:text-dark-400 dark:hover:text-dark-200" data-testid="quick-start-collapse" @click="manuallyCollapsed = true">
         {{ t('dashboard.quickStart.collapse') }}
       </button>
     </div>
@@ -225,7 +225,6 @@ import chooseModelImage from '@/assets/quick-start/choose-model.png'
 const props = defineProps<{
   accountId?: number
   statsAccountId?: number
-  accountCreatedAt?: string
   totalApiKeys: number
   totalRequests: number
   balance: number
@@ -256,16 +255,10 @@ const hasUsage = useQuickImportUsage(accountId, computed(() => (
   (props.statsAccountId === props.accountId && props.totalRequests > 0) || hasUsedQuickImportKey(keys.value, accountId.value)
 )))
 
-/** 注册满 24 小时且已有使用记录时默认收起，避免首次使用成功后立刻隐藏指引。 */
-const canAutoCollapse = computed(() => hasUsage.value &&
-  Date.now() - Date.parse(props.accountCreatedAt ?? '') >= 24 * 60 * 60 * 1000
-)
-const manualExpanded = ref<boolean | null>(null)
-const expanded = computed({
-  get: () => manualExpanded.value ?? !canAutoCollapse.value,
-  set: (value: boolean) => { manualExpanded.value = value }
-})
-watch(accountId, () => { manualExpanded.value = null })
+// 一旦确认当前账号有用量，立即收起引导。手动开合只适用于尚未使用的账号。
+const manuallyCollapsed = ref(false)
+const expanded = computed(() => !hasUsage.value && !manuallyCollapsed.value)
+watch(accountId, () => { manuallyCollapsed.value = false })
 watch(expanded, (value) => { if (!value) showConnectPictures.value = false })
 
 // 看图教程仅在本次查看时展开。整块快速开始离开视口后再收起，避免阅读图片时提前关闭。

@@ -3,6 +3,7 @@ import { userGroupsAPI, type AutoConnectGroup } from '@/api/groups'
 import { keysAPI } from '@/api/keys'
 import type { ApiKey } from '@/types'
 import { readGroupKeyPage, withGroupLock, type CanvasKeyContext, type KeyPage } from '@/features/canvas/key'
+import { supportsDSH } from '@/utils/groupDisplay'
 import { siteImportApps, type ImportApp } from './config'
 import { isFullKey, isImportableKey, isImportNetworkError } from './quickKey'
 import type { ConnectRequest } from './autoConnectRequest'
@@ -13,7 +14,7 @@ type Item =
   | { app: string; key: string; name: string; notice?: string }
   | { app: string; error: 'NO_GROUP' | 'NO_KEY' | 'CREATE_FAILED' | 'OFFLINE' | 'UNSUPPORTED' }
 type Session = Omit<CanvasKeyContext, 'groupId'>
-const supportedApps: readonly ImportApp[] = ['codex', 'image', 'claude', 'antigravity']
+const supportedApps: readonly ImportApp[] = ['codex', 'image', 'claude', 'antigravity', 'dsh']
 
 // The API orders by created_at DESC, id DESC. Only an exhaustive, valid search permits creation.
 async function latest(ctx: CanvasKeyContext, group: AutoConnectGroup, purpose?: ApiKey['assistant_app']) {
@@ -79,7 +80,9 @@ export async function handoff(req: ConnectRequest, session: Session, balance?: n
     const entry = await keysAPI.getById(selected.id, { signal: session.signal, sessionGuard: isCurrent }, selected.group)
     if (!isCurrent(getAuthToken()) || entry.user_id !== session.accountId || entry.id !== selected.id ||
         entry.group_id !== selected.group || entry.group?.id !== selected.group ||
-        !siteImportApps(entry.group).includes(selected.app) || !isImportableKey(entry) || !isFullKey(entry.key)) {
+        (selected.app === 'dsh'
+          ? req.site_id !== 'main' || entry.group.status !== 'active' || !supportsDSH(entry.group)
+          : !siteImportApps(entry.group).includes(selected.app)) || !isImportableKey(entry) || !isFullKey(entry.key)) {
       throw Error('SELECTION_CHANGED')
     }
     const item = { app: selected.app, key: entry.key, name: (entry.name || entry.group.name).slice(0, 100),
@@ -98,6 +101,7 @@ export async function handoff(req: ConnectRequest, session: Session, balance?: n
     if (!groups || typeof groups !== 'object' || Array.isArray(groups)) return { app, error: 'OFFLINE' }
     try {
       const group = groups[app as ImportApp]
+      if (group === undefined && app === 'dsh') return { app, error: 'UNSUPPORTED' }
       if (group === null) return { app, error: 'NO_GROUP' }
       if (!group || !Number.isSafeInteger(group.id) || group.id <= 0 || !group.name || !group.platform) return { app, error: 'OFFLINE' }
       // v1 and v2 differ on the wire, but the persisted use is the same.

@@ -375,6 +375,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.AutoConnectAntigravityGroupID != after.AutoConnectAntigravityGroupID {
 		changed = append(changed, service.SettingKeyAutoConnectAntigravityGroupID)
 	}
+	if before.AutoConnectDSHGroupID != after.AutoConnectDSHGroupID {
+		changed = append(changed, service.SettingKeyAutoConnectDSHGroupID)
+	}
 	if !reflect.DeepEqual(before.QuickImportGPTGroupIDs, after.QuickImportGPTGroupIDs) {
 		changed = append(changed, service.SettingKeyQuickImportGPTGroupIDs)
 	}
@@ -497,6 +500,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.GeminiImageResponseReadMaxMiB != after.GeminiImageResponseReadMaxMiB {
 		changed = append(changed, service.SettingKeyGeminiImageResponseReadMaxMiB)
+	}
+	if before.OpenAIStreamDiagnosticsUntil != after.OpenAIStreamDiagnosticsUntil {
+		changed = append(changed, service.SettingKeyOpenAIStreamDiagnosticsUntil)
+	}
+	if before.OpenAIResponsesHistoryFailoverEnabled != after.OpenAIResponsesHistoryFailoverEnabled {
+		changed = append(changed, service.SettingKeyOpenAIResponsesHistoryFailoverEnabled)
 	}
 	if before.OpenAINativeTPMStreamRecoveryEnabled != after.OpenAINativeTPMStreamRecoveryEnabled {
 		changed = append(changed, service.SettingKeyOpenAINativeTPMStreamRecoveryEnabled)

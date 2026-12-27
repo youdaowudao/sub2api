@@ -176,6 +176,7 @@ type SystemSettings struct {
 	AutoConnectCodexGroupID       int64 `json:"auto_connect_codex_group_id"`
 	AutoConnectClaudeGroupID      int64 `json:"auto_connect_claude_group_id"`
 	AutoConnectAntigravityGroupID int64 `json:"auto_connect_antigravity_group_id"`
+	AutoConnectDSHGroupID         int64 `json:"auto_connect_dsh_group_id"`
 
 	PurchaseSubscriptionEnabled bool             `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL     string           `json:"purchase_subscription_url"`
@@ -226,6 +227,9 @@ type SystemSettings struct {
 	OpenAIWSNewAccountDefaultMode          string `json:"openai_ws_new_account_default_mode"`
 	GeminiImageResponseReadMaxMiB          int    `json:"gemini_image_response_read_max_mib"`
 	OpenAINativeTPMStreamRecoveryEnabled   bool   `json:"openai_native_tpm_stream_recovery_enabled"`
+	OpenAIResponsesHistoryFailoverEnabled  bool   `json:"openai_responses_history_failover_enabled"`
+	OpenAIStreamDiagnosticsUntil           int64  `json:"openai_stream_diagnostics_until"`
+	OpenAIStreamDiagnosticsServerTime      int64  `json:"openai_stream_diagnostics_server_time"`
 	EnableFingerprintUnification           bool   `json:"enable_fingerprint_unification"`
 	EnableMetadataPassthrough              bool   `json:"enable_metadata_passthrough"`
 	EnableCCHSigning                       bool   `json:"enable_cch_signing"`

@@ -122,6 +122,10 @@ func (s *SettingService) writeSystemSettings(ctx context.Context, updates map[st
 	if raw, ok := updates[SettingKeyPartnerPolicy]; ok {
 		notifyPartnerPolicy(ParsePartnerPolicy(raw))
 	}
+	if value, ok := updates[SettingKeyOpenAIResponsesHistoryFailoverEnabled]; ok {
+		publishResponsesHistoryFailover(value == "true", nil)
+	}
+	publishStreamDiagnosticsWrite(updates)
 	s.publishForwardedIPValues(updates)
 	return nil
 }
@@ -446,6 +450,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyAutoConnectCodexGroupID] = strconv.FormatInt(settings.AutoConnectCodexGroupID, 10)
 	updates[SettingKeyAutoConnectClaudeGroupID] = strconv.FormatInt(settings.AutoConnectClaudeGroupID, 10)
 	updates[SettingKeyAutoConnectAntigravityGroupID] = strconv.FormatInt(settings.AutoConnectAntigravityGroupID, 10)
+	updates[SettingKeyAutoConnectDSHGroupID] = strconv.FormatInt(settings.AutoConnectDSHGroupID, 10)
 	if hours := settings.UserAccountBlockDurationHours; hours != nil {
 		if !ValidUserAccountBlockDuration(*hours) {
 			return nil, ErrUserAccountBlockInvalidDuration
@@ -596,6 +601,10 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	}
 	updates[SettingKeyGeminiImageResponseReadMaxMiB] = strconv.Itoa(settings.GeminiImageResponseReadMaxMiB)
 	updates[SettingKeyOpenAINativeTPMStreamRecoveryEnabled] = strconv.FormatBool(settings.OpenAINativeTPMStreamRecoveryEnabled)
+	if settings.writeStreamDiagnostics {
+		updates[SettingKeyOpenAIStreamDiagnosticsUntil] = strconv.FormatInt(settings.OpenAIStreamDiagnosticsUntil, 10)
+	}
+	updates[SettingKeyOpenAIResponsesHistoryFailoverEnabled] = strconv.FormatBool(settings.OpenAIResponsesHistoryFailoverEnabled)
 	updates[SettingKeyEnableFingerprintUnification] = strconv.FormatBool(settings.EnableFingerprintUnification)
 	updates[SettingKeyEnableMetadataPassthrough] = strconv.FormatBool(settings.EnableMetadataPassthrough)
 	updates[SettingKeyEnableCCHSigning] = strconv.FormatBool(settings.EnableCCHSigning)
