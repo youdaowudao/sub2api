@@ -239,7 +239,7 @@ const keys = ref<ApiKey[]>([])
 const brand = computed(() => appStore.cachedPublicSettings?.site_brand)
 const { contact, copyNumber } = useSiteContact(() => brand.value)
 const guide = computed(() => siteGuide(appStore.cachedPublicSettings))
-const helperCommand = computed(() => appStore.cachedPublicSettings?.partner_preview_only ? null : helperInstallCommand(appStore.cachedPublicSettings?.helper_script))
+const helperCommand = computed(() => appStore.cachedPublicSettings?.partner_preview_only ? '' : helperInstallCommand(appStore.cachedPublicSettings?.helper_script))
 const tip = computed(() => {
   const tips = appStore.cachedPublicSettings?.partner_customer
     ? quickStartTips.filter(item => !('to' in item))
@@ -319,6 +319,7 @@ const os: Os = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navig
 const { copied: helperCommandCopied, copyToClipboard: copyHelperText } = useClipboard()
 
 async function copyHelperCommand() {
+  if (!helperCommand.value) return
   await copyHelperText(helperCommand.value, t('dashboard.quickStart.step3HelperCopied'))
 }
 
