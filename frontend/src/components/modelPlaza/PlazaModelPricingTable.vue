@@ -24,7 +24,7 @@
           <th colspan="3" class="pz-bg pt-2 text-center">
             <div class="pz-title border-b pb-2 font-semibold">
               {{ t('modelPlaza.table.paidPrice') }}
-              <span class="pz-unit ml-1 normal-case font-normal">{{ paidUnit }}</span>
+              <span v-if="hasTokenPrices" class="pz-unit ml-1 normal-case font-normal">{{ paidUnit }}</span>
             </div>
           </th>
           <th
@@ -46,9 +46,12 @@
         <tr
           class="border-b border-gray-200 text-left text-[11px] font-medium uppercase leading-4 tracking-wide text-gray-400 dark:border-dark-700 dark:text-dark-500"
         >
-          <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.input') }}</th>
-          <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.output') }}</th>
-          <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.cache') }}</th>
+          <th v-if="!hasTokenPrices" colspan="3" class="pz-bg"></th>
+          <template v-else>
+            <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.input') }}</th>
+            <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.output') }}</th>
+            <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.cache') }}</th>
+          </template>
           <th class="border-l border-gray-100 px-3 py-2 font-medium dark:border-dark-700/60">
             {{ t('modelPlaza.table.input') }}
           </th>
@@ -76,6 +79,9 @@
                 >
                   <Icon name="copy" size="sm" aria-hidden="true" />
                 </button>
+              </span>
+              <span v-if="m.endpoint" class="text-xs text-gray-500 dark:text-dark-300">
+                {{ t('modelPlaza.table.endpoints.' + m.endpoint) }}
               </span>
               <!-- 时段徽章紧跟模型名,其余徽章排在后面,空间不足时先换行的是它们 -->
               <span
@@ -158,6 +164,9 @@
           </td>
 
           <!-- token 计费:输入 / 输出 / 缓存(写/读),有阶梯时每档一行;档位标签只放输入列,其余列按行对齐 -->
+          <td v-else-if="m.endpoint === 'count_tokens'" colspan="3" class="pz-cell px-3 py-2.5 text-sm text-gray-500">
+            {{ t('modelPlaza.table.noCharge') }}
+          </td>
           <td v-else-if="!m.pricing" colspan="3" class="pz-cell px-3 py-2.5 text-sm text-gray-500">
             {{ t('modelPlaza.table.pricePending') }}
           </td>
@@ -426,6 +435,7 @@ const { copyToClipboard } = useClipboard()
 /** 实付分区只从平台拿一个主色,浅底/标题/下划线全部由 scoped CSS 用 color-mix 派生。 */
 const accentStyle = computed(() => ({ '--plaza-accent': platformAccentColor(props.accentPlatform ?? props.platform ?? '') }))
 
+const hasTokenPrices = computed(() => props.models.some(m => m.pricing && billingMode(m) === BILLING_MODE_TOKEN))
 const paidUnit = computed(() => paidCurrency(t('modelPlaza.table.unitPerMillion')))
 function paidCurrency(formatted: string): string {
   return props.domestic ? formatted.replace('$', '¥') : formatted
@@ -541,11 +551,11 @@ interface PlazaRow {
 
 const rows = computed<PlazaRow[]>(() =>
   sortedModels.value.flatMap((m) => {
-    const base: PlazaRow = { model: m, period: null, key: `${m.platform}:${m.name}` }
+    const base: PlazaRow = { model: m, period: null, key: JSON.stringify([m.platform, m.name, m.endpoint]) }
     const periodRows = timePeriods(m).map<PlazaRow>((p, idx) => ({
       model: m,
       period: p,
-      key: `${m.platform}:${m.name}:${idx}`
+      key: JSON.stringify([m.platform, m.name, m.endpoint, idx])
     }))
     return [base, ...periodRows]
   })

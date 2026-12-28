@@ -873,7 +873,8 @@ export default {
       subscription: '订阅'
     },
     detail: {
-      noModels: '该分组暂未配置模型',
+      noModels: '该分组暂无公开模型',
+      catalogUnavailable: '暂时无法获取该分组的实时模型列表',
       noPricing: '未配置定价',
       peakNote: '高峰时段 {window} 计费倍率 ×{multiplier}',
       longContextDisabledNote: '该分组未启用长上下文阶梯计费，超阈值请求仍按基础档计费，官方阶梯仅供参考'
@@ -929,9 +930,19 @@ export default {
       timePricingRowHintPeak: '；本行价格未含高峰倍率，与高峰时段 {window} 重叠的部分实付再乘 ×{multiplier}',
       timePricingWeekdays: '工作日',
       timePricingRateHint: '生效倍率 {rate} × 时段倍率 {multiplier}',
+      endpoints: {
+        images: '图片接口',
+        chat_completions: '对话补全',
+        responses: 'Responses',
+        messages: 'Messages',
+        gemini: 'Gemini',
+        embeddings: '向量',
+        count_tokens: 'Token 计数',
+      },
+      noCharge: '不计费',
       pricePending: '售价待核对',
       paidPrice: '实付价格(折后)',
-      officialPrice: '官方价格',
+      officialPrice: '官方参考价',
       rate: '折扣倍率',
       unitPerMillion: '$ / 1M token',
       perUnitRequest: '/ 次',

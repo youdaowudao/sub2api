@@ -244,3 +244,89 @@ func allowlistSourcePatternAllowsModel(patterns []string, model string) bool {
 	}
 	return false
 }
+
+// DefaultModelIDsForPlatform is the platform catalogue used by the public
+// listing. Keep the admin picker and gateway on the same underlying IDs.
+func DefaultModelIDsForPlatform(platform string) []string {
+	return defaultModelsListCandidateIDs(platform)
+}
+
+// ModelListingSource preserves an authoritative empty OpenAI selection and
+// expands Anthropic allowlists against both declared and default names.
+func ModelListingSource(platform string, available, defaults []string) []string {
+	if platform == PlatformOpenAI && available != nil {
+		return available
+	}
+	if len(available) == 0 {
+		return defaults
+	}
+	if platform == PlatformAnthropic {
+		return mergePublicModelIDs(available, defaults)
+	}
+	return available
+}
+
+// PublicGroupModelIDs is the ordinary /v1/models selection. The caller owns
+// account retrieval and supplies the long-context expansion from that source.
+// The second result tells the gateway when to retain native default metadata.
+func PublicGroupModelIDs(group *Group, platform string, available []string, filter ChannelModelFilter, expand func([]string) []string) ([]string, bool) {
+	allowlisted := group != nil && group.ModelAllowlistEnabled()
+	defaults := len(available) == 0 && (platform != PlatformOpenAI || available == nil)
+	if defaults {
+		// The ordinary Antigravity /v1/models fallback uses Claude metadata.
+		// Its explicit allowlist and dedicated /antigravity/models use the
+		// Antigravity catalogue instead.
+		if platform == PlatformAntigravity && !allowlisted {
+			available = claude.DefaultModelIDs()
+		} else {
+			available = DefaultModelIDsForPlatform(platform)
+		}
+	} else if allowlisted && platform == PlatformAnthropic {
+		available = ModelListingSource(platform, available, DefaultModelIDsForPlatform(platform))
+	}
+	if platform == PlatformAnthropic {
+		expanded := expand(available)
+		defaults = defaults && len(expanded) == len(available)
+		available = expanded
+	}
+	if allowlisted {
+		available = group.ModelAllowlist.FilterForListing(available)
+	}
+	return filter.FilterIDs(available), defaults && !allowlisted
+}
+
+// CompositePublicModelIDs unions the per-platform listings and explicit routes.
+// A platform without accounts cannot contribute a default catalogue.
+func CompositePublicModelIDs(platforms map[string]struct{}, routes []string, includeSystemOne bool, list func(string) []string) []string {
+	var sets [][]string
+	for _, platform := range domain.CompositePrecedencePlatformIDs() {
+		if platform == PlatformTypeSafe && !includeSystemOne {
+			continue
+		}
+		ids := list(platform)
+		if len(ids) == 0 && (platform != PlatformOpenAI || ids == nil) {
+			if _, ok := platforms[platform]; ok && !IsMultiProtocolAPIKeyProvider(platform) {
+				ids = DefaultModelIDsForPlatform(platform)
+			}
+		}
+		sets = append(sets, ids)
+	}
+	return mergePublicModelIDs(append(sets, routes)...)
+}
+
+// mergePublicModelIDs preserves the first occurrence of each exact public ID.
+func mergePublicModelIDs(sets ...[]string) []string {
+	seen := make(map[string]struct{})
+	var result []string
+	for _, ids := range sets {
+		for _, id := range ids {
+			id = strings.TrimSpace(id)
+			if _, ok := seen[id]; ok || id == "" {
+				continue
+			}
+			seen[id] = struct{}{}
+			result = append(result, id)
+		}
+	}
+	return result
+}
