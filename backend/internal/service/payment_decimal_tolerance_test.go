@@ -8,10 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func paymentAmountToleranceForCurrency(currency string) float64 {
-	return paymentAmountToleranceDecimalForCurrency(currency).InexactFloat64()
-}
-
 func TestPaymentAmountDiffExceedsTolerance_IEEE754OneCentBoundaries(t *testing.T) {
 	t.Parallel()
 

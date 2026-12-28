@@ -230,10 +230,6 @@ func (m *openAIWSPassthroughUsageMeta) initFromFirstFrame(policyOutput []byte, m
 	m.storeTurnModels(m.sessionRequestModel, policyOutput)
 }
 
-func (m *openAIWSPassthroughUsageMeta) captureRequestedReasoningEffort(originalBody []byte, effectiveTargetModel string, clientModelCandidates ...string) {
-	m.captureRequestedReasoningEffortWithMemory(nil, originalBody, effectiveTargetModel, clientModelCandidates...)
-}
-
 func (m *openAIWSPassthroughUsageMeta) captureRequestedReasoningEffortWithMemory(mem *wsMaterializer, originalBody []byte, effectiveTargetModel string, clientModelCandidates ...string) {
 	if m == nil {
 		return

@@ -26,7 +26,7 @@ func TestWSPassthroughUsageMeta_InitFromFirstFrame_LegacyMax(t *testing.T) {
 
 	meta := newOpenAIWSPassthroughUsageMeta("gpt-5.4", body)
 	meta.initFromFirstFrame(body, "gpt-5.4")
-	meta.captureRequestedReasoningEffort(body, "gpt-5.4")
+	meta.captureRequestedReasoningEffortWithMemory(nil, body, "gpt-5.4")
 
 	got := meta.reasoningEffort.Load()
 	require.NotNil(t, got)
@@ -56,7 +56,7 @@ func TestWSPassthroughUsageMeta_GPT63PersistentAndDowngradedAlias(t *testing.T) 
 
 	meta := newOpenAIWSPassthroughUsageMeta("public", original)
 	meta.initFromFirstFrame(downgraded, "gpt-6.3-astra")
-	meta.captureRequestedReasoningEffort(original, "gpt-6.3-astra")
+	meta.captureRequestedReasoningEffortWithMemory(nil, original, "gpt-6.3-astra")
 
 	require.NotNil(t, meta.requestedReasoningEffort.Load())
 	require.Equal(t, "persistent", *meta.requestedReasoningEffort.Load())
@@ -65,7 +65,7 @@ func TestWSPassthroughUsageMeta_GPT63PersistentAndDowngradedAlias(t *testing.T) 
 
 	// Unbounded follow-up turn omitting model with experimental.persistent
 	followUp := []byte(`{"type":"response.create","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`)
-	meta.captureRequestedReasoningEffort(followUp, "gpt-6.3-astra", "public")
+	meta.captureRequestedReasoningEffortWithMemory(nil, followUp, "gpt-6.3-astra", "public")
 	meta.updateFromResponseCreate(followUp, "gpt-6.3-astra", "public")
 
 	require.NotNil(t, meta.requestedReasoningEffort.Load())
@@ -75,7 +75,7 @@ func TestWSPassthroughUsageMeta_GPT63PersistentAndDowngradedAlias(t *testing.T) 
 
 	// Follow-up turn without explicit effort mapped to suffix model must NOT leak admin suffix into requested effort.
 	plainFollowUp := []byte(`{"type":"response.create","model":"public","input":"hi"}`)
-	meta.captureRequestedReasoningEffort(plainFollowUp, "gpt-5.4-max", "public")
+	meta.captureRequestedReasoningEffortWithMemory(nil, plainFollowUp, "gpt-5.4-max", "public")
 	require.Nil(t, meta.requestedReasoningEffort.Load())
 }
 
@@ -87,7 +87,7 @@ func TestWSPassthroughRequestedEffortBudget(t *testing.T) {
 	require.NoError(t, err)
 	defer releaseWS()
 	meta := newOpenAIWSPassthroughUsageMeta("public", nil)
-	meta.captureRequestedReasoningEffort([]byte(`{"reasoning":{"effort":"high"}}`), "gpt-5.4")
+	meta.captureRequestedReasoningEffortWithMemory(nil, []byte(`{"reasoning":{"effort":"high"}}`), "gpt-5.4")
 	baseline := budget.Snapshot().WSUsed
 	require.True(t, budget.SetLimits(16<<20, 12<<20, baseline+1024, 8<<20))
 	mem := newWSMaterializer(ctx)

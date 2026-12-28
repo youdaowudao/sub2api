@@ -338,7 +338,8 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	if account.Platform == PlatformOpenAI || IsCNProvider(account.Platform) {
 		var hit effortHit
 		var policyErr error
-		policyBody, changed := responsesBody, false
+		var policyBody []byte
+		var changed bool
 		if account.Platform == PlatformOpenAI {
 			policyBody, changed, hit, policyErr = applyMessagesEffort(ctx, c, account, body, responsesBody, upstreamModel, "reasoning.effort")
 			if hit.to != "" {

@@ -106,7 +106,8 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	if account.Platform == PlatformOpenAI || IsCNProvider(account.Platform) {
 		var hit effortHit
 		var policyErr error
-		policyBody, changed := chatBody, false
+		var policyBody []byte
+		var changed bool
 		if account.Platform == PlatformOpenAI {
 			policyBody, changed, hit, policyErr = applyMessagesEffort(ctx, c, account, body, chatBody, upstreamModel, "reasoning_effort")
 			if hit.to != "" {

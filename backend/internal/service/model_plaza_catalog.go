@@ -424,7 +424,7 @@ func (s *ModelPlazaService) plazaMediaCard(g *Group, key plazaBillingKey, rate *
 			}
 			dedicated := endpoint == CompositeRouteEndpointImages || (endpoint == "" && IsGPTImageGenerationModel(native)) ||
 				((platform == PlatformGemini || platform == PlatformAntigravity) && key.image)
-			if !fixed && !(g.ImageCountBilling && dedicated) {
+			if !fixed && (!g.ImageCountBilling || !dedicated) {
 				return nil
 			}
 			if fixed && g.ImagePrice1K == nil && g.ImagePrice2K == nil && g.ImagePrice4K == nil && g.ImagePrice8K == nil {
