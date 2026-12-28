@@ -3,6 +3,7 @@
 package service
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +12,10 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // TestResponsesPreOutputFailedAfterKeepaliveEmitsSSEForPassthroughRule verifies
@@ -97,4 +100,49 @@ func TestPassthroughEOFResponseFailedSynthesisStopsKeepaliveBeforeWrite(t *testi
 	body := rec.Body.String()
 	require.Contains(t, body, ":")
 	require.Equal(t, 1, countSSEEventFrames(body, "response.failed"), "body: %q", body)
+}
+
+func TestResponsesGatewayQueueHeartbeatPreservesCommittedFailure(t *testing.T) {
+	for _, passthrough := range []bool{false, true} {
+		t.Run(map[bool]string{false: "native", true: "passthrough"}[passthrough], func(t *testing.T) {
+			c, rec := newKeepaliveForwardContext()
+			rule := newNonFailoverPassthroughRule(http.StatusBadRequest, "input exceeds the context window", http.StatusBadRequest, "")
+			rule.Platforms = []string{PlatformOpenAI}
+			rule.PassthroughBody = true
+			rule.CustomMessage = nil
+			rules := &ErrorPassthroughService{}
+			rules.setLocalCache([]*model.ErrorPassthroughRule{rule})
+			BindErrorPassthroughService(c, rules)
+			c.Header("Content-Type", "text/event-stream")
+			n, err := c.Writer.WriteString(queueHeartbeatFrame)
+			require.NoError(t, err)
+			RecordGatewayQueueHeartbeat(c, n)
+			require.False(t, openAIHTTPStreamRecoveryOutputStarted(c, &Account{Platform: PlatformOpenAI}, false))
+			require.True(t, openAIStreamClientOutputStarted(c, false))
+			stream := recoveryCreatedFrame + "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"invalid_request_error\",\"message\":\"Your input exceeds the context window of this model.\"}}}\n\n"
+			_, err = runRecoveryHTTPStream(newKeepaliveForwardService(0), c, &Account{ID: 1, Platform: PlatformOpenAI}, io.NopCloser(strings.NewReader(stream)), passthrough)
+			require.Error(t, err)
+			var failover *UpstreamFailoverError
+			require.False(t, errors.As(err, &failover))
+			val, ok := c.Get(OpsUpstreamErrorsKey)
+			require.True(t, ok)
+			events, ok := val.([]*OpsUpstreamErrorEvent)
+			require.True(t, ok)
+			require.NotEmpty(t, events)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Contains(t, rec.Header().Get("Content-Type"), "text/event-stream")
+			require.Contains(t, rec.Body.String(), "response.failed")
+			require.Equal(t, 1, strings.Count(rec.Body.String(), `"type":"response.failed"`))
+			require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.failed\n"))
+			require.Contains(t, rec.Body.String(), `"code":"context_length_exceeded"`)
+			require.Equal(t, "stream_failed", events[len(events)-1].Kind)
+			for _, line := range strings.Split(rec.Body.String(), "\n") {
+				require.False(t, strings.HasPrefix(line, "{"), "bare JSON in SSE: %q", line)
+				if data, ok := extractOpenAISSEDataLine(line); ok {
+					require.True(t, gjson.Valid(data), "invalid SSE data: %q", data)
+				}
+			}
+		})
+	}
 }

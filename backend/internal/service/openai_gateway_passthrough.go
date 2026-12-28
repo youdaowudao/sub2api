@@ -1452,7 +1452,9 @@ func openAIStreamClientOutputStarted(c *gin.Context, localStarted bool) bool {
 	// compact keepalive comments commit the HTTP response as 200, but they are
 	// not semantic model output and therefore must not block a safe retry.
 	// Without a compact keepalive this is equivalent to checking Writer.Size().
-	return OpenAICompactKeepaliveAdjustedWrittenSize(c) >= 0
+	// A queue heartbeat commits the downstream protocol for terminal errors,
+	// even though native pre-output recovery can still switch accounts.
+	return c.GetInt(GatewayStreamHeartbeatBytesKey) > 0 || OpenAICompactKeepaliveAdjustedWrittenSize(c) >= 0
 }
 
 // Queue pings emitted by the gateway are already included in stream keepalive
@@ -2950,7 +2952,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 						MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, dataBytes, upstreamRequestID)
 					}
 				}
-				if !recoveryStarted && !relayReadySeen {
+				if !legacyStarted {
 					if !cyberHit && !sawBareError {
 						if status, errType, errMsg, matched := applyOpenAIStreamFailedErrorPassthroughRule(c, account.Platform, dataBytes, failedMessage); matched {
 							// 命中透传规则也要记录 ops 上游错误事件（对齐 CC/Messages 与

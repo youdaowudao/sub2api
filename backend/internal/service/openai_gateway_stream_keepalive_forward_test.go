@@ -356,6 +356,8 @@ func TestOpenAIHTTPStreamPreOutputRecoveryBoundary(t *testing.T) {
 						require.Equal(t, http.StatusOK, rec.Code)
 						require.Contains(t, rec.Header().Get("Content-Type"), "text/event-stream")
 						require.Contains(t, rec.Body.String(), "response.failed")
+						require.Equal(t, 1, strings.Count(rec.Body.String(), `"type":"response.failed"`))
+						require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.failed\n"))
 						require.Contains(t, rec.Body.String(), `"code":"context_length_exceeded"`)
 						require.Equal(t, "stream_failed", events[len(events)-1].Kind)
 						for _, line := range strings.Split(rec.Body.String(), "\n") {

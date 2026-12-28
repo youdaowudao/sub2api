@@ -384,9 +384,13 @@ func TestGatewayStreamingError_ChineseHintJSON(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, w.Code)
 	body := w.Body.String()
-	require.True(t, strings.HasPrefix(body, "data: "))
+	const prefix = "event: error\ndata: "
+	require.True(t, strings.HasPrefix(body, prefix))
+	require.Equal(t, 1, strings.Count(body, "event: error\n"))
+	require.Equal(t, 1, strings.Count(body, "data: "))
+	require.Equal(t, 1, strings.Count(body, "\n\n"))
 	require.True(t, strings.HasSuffix(body, "\n\n"))
-	payload := strings.TrimSuffix(strings.TrimPrefix(body, "data: "), "\n\n")
+	payload := strings.TrimSuffix(strings.TrimPrefix(body, prefix), "\n\n")
 	var event map[string]any
 	require.NoError(t, json.Unmarshal([]byte(payload), &event))
 	errorObject, ok := event["error"].(map[string]any)
@@ -396,6 +400,13 @@ func TestGatewayStreamingError_ChineseHintJSON(t *testing.T) {
 	require.Equal(t, "rate_limit_error", errorObject["type"])
 	require.Equal(t, gatewayQueueFullCode, errorObject["code"])
 	require.NotContains(t, event, "response")
+
+	plain, plainRec := newGinContextForEndpoint(t, EndpointMessages)
+	(&GatewayHandler{}).handleStreamingAwareErrorWithCode(plain, http.StatusTooManyRequests,
+		"rate_limit_error", gatewayQueueFullCode, message, false)
+	require.Equal(t, http.StatusTooManyRequests, plainRec.Code)
+	require.Contains(t, plainRec.Header().Get("Content-Type"), "application/json")
+	require.JSONEq(t, payload, plainRec.Body.String())
 }
 
 func TestResponsesFailedSSE_ChineseHintJSON(t *testing.T) {
