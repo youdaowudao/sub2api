@@ -246,6 +246,9 @@ func RegisterAuthRoutes(
 	settings := v1.Group("/settings")
 	settings.Use(panelRateLimiter.PublicIP())
 	{
+		if h.User != nil {
+			v1.GET("/tools/site", panelRateLimiter.PublicIP(), h.User.ToolSite)
+		}
 		settings.GET("/public", h.Setting.GetPublicSettings)
 		settings.GET("/email-unsubscribe", h.Setting.UnsubscribeNotificationEmail)
 	}

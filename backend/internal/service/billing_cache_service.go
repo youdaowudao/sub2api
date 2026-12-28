@@ -327,7 +327,13 @@ func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) 
 func (s *BillingCacheService) loadUserBalance(userID int64) (float64, error) {
 	// 缓存未命中：singleflight 合并同一 userID 的并发回源请求。
 	value, err, _ := s.balanceLoadSF.Do(strconv.FormatInt(userID, 10), func() (any, error) {
-		loadCtx, cancel := context.WithTimeout(context.Background(), balanceLoadTimeout)
+		// Share the load independently of caller cancellation, but retain the
+		// authenticated site required by the repository's user predicate.
+		loadCtx := context.Background()
+		if site := PartnerFromContext(ctx); site != nil {
+			loadCtx = WithPartnerHost(loadCtx, site)
+		}
+		loadCtx, cancel := context.WithTimeout(loadCtx, balanceLoadTimeout)
 		defer cancel()
 
 		balance, err := s.getUserBalanceFromDB(loadCtx, userID)

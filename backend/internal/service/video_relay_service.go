@@ -98,7 +98,7 @@ func (s *VideoRelayService) CheckSubmitMode(key *APIKey) *VideoRelayError {
 func (s *OpenAIGatewayService) videoRelayMultiplier(ctx context.Context, key *APIKey) float64 {
 	group := key.Group
 	multiplier := resolveVideoRateMultiplier(key, group.RateMultiplier)
-	if !group.VideoRateIndependent {
+	if key.PartnerSiteID == 0 && !group.VideoRateIndependent {
 		multiplier = s.ResolveUserGroupRateMultiplier(ctx, key.RateUserID(), group.ID, group.RateMultiplier)
 	}
 	return multiplier
@@ -352,8 +352,9 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			return nil, nil, nil, videoRelayBillingUnavailable()
 		}
 		task := &VideoRelayTask{
-			PayerID: key.RateUserID(),
-			TaskID:  "video_" + hex.EncodeToString(randomID[:]), UserID: key.UserID, APIKeyID: key.ID, GroupID: key.Group.ID, AccountID: account.ID,
+			PayerID:       key.RateUserID(),
+			PartnerSiteID: key.PartnerSiteID, PartnerPurchaseRate: partnerVideoPurchase(key.Group),
+			TaskID: "video_" + hex.EncodeToString(randomID[:]), UserID: key.UserID, APIKeyID: key.ID, GroupID: key.Group.ID, AccountID: account.ID,
 			Model: input.Model, UpstreamModel: finalModel, Seconds: seconds, Resolution: resolution,
 			TotalCost: cost.TotalCost, HoldAmount: cost.ActualCost, RateMultiplier: multiplier, UpstreamCost: upstreamCost, ReservationQuote: quote, BillingSnapshotRaw: snapshot,
 			SiteFingerprint: route.site, CredentialFingerprint: route.credential, RouteFingerprint: route.fingerprint,
@@ -1090,6 +1091,9 @@ func (s *VideoRelayService) settleVideoRelayForCustomer(ctx context.Context, tas
 }
 
 func (s *VideoRelayService) videoRelayBillingParams(task *VideoRelayTask, sources *VideoRelayBillingSources, amounts VideoRelaySettlementAmounts) *postUsageBillingParams {
+	// Video settlement reloads the user and key from its task after the web
+	// request is gone. Preserve the same site used to settle the charge.
+	sources.Key.PartnerSiteID = task.PartnerSiteID
 	params := &postUsageBillingParams{
 		Cost: &CostBreakdown{ActualCost: amounts.ActualCost, TotalCost: amounts.TotalCost},
 		User: &sources.User, APIKey: &sources.Key, Account: &sources.Account, APIKeyService: s.keys,
@@ -1195,6 +1199,7 @@ func (s *VideoRelayService) finishCharge(ctx context.Context, params *postUsageB
 		}
 	}
 	if deps.balanceNotifyService != nil && VideoRelayTrackingCanceled(ctx) == nil {
+		params.customerMail = PartnerFromContext(ctx)
 		deps.balanceNotifyService.submitUsageNotifications(params, deps, result)
 	}
 }

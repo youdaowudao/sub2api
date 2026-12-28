@@ -8,13 +8,14 @@
   >
     <!-- Logo/Brand -->
     <div class="sidebar-header" :class="{ 'sidebar-header-collapsed': sidebarCollapsed }">
-      <!-- Custom Logo or Default Logo -->
       <router-link
+        v-if="siteLogo || sidebarCollapsed"
         :to="homePath"
         class="sidebar-logo flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl shadow-glow transition-opacity hover:opacity-80"
         @click="handleMenuItemClick(homePath)"
       >
-        <img v-if="settingsLoaded" :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
+        <img v-if="settingsLoaded && siteLogo" :src="siteLogo" alt="Logo" class="h-full w-full object-contain" />
+        <span v-else-if="settingsLoaded" class="font-semibold">{{ siteName.slice(0, 1) }}</span>
       </router-link>
       <div class="sidebar-brand" :class="{ 'sidebar-brand-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
         <router-link
@@ -81,8 +82,8 @@
               v-else
               :to="item.path"
               class="sidebar-link mb-1"
-              :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
-              :title="sidebarCollapsed ? item.label : undefined"
+              :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed, 'ticket-highlight': item.count }"
+              :title="sidebarCollapsed ? (item.count ? item.label + ' ' + item.count : item.label) : undefined"
               :id="
                 item.path === '/admin/accounts'
                   ? 'sidebar-channel-manage'
@@ -97,6 +98,9 @@
               <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
               <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
               <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+              <span v-if="item.count" :key="item.latest" class="ticket-count" :class="{ 'ticket-dot': sidebarCollapsed, 'ticket-flash': item.flash }">
+                {{ sidebarCollapsed ? '' : item.count }}
+              </span>
             </router-link>
           </template>
         </div>
@@ -114,14 +118,17 @@
             :key="item.path"
             :to="item.path"
             class="sidebar-link mb-1"
-            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
-            :title="sidebarCollapsed ? item.label : undefined"
+            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed, 'ticket-highlight': item.count }"
+            :title="sidebarCollapsed ? (item.count ? item.label + ' ' + item.count : item.label) : undefined"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
             @click="handleMenuItemClick(item.path)"
           >
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <span v-if="item.count" class="ticket-count" :class="{ 'ticket-dot': sidebarCollapsed }">
+              {{ sidebarCollapsed ? '' : item.count }}
+            </span>
           </router-link>
         </div>
       </template>
@@ -134,14 +141,17 @@
             :key="item.path"
             :to="item.path"
             class="sidebar-link mb-1"
-            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
-            :title="sidebarCollapsed ? item.label : undefined"
+            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed, 'ticket-highlight': item.count }"
+            :title="sidebarCollapsed ? (item.count ? item.label + ' ' + item.count : item.label) : undefined"
             :data-tour="sidebarTourId(item.path)"
             @click="handleMenuItemClick(item.path)"
           >
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <span v-if="item.count" class="ticket-count" :class="{ 'ticket-dot': sidebarCollapsed }">
+              {{ sidebarCollapsed ? '' : item.count }}
+            </span>
           </router-link>
         </div>
       </template>
@@ -196,6 +206,12 @@
   </transition>
 </template>
 
+<script lang="ts">
+// Page navigation replaces AppSidebar. Keep the visible notification history
+// only for the current login in this tab, independent of the component.
+let flashed = { userId: 0, session: 0, managed: 0 }
+</script>
+
 <script setup lang="ts">
 import { visibleCustomMenuItems } from '@/utils/customMenuVisibility'
 import { enterprisePermissions } from '@/features/enterprise/permissions'
@@ -224,6 +240,9 @@ interface NavItem {
   label: string
   icon: unknown
   iconSvg?: string
+  count?: number
+  latest?: number
+  flash?: boolean
   hideInSimpleMode?: boolean
   children?: NavItem[]
   /**
@@ -501,6 +520,10 @@ const ServerIcon = {
     )
 }
 
+const SupportIcon = {
+  render: () => h(Icon, { name: 'chat' })
+}
+
 const PluginIcon = {
   render: () => h(Icon, { name: 'cube' })
 }
@@ -735,6 +758,7 @@ const purchaseNavLabel = computed(() => {
       return t('nav.buySubscription')
   }
 })
+const flagPartner = makeSidebarFlag(FeatureFlags.partner)
 const flagAffiliate = makeSidebarFlag(FeatureFlags.affiliate)
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
@@ -755,6 +779,20 @@ function channelNavItems(): NavItem[] {
 // 条目顺序：首页 → 密钥 → 用量 → 可用渠道 → 渠道状态 → 订阅/支付 → 兑换/资料。
 // 可用渠道紧挨渠道状态之上，让用户"先看自己能用什么、再看对应状态"。
 function buildSelfNavItems(): NavItem[] {
+  if (appStore.cachedPublicSettings?.partner_customer) {
+    return [
+      ...(appStore.cachedPublicSettings.payment_enabled ? [
+        { path: '/purchase', label: t('partner.online.customer'), icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagPayment },
+      ] : []),
+      { path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
+      { path: '/tickets', label: t('tickets.personal'), icon: SupportIcon, count: authStore.activeUnreadTickets },
+      { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon },
+      { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
+      { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
+      { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true, featureFlag: flagRedeemPage },
+      { path: '/profile', label: t('nav.profile'), icon: UserIcon }
+    ]
+  }
   const items: NavItem[] = [
     { path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
     ...(enterprisePermissions(authStore.user?.enterprise_role).manageCompany
@@ -766,8 +804,10 @@ function buildSelfNavItems(): NavItem[] {
     ...channelNavItems(),
     { path: '/subscriptions', label: t('nav.mySubscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/purchase', label: purchaseNavLabel.value, icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagPayment },
+    { path: '/tickets', label: t('tickets.personal'), icon: SupportIcon, count: authStore.activeUnreadTickets },
     { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true, featureFlag: flagPayment },
     { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true, featureFlag: flagRedeemPage },
+    { path: '/partner', label: t('partner.title'), icon: GlobeIcon, featureFlag: flagPartner, count: authStore.tickets?.partner_open },
     { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },
     { path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon, featureFlag: flagMCP },
@@ -783,6 +823,7 @@ function buildSelfNavItems(): NavItem[] {
   if (!role) return items
   return items.filter(item => {
     if (item.path === '/affiliate' || item.path === '/subscriptions') return false
+    if (item.path === '/partner' && role !== 'owner') return false
     if (item.path === '/purchase' && !canRechargeBalance(appStore.cachedPublicSettings)) return false
     return item.path !== '/redeem' || enterprisePermissions(role).manageCompany
   })
@@ -814,6 +855,20 @@ const customMenuItemsForAdmin = computed(() => {
     .sort((a, b) => a.sort_order - b.sort_order)
 })
 
+const ticketFlash = ref({ managed: 0, flashManaged: false })
+watch(() => [
+  authStore.user?.id ?? 0,
+  authStore.logoutVersion ?? 0,
+  authStore.tickets?.latest_event ?? 0
+] as const, ([userId, session, event]) => {
+  if (flashed.userId !== userId || flashed.session !== session) {
+    flashed = { userId, session, managed: 0 }
+  }
+  const flashManaged = event > flashed.managed
+  if (flashManaged) flashed.managed = event
+  ticketFlash.value = { managed: flashed.managed, flashManaged }
+}, { immediate: true })
+
 // Admin navigation items
 const adminNavItems = computed((): NavItem[] => {
   const monitor: NavItem = {
@@ -823,6 +878,7 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/dashboard', label: t('admin.dashboard.title'), icon: DashboardIcon },
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
+    { path: '/admin/partners', label: t('partner.admin.directory'), icon: GlobeIcon, featureFlag: flagPartner },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },
     {
       path: '/admin/channels',
@@ -838,6 +894,7 @@ const adminNavItems = computed((): NavItem[] => {
     // 「仅充值」站点连管理端的「订阅管理」入口也一并收起（路由本身不拦截）。
     { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
+    { path: '/admin/tickets', label: t('tickets.management'), icon: SupportIcon, count: authStore.tickets?.managed, latest: ticketFlash.value.managed, flash: ticketFlash.value.flashManaged },
     { path: '/admin/usage', label: t('nav.usage'), icon: ChartIcon },
     { path: '/admin/video-tasks', label: t('nav.videoTasks'), icon: OrderListIcon, hideInSimpleMode: true },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
@@ -1184,6 +1241,34 @@ onBeforeUnmount(() => {
   max-width: 12rem;
 }
 
+.ticket-highlight {
+  position: relative;
+  color: #b45309 !important;
+}
+.dark .ticket-highlight { color: #fbbf24 !important; }
+.ticket-count {
+  margin-left: auto;
+  min-width: 1.25rem;
+  border-radius: 1rem;
+  padding: 0 0.35rem;
+  background: #b45309;
+  color: white;
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  text-align: center;
+}
+.ticket-dot {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.5rem;
+  padding: 0;
+  min-width: 0.5rem;
+  height: 0.5rem;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ticket-flash { animation: ticket-flash 0.6s ease-in-out 2; }
+  @keyframes ticket-flash { 50% { opacity: 0.25; } }
+}
 .sidebar-label-flex {
   display: flex;
   align-items: center;

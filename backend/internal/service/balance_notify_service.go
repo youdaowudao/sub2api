@@ -42,6 +42,7 @@ type AccountQuotaReader interface {
 // BalanceNotifyService handles balance and quota threshold notifications.
 type BalanceNotifyService struct {
 	enterpriseReader         enterpriseAlertReader
+	partnerSites             *PartnerService
 	emailService             *EmailService
 	settingRepo              SettingRepository
 	accountRepo              AccountQuotaReader
@@ -83,13 +84,13 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, u
 // a later deduction that crosses the threshold again alerts even on the same
 // UTC day, while a replay of the same deduction stays deduplicated.
 func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {
-	s.checkBalanceTransitionWithKey(ctx, user, oldBalance, oldBalance-cost, deductionKey)
+	s.checkBalanceTransitionWithKey(ctx, user, oldBalance, oldBalance-cost, deductionKey, PartnerSiteID(ctx))
 }
 
 // checkBalanceTransitionWithKey alerts when the balance moved from at-or-above
 // the threshold to below it. Usage billing passes the committed post-deduction
 // balance directly, so no float re-derivation can shift either side.
-func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context, user *User, oldBalance, newBalance float64, deductionKey string) {
+func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context, user *User, oldBalance, newBalance float64, deductionKey string, siteID int64) {
 	if !s.canNotifyBalance(user) {
 		return
 	}
@@ -99,6 +100,18 @@ func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context
 	}
 	if !crossedDownward(oldBalance, newBalance, effectiveThreshold) {
 		return
+	}
+	if siteID != PartnerSiteID(ctx) {
+		// Ordinary usage carries the site from the request. A delayed charge
+		// can have only the task's site ID. Resolve it just before sending.
+		if siteID <= 0 || s.partnerSites == nil || len(s.collectBalanceNotifyRecipients(user)) == 0 {
+			return
+		}
+		site, err := s.partnerSites.ResolveSite(ctx, fmt.Sprintf("site:%d", siteID))
+		if err != nil || site == nil || site.ID != siteID {
+			return
+		}
+		ctx = WithPartnerHost(ctx, site)
 	}
 	s.dispatchBalanceLowEmail(ctx, user, newBalance, effectiveThreshold, rechargeURL, deductionKey)
 }
@@ -161,6 +174,14 @@ func crossedDownward(oldV, newV, threshold float64) bool {
 
 // dispatchBalanceLowEmail sends within the bounded notification task.
 func (s *BalanceNotifyService) dispatchBalanceLowEmail(ctx context.Context, user *User, newBalance, threshold float64, rechargeURL, deductionKey string) {
+	if site := PartnerFromContext(ctx); site != nil {
+		rechargeURL = site.ResetOrigin()
+		if site.Enabled && site.OnlinePayment && rechargeURL != "" {
+			rechargeURL += "/purchase"
+		} else {
+			rechargeURL = ""
+		}
+	}
 	siteName := s.getSiteName(ctx)
 	recipients := s.collectBalanceNotifyRecipients(user)
 	slog.Info("CheckBalanceAfterDeduction: sending notification",
@@ -315,6 +336,9 @@ func (s *BalanceNotifyService) getAccountQuotaNotifyEmails(ctx context.Context) 
 
 // getSiteName reads site name from settings with fallback.
 func (s *BalanceNotifyService) getSiteName(ctx context.Context) string {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().SiteName
+	}
 	name, err := s.settingRepo.GetValue(ctx, SettingKeySiteName)
 	if err != nil || name == "" {
 		return defaultSiteName

@@ -330,7 +330,9 @@ export function readPaymentRecoverySnapshot(
       countryCode: parsed.countryCode || '',
       paymentEnv: parsed.paymentEnv || '',
       payAmount: parsed.payAmount,
-      orderType: parsed.orderType === 'subscription' ? 'subscription' : 'balance',
+      orderType: parsed.orderType === 'subscription' || parsed.orderType === 'partner_stock' || parsed.orderType === 'partner_customer'
+        ? parsed.orderType
+        : 'balance',
       paymentMode: parsed.paymentMode,
       resumeToken: parsed.resumeToken,
       alipayMobilePrecreateDeepLink: parsed.alipayMobilePrecreateDeepLink === true,
@@ -339,4 +341,10 @@ export function readPaymentRecoverySnapshot(
   } catch {
     return null
   }
+}
+
+// A switch between personal credit and inventory must also reset the form,
+// pending order and any in-flight quote owned by the previous component.
+export function purchaseWallet(query: Record<string, unknown>): 'partner_stock' | 'balance' {
+  return query.target === 'partner_stock' || query.order_type === 'partner_stock' ? 'partner_stock' : 'balance'
 }

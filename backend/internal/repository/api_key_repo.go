@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/user"
+	"github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 
@@ -78,7 +79,7 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 		builder.SetIPBlacklist(key.IPBlacklist)
 	}
 
-	created, err := builder.Save(ctx)
+	created, err := builder.SaveForAssistant(ctx, key.AssistantApp)
 	if err == nil {
 		key.ID = created.ID
 		key.LastUsedAt = created.LastUsedAt
@@ -92,6 +93,7 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 // and editable even when the assigned group can no longer be used.
 func visibleKeyGroup(ctx context.Context) func(*dbent.GroupQuery) {
 	return func(q *dbent.GroupQuery) {
+		withKeyListOffer(ctx)(q)
 		viewer, ok := service.MemberKeyViewer(ctx)
 		if !ok {
 			return
@@ -115,18 +117,35 @@ func visibleKeyGroup(ctx context.Context) func(*dbent.GroupQuery) {
 }
 
 func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIKey, error) {
-	m, err := r.activeQuery().
-		Where(apikey.IDEQ(id)).
-		WithUser().
-		WithGroup(visibleKeyGroup(ctx)).
-		Only(ctx)
+	q := r.activeQuery().Where(apikey.IDEQ(id)).WithUser()
+	if owner, groupID, importing := service.SelectedImport(ctx); importing {
+		q.Where(apikey.UserIDEQ(owner), apikey.GroupIDEQ(groupID))
+		q.WithGroup(func(g *dbent.GroupQuery) {
+			visibleKeyGroup(ctx)(g)
+			g.Where(group.StatusEQ(service.StatusActive))
+			if _, member := service.MemberKeyViewer(ctx); !member && service.PartnerSiteID(ctx) == 0 {
+				// Match GetAvailableGroups in the existing group preload.
+				g.Where(group.Or(
+					group.And(group.SubscriptionTypeEQ(service.SubscriptionTypeSubscription),
+						group.HasSubscriptionsWith(usersubscription.UserIDEQ(owner), usersubscription.StatusEQ(service.SubscriptionStatusActive),
+							usersubscription.DeletedAtIsNil(), usersubscription.ExpiresAtGT(time.Now()))),
+					group.And(group.SubscriptionTypeNEQ(service.SubscriptionTypeSubscription),
+						group.Or(group.HasAllowedUsersWith(user.IDEQ(owner)),
+							group.And(group.IsExclusiveEQ(false), group.HasAPIKeysWith(apikey.IDEQ(id),
+								apikey.HasUserWith(user.IDEQ(owner), user.RestrictPublicGroupsEQ(false))))))))
+			}
+		})
+	} else {
+		q.WithGroup(visibleKeyGroup(ctx))
+	}
+	m, err := q.Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
 			return nil, service.ErrAPIKeyNotFound
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	return customerKey(ctx, m)
 }
 
 // GetKeyAndOwnerID 根据 API Key ID 获取其 key 与所有者（用户）ID。
@@ -168,6 +187,7 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 }
 
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
+	withSite := r.client.Driver().Dialect() == dialect.Postgres
 	m, err := r.activeQuery().
 		Where(apikey.KeyEQ(key)).
 		Select(
@@ -206,8 +226,15 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				user.FieldLastActiveAt,
 				user.FieldRpmLimit,
 			)
+			if withSite {
+				// partner_site_id is managed by migration 283, outside Ent.
+				q.Where(func(sel *entsql.Selector) {
+					sel.AppendSelectExprAs(entsql.Expr("COALESCE("+sel.C("partner_site_id")+", 0)"), "auth_site")
+				})
+			}
 		}).
 		WithGroup(func(q *dbent.GroupQuery) {
+			withPartnerOffer(ctx, q)
 			q.Select(
 				group.FieldID,
 				group.FieldName,
@@ -283,22 +310,37 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		}
 		return nil, err
 	}
-	keyForAuth := apiKeyEntityToService(m)
-	if keyForAuth.User == nil {
-		return keyForAuth, nil
-	}
-	if keyForAuth.User.EnterpriseID != 0 {
-		if err := loadEnterpriseKeyAccess(ctx, r.sql, keyForAuth.User); err != nil {
+	keyInfo := apiKeyEntityToService(m)
+	if withSite && m.Edges.User != nil {
+		value, err := m.Edges.User.Value("auth_site")
+		if err != nil {
 			return nil, err
 		}
-	} else {
+		id, ok := value.(int64)
+		if !ok {
+			return nil, fmt.Errorf("invalid user site projection type %T", value)
+		}
+		keyInfo.PartnerSiteID = id
+		if site := service.PartnerFromContext(ctx); site != nil && id == site.ID {
+			keyInfo.PartnerRevision = site.PriceRevision
+			keyInfo.Group, err = readPartnerGroup(ctx, m.Edges.Group, true)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if keyInfo.User != nil && keyInfo.User.EnterpriseID != 0 {
+		if err := loadEnterpriseKeyAccess(ctx, r.sql, keyInfo.User); err != nil {
+			return nil, err
+		}
+	} else if m.Edges.User != nil {
 		ids, err := m.Edges.User.QueryAllowedGroups().IDs(ctx)
 		if err != nil {
 			return nil, err
 		}
-		keyForAuth.User.AllowedGroups = ids
+		keyInfo.User.AllowedGroups = ids
 	}
-	return keyForAuth, nil
+	return keyInfo, nil
 }
 
 func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fields service.APIKeyUpdateFields) error {
@@ -536,6 +578,9 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 	}
 
 	keysQuery := q.
+		Where(func(sel *entsql.Selector) {
+			sel.AppendSelectExprAs(entsql.Expr("COALESCE("+sel.C("assistant_app")+", '')"), "key_app")
+		}).
 		WithGroup(visibleKeyGroup(ctx)).
 		Offset(params.Offset()).
 		Limit(params.Limit())
@@ -550,7 +595,23 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 
 	outKeys := make([]service.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+		item, err := customerKey(ctx, keys[i])
+		if err != nil {
+			return nil, nil, err
+		}
+		app, err := keys[i].Value("key_app")
+		if err != nil {
+			return nil, nil, err
+		}
+		switch value := app.(type) {
+		case string:
+			item.AssistantApp = value
+		case []byte:
+			item.AssistantApp = string(value)
+		default:
+			return nil, nil, fmt.Errorf("unexpected assistant purpose type %T", app)
+		}
+		outKeys = append(outKeys, *item)
 	}
 	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, nil, err
@@ -570,7 +631,11 @@ func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, fi
 
 	outKeys := make([]service.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+		item, err := customerKey(ctx, keys[i])
+		if err != nil {
+			return nil, err
+		}
+		outKeys = append(outKeys, *item)
 	}
 	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, err

@@ -39,7 +39,9 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 
 	downstream := billingGroup.RateMultiplier
 	userID, _ := ctx.Value(ctxkey.UserID).(int64)
-	if payerID := gatewayRateUserID(ctx, userID); payerID > 0 {
+	if billingGroup.PartnerQuote != nil {
+		downstream = billingGroup.PartnerQuote.Purchase.InexactFloat64()
+	} else if payerID := gatewayRateUserID(ctx, userID); payerID > 0 {
 		downstream = s.ResolveUserGroupRateMultiplier(ctx, payerID, billingGroup.ID, billingGroup.RateMultiplier)
 	}
 	downstream *= billingGroup.PeakMultiplierAt(pricingAt)

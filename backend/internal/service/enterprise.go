@@ -90,6 +90,10 @@ func (a EnterpriseIdentity) Manager() bool {
 	return a.Owner() || (a.CompanyID > 0 && a.UserID > 0 && a.UserID != a.CompanyID && a.Role == EnterpriseAdmin)
 }
 
+func (a EnterpriseIdentity) AllowsPayment(kind string) bool {
+	return a.CompanyID == 0 || kind == "balance" || (kind == PartnerStockOrder && a.Owner())
+}
+
 func (a EnterpriseIdentity) CanManageMember(id int64) bool {
 	return a.Manager() && id > 0 && id != a.UserID && id != a.CompanyID
 }
@@ -394,7 +398,7 @@ func (s *AuthService) CheckEnterpriseInvitation(ctx context.Context, code string
 	if !ok {
 		return 0, "", ErrServiceUnavailable
 	}
-	if code == "" {
+	if code == "" || PartnerFromContext(ctx) != nil {
 		return 0, "", ErrEnterpriseInvitation
 	}
 	return repo.CheckEnterpriseInvitation(ctx, code)

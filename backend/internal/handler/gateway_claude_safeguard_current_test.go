@@ -35,6 +35,7 @@ func TestOpenAIGatewayHandler_RecordOpenAISafetyCapturePrompt(t *testing.T) {
 	t.Run("openai_safety_records_ordinary_model_safety_rejection", func(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Request = c.Request.WithContext(service.WithPartnerHost(c.Request.Context(), &service.PartnerHost{ID: 21}))
 		body := []byte(`{"model":"gpt-5.4","input":"sensitive reasoning prompt"}`)
 
 		require.True(t, service.MarkOpenAIUpstreamSafetyEvent(
@@ -49,6 +50,7 @@ func TestOpenAIGatewayHandler_RecordOpenAISafetyCapturePrompt(t *testing.T) {
 			return len(modRepo.snapshot()) == 1
 		}, 2*time.Second, 10*time.Millisecond)
 
+		require.Equal(t, int64(21), modRepo.firstSiteID())
 		log := modRepo.snapshot()[0]
 		require.Equal(t, service.ContentModerationActionOpenAISafety, log.Action)
 		require.Equal(t, "openai_safety:invalid_prompt", log.HighestCategory)
@@ -186,6 +188,7 @@ func TestGatewayHandler_RecordOpenAISafetyOnNonClaudeAnthropicRefusal(t *testing
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Request = c.Request.WithContext(service.WithPartnerHost(c.Request.Context(), &service.PartnerHost{ID: 22}))
 	body := []byte(`{"model":"kimi-k2","messages":[{"role":"user","content":"dangerous request"}]}`)
 
 	require.True(t, service.MarkNativeAnthropicRefusalOrSafety(
@@ -201,6 +204,7 @@ func TestGatewayHandler_RecordOpenAISafetyOnNonClaudeAnthropicRefusal(t *testing
 		return len(modRepo.snapshot()) == 1
 	}, 2*time.Second, 10*time.Millisecond)
 
+	require.Equal(t, int64(22), modRepo.firstSiteID())
 	log := modRepo.snapshot()[0]
 	require.Equal(t, service.ContentModerationActionOpenAISafety, log.Action)
 	require.Equal(t, "openai_safety:refusal", log.HighestCategory)

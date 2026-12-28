@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import UserDashboardQuickStart from '../UserDashboardQuickStart.vue'
 import zh from '@/i18n/locales/zh/dashboard'
-import { buildQuickConnectLink, canQuickImport, currentTipIndex, importAppForGroup, quickConnect, quickStartTips } from '@/features/brand/config'
+import { buildQuickConnectLink, canQuickImport, currentTipIndex, importAppForGroup, quickStartTips } from '@/features/brand/config'
 import { nextTestKeyName, pickFirstGptGroup } from '@/features/brand/quickKey'
 
 const { list, create, getKeyById, getPublicSettings, getAvailable, showSuccess, showError, copyToClipboard, settings, push } = vi.hoisted(() => ({
@@ -15,13 +15,14 @@ const { list, create, getKeyById, getPublicSettings, getAvailable, showSuccess, 
   showSuccess: vi.fn(),
   showError: vi.fn(),
   copyToClipboard: vi.fn().mockResolvedValue(true),
-  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; payment_balance_disabled?: boolean; redeem_page_enabled?: boolean } | null }
+  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; payment_balance_disabled?: boolean; doc_url?: string; helper_script?: string; partner_preview_only?: boolean; partner_customer?: boolean; tool_site_id?: string; site_brand?: import('@/types').SiteBrand; redeem_page_enabled?: boolean } | null }
 }))
 
 vi.mock('@/api/keys', () => ({ keysAPI: { list, create, getById: getKeyById } }))
 vi.mock('@/api/auth', () => ({ getPublicSettings }))
 vi.mock('@/api/groups', () => ({ userGroupsAPI: { getAvailable } }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 7 } }) }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess, showError, get cachedPublicSettings() { return settings.value } }) }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 vi.mock('vue-i18n', () => ({
@@ -59,7 +60,15 @@ const done = (w: Awaited<ReturnType<typeof panel>>, step: number) =>
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
-  settings.value = { payment_enabled: true }
+  settings.value = {
+    payment_enabled: true,
+    doc_url: 'https://guide.example/',
+    helper_script: 'https://cdn.example/[host]/helper.ps1',
+    site_brand: {
+      kind: 'qq_group', account: '12345678', link: 'https://example.org/join', qr_url: '/qr.png',
+      group_file_url: '/group-file.png', help: 'Site help', reward: 'Site reward'
+    }
+  }
   list.mockResolvedValue({ items: [] })
   getPublicSettings.mockReset().mockResolvedValue({ quick_import_image_group_id: -1 })
   getKeyById.mockReset().mockImplementation(async (id: number) => {
@@ -90,6 +99,15 @@ describe('quick start panel', () => {
     settings.value = { payment_enabled: true, payment_balance_disabled: true, redeem_page_enabled: true }
     expect((await panel({ employee: true })).find('[data-testid="quick-start-recharge"]').exists()).toBe(false)
     expect((await panel({ companyOwner: true })).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
+  })
+
+  it.each(['', '12'])('never distributes the backup address via assistant or helper scripts (site %s)', async (scope) => {
+    settings.value = { ...settings.value!, partner_preview_only: true, tool_site_id: scope }
+    const w = await panel()
+    expect(w.find('[data-testid="auto-connect-entry"]').exists()).toBe(false)
+    expect(w.find('[data-testid="quick-start-helper-help"]').exists()).toBe(false)
+    expect(w.text()).not.toContain(window.location.origin)
+    w.unmount()
   })
 
   it('shows three steps for newcomers and retains the manual collapse control', async () => {
@@ -161,22 +179,46 @@ describe('quick start panel', () => {
     expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
   })
 
+  it('keeps the main shop shortcut out of partner customer dashboards', async () => {
+    settings.value = { payment_enabled: false, redeem_page_enabled: true, partner_customer: true }
+    const w = await panel()
+    expect(w.find('[data-testid="quick-start-recharge"]').exists()).toBe(false)
+  })
+
+  it('keeps top-up and connection usable when optional settings are blank', async () => {
+    settings.value = { payment_enabled: true }
+    const w = await panel()
+    for (const id of ['header-help', 'reward', 'group-lead', 'qq-copy', 'qq-scan']) {
+      expect(w.find('[data-testid="quick-start-' + id + '"]').exists()).toBe(false)
+    }
+    for (const id of ['tutorial', 'helper-help', 'install']) {
+      expect(w.find('[data-testid="quick-start-' + id + '"]').exists()).toBe(false)
+    }
+    expect(w.find('[data-testid="auto-connect-entry"]').exists()).toBe(true)
+    expect(w.text()).not.toMatch(/\{[^}]+\}|undefined|null|usegoodai\.com/i)
+    expect(w.get('[data-testid="quick-start-recharge"]').exists()).toBe(true)
+    expect(w.get('[data-testid="quick-start-import-lead"]').text()).toContain('helperIntro')
+    await w.get('[data-testid="quick-start-collapse"]').trigger('click')
+    expect(w.find('[data-testid="quick-start-copy-qq"]').exists()).toBe(false)
+    expect(w.get('[data-testid="quick-start-expand"]').exists()).toBe(true)
+  })
+
   it('copies the QQ number on desktop and links to the group on mobile', async () => {
     const w = await panel()
     await w.get('[data-testid="quick-start-qq-copy"]').trigger('click')
-    expect(copyToClipboard).toHaveBeenCalledWith('1020015031', 'community.copied')
-    expect(w.get('[data-testid="quick-start-qq-mobile"]').attributes('href')).toBe('https://qm.qq.com/q/o80PFAbey4')
+    expect(copyToClipboard).toHaveBeenCalledWith('12345678', 'community.copied')
+    expect(w.get('[data-testid="quick-start-qq-mobile"]').attributes('href')).toBe('https://example.org/join')
   })
 
   it('retains the QQ link, tutorial destinations and four non-interactive screenshots', async () => {
     const w = await panel({ balance: 3 })
     const connect = w.get('[data-testid="quick-start-step-2"]')
     expect(connect.get('[data-testid="quick-start-step-badge"]').text()).toBe('dashboard.quickStart.step3Badge')
-    expect(connect.get('[data-testid="quick-start-group-join"]').text()).toContain('1020015031')
+    expect(connect.get('[data-testid="quick-start-group-join"]').text()).toContain('12345678')
     expect(connect.get('[data-testid="quick-start-group-join"] img').attributes('src')).toBe('/brand/qq-penguin.png')
     const links = connect.get('[data-testid="quick-start-install"]').findAll('a')
     expect(links.map(link => link.attributes('href'))).toEqual([
-      'https://docs.usegoodai.com/codex/', 'https://docs.usegoodai.com/claude/desktop', 'https://docs.usegoodai.com/clients/antigravity'
+      'https://guide.example/codex/', 'https://guide.example/claude/desktop', 'https://guide.example/clients/antigravity'
     ])
     expect(links.every(link => link.attributes('target') === '_blank')).toBe(true)
     const toggle = connect.get('[data-testid="quick-start-connect-pictures-toggle"]')
@@ -245,7 +287,7 @@ describe('quick start panel', () => {
   it('preserves the original recharge guidance and highlights the connection step after top-up', async () => {
     const w = await panel()
     expect(w.get('[data-testid="quick-start-step-1"]').classes()).toContain('step-guide')
-    expect(w.get('[data-testid="quick-start-reward"]').element.parentElement?.querySelector('[data-testid="guide-bubble"]')?.textContent).toContain('dashboard.quickStart.guide.step2')
+    expect(w.get('[data-testid="quick-start-reward"]').element.parentElement?.querySelector('[data-testid="guide-bubble"]')?.textContent).toContain('Site reward')
     await w.setProps({ balance: 1 })
     expect(w.get('[data-testid="quick-start-step-2"]').classes()).toContain('step-guide')
     expect(w.find('[data-testid="guide-bubble"]').exists()).toBe(false)
@@ -253,7 +295,7 @@ describe('quick start panel', () => {
 })
 
 describe('PowerShell helper instructions', () => {
-  const command = quickConnect.helperCommand
+  const command = "irm 'https://cdn.example/" + window.location.hostname + "/helper.ps1' | iex"
 
   it.each(['quick-start-helper-command', 'quick-start-helper-copy'])('copies the exact command and toast message when clicking %s', async (testId) => {
     const w = await panel()
@@ -270,7 +312,7 @@ describe('PowerShell helper instructions', () => {
     try {
       const w = await panel()
       expect(w.find('[data-testid="quick-start-helper-help"]').exists()).toBe(false)
-      expect(w.get('[data-testid="quick-start-group-join"]').text()).toContain('1020015031')
+      expect(w.get('[data-testid="quick-start-group-join"]').text()).toContain('12345678')
       expect(w.get('[data-testid="quick-start-trust"]').text()).toBe('dashboard.quickStart.step3TrustMac')
     } finally {
       ua.mockRestore()
@@ -284,9 +326,8 @@ describe('help to keep newcomers', () => {
     const dialog = w.findAllComponents({ name: 'QqGroupDialog' }).at(-1)!
     await w.get('[data-testid="quick-start-header-help"]').trigger('click')
     expect(dialog.props('show')).toBe(true)
-    expect(w.get('[data-testid="quick-start-header-help"]').text()).toBe('dashboard.quickStart.headerHelp')
-    expect(w.get('[data-testid="quick-start-qq-help"]').text()).toBe('dashboard.quickStart.qqHelp')
-    expect(w.get('[data-testid="quick-start-qq-help-mobile"]').text()).toBe('dashboard.quickStart.qqHelp')
+    expect(w.get('[data-testid="quick-start-header-help"]').text()).toBe('Site help')
+    expect(w.get('[data-testid="quick-start-qq-help"]').text()).toBe('Site help')
     const html = w.html()
     expect(html.indexOf('quick-start-qq-scan')).toBeLessThan(html.indexOf('quick-start-tutorial'))
     expect(w.get('[data-testid="quick-start-qq-scan"]').classes()).not.toContain('btn-sm')

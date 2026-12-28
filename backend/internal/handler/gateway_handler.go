@@ -1343,6 +1343,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				sessionID := service.ExtractClientSessionID(c)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
+
 				h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 					if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 						Result:             result,
@@ -1398,7 +1399,8 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 						zap.Bool("fallback_used", fallbackUsed),
 					)
 					if !fallbackUsed && fallbackGroupID != nil && *fallbackGroupID > 0 {
-						fallbackGroup, err := h.gatewayService.ResolveGroupByID(c.Request.Context(), *fallbackGroupID)
+						fallbackGroup, err := h.gatewayService.ResolveGroupByID(
+							c.Request.Context(), *fallbackGroupID)
 						if err != nil {
 							reqLog.Warn("gateway.resolve_fallback_group_failed", zap.Int64("fallback_group_id", *fallbackGroupID), zap.Error(err))
 							_ = h.antigravityGatewayService.WriteMappedClaudeError(c, account, promptTooLongErr.StatusCode, promptTooLongErr.RequestID, promptTooLongErr.Body)
@@ -1417,6 +1419,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 						}
 						// The fallback group was already loaded by the existing handler.
 						// Check its customer-audit applicability for the management actor.
+						fallbackAPIKey := cloneAPIKeyWithGroup(apiKey, fallbackGroup)
 						if actor.probe != nil {
 							fallbackActor := actor
 							fallbackActor.group, fallbackActor.groupID = fallbackGroup, &fallbackGroup.ID
@@ -1424,7 +1427,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 								h.errorResponse(c, http.StatusForbidden, "permission_error", groupProbeAuditUnavailableMessage)
 								return
 							}
-							c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, fallbackGroup))
+							c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, fallbackAPIKey.Group))
 							actor.probe.trace.SetGroup(fallbackGroup)
 						} else {
 							if apiKey.User.IsEnterpriseMember() {
@@ -1435,7 +1438,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 								}
 								c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, fallbackGroup))
 							}
-							fallbackAPIKey := cloneAPIKeyWithGroup(apiKey, fallbackGroup)
+							fallbackAPIKey = cloneAPIKeyWithGroup(apiKey, fallbackGroup)
 							if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), fallbackAPIKey.User, fallbackAPIKey, fallbackGroup, nil, service.PlatformFromAPIKey(fallbackAPIKey)); err != nil {
 								status, code, message, retryAfter := billingErrorDetails(err)
 								if retryAfter > 0 {
@@ -1925,6 +1928,21 @@ func cloneAPIKeyWithGroup(apiKey *service.APIKey, group *service.Group) *service
 	groupID := group.ID
 	cloned.GroupID = &groupID
 	cloned.Group = group
+	if apiKey.PartnerSiteID > 0 && apiKey.Group != nil {
+		customer := *group
+		customer.RateMultiplier = apiKey.Group.RateMultiplier
+		customer.ImageRateIndependent, customer.ImageRateMultiplier = apiKey.Group.ImageRateIndependent, apiKey.Group.ImageRateMultiplier
+		customer.VideoRateIndependent, customer.VideoRateMultiplier = apiKey.Group.VideoRateIndependent, apiKey.Group.VideoRateMultiplier
+		customer.PeakRateEnabled, customer.PeakStart, customer.PeakEnd, customer.PeakRateMultiplier = apiKey.Group.PeakRateEnabled, apiKey.Group.PeakStart, apiKey.Group.PeakEnd, apiKey.Group.PeakRateMultiplier
+		if apiKey.Group.PartnerQuote != nil {
+			// Meter the actual upstream group/model. Only the tariff is pinned
+			// to the original shop offer, never the routing group's sale rules.
+			pinned := *apiKey.Group.PartnerQuote
+			pinned.GroupID = group.ID
+			customer.PartnerQuote = &pinned
+		}
+		cloned.Group = &customer
+	}
 	return &cloned
 }
 

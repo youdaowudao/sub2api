@@ -34,6 +34,7 @@ type redeemRateLimitPolicy uint8
 const (
 	enforceRedeemRateLimit redeemRateLimitPolicy = iota
 	bypassRedeemRateLimit
+	redeemIntoPartnerWallet
 )
 
 type ctxKeySkipRedeemAffiliate struct{}
@@ -223,9 +224,14 @@ func (s *RedeemService) GenerateCodes(ctx context.Context, req GenerateCodesRequ
 		value = 0
 	}
 
+	generate := s.GenerateRandomCode
+	if PartnerIssuer(ctx) > 0 && (codeType == RedeemTypeInvitation || codeType == RedeemTypePartnerCredit) {
+		// Keep the same entropy in the original 32-character database column.
+		generate = GenerateRedeemCode
+	}
 	codes := make([]RedeemCode, 0, req.Count)
 	for i := 0; i < req.Count; i++ {
-		code, err := s.GenerateRandomCode()
+		code, err := generate()
 		if err != nil {
 			return nil, fmt.Errorf("generate code: %w", err)
 		}
@@ -450,6 +456,12 @@ func (s *RedeemService) redeem(ctx context.Context, actor EnterpriseIdentity, co
 	}
 
 	// 检查兑换码状态和码本身的过期时间
+	if !partnerRedemptionAllowed(ctx, redeemCode.Type, rateLimitPolicy) {
+		if rateLimitPolicy == enforceRedeemRateLimit {
+			s.incrementRedeemErrorCount(ctx, actor.UserID)
+		}
+		return nil, ErrRedeemCodeNotFound
+	}
 	if redeemCode.IsExpired() {
 		if rateLimitPolicy == enforceRedeemRateLimit {
 			s.incrementRedeemErrorCount(ctx, actor.UserID)
@@ -465,6 +477,10 @@ func (s *RedeemService) redeem(ctx context.Context, actor EnterpriseIdentity, co
 
 	// 验证兑换码类型的前置条件。邀请码属于注册流程，不能通过普通兑换接口使用。
 	switch redeemCode.Type {
+	case RedeemTypePartnerCredit, RedeemTypePartnerStock:
+		if !validPartnerFaceValue(redeemCode.Value) {
+			return nil, ErrInvalidPartnerFaceValue
+		}
 	case RedeemTypeBalance, RedeemTypeConcurrency:
 	case RedeemTypeSubscription:
 		if redeemCode.GroupID == nil {
@@ -501,6 +517,22 @@ func (s *RedeemService) redeem(ctx context.Context, actor EnterpriseIdentity, co
 
 	// 【关键】先标记兑换码为已使用，确保并发安全
 	// 利用数据库乐观锁（WHERE status = 'unused'）保证原子性
+	if redeemCode.Type == RedeemTypePartnerCredit || redeemCode.Type == RedeemTypePartnerStock {
+		settler, ok := s.redeemRepo.(partnerCodeSettler)
+		if !ok {
+			return nil, errors.New("missing partner code repository")
+		}
+		if err := settler.ApplyPartnerCode(txCtx, redeemCode, userID); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit partner redemption: %w", err)
+		}
+		if redeemCode.Type == RedeemTypePartnerCredit {
+			s.invalidateRedeemCaches(ctx, userID, redeemCode)
+		}
+		return redeemCode, nil
+	}
 	if actor.UserID != userID {
 		// 与原 Use 同一事务、同一条条件更新。管理员只能兑换公司余额。
 		result, err := tx.Client().ExecContext(txCtx, `UPDATE redeem_codes SET status=$1,used_by=$2,used_at=$3,operator_id=$4
@@ -598,7 +630,7 @@ func (s *RedeemService) redeem(ctx context.Context, actor EnterpriseIdentity, co
 // invalidateRedeemCaches 失效兑换相关的缓存
 func (s *RedeemService) invalidateRedeemCaches(ctx context.Context, userID int64, redeemCode *RedeemCode) {
 	switch redeemCode.Type {
-	case RedeemTypeBalance:
+	case RedeemTypeBalance, RedeemTypePartnerCredit:
 		if s.authCacheInvalidator != nil {
 			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
 		}

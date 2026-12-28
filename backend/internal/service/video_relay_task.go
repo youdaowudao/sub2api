@@ -43,6 +43,9 @@ var (
 )
 
 type VideoRelayTask struct {
+	PartnerSiteID       int64   `json:"-"`
+	PartnerPurchaseRate float64 `json:"-"`
+
 	OpsDiagnostic                 string `json:"-"`
 	LateSubmissionEvidenceApplied bool   `json:"-"`
 	LateRefundCorrectionApplied   bool   `json:"-"`

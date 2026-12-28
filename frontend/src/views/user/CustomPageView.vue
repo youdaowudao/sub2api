@@ -59,7 +59,7 @@
           </div>
         </div>
 
-        <QuickStartArticle v-else-if="isBuiltinQuickStart" />
+        <QuickStartArticle v-else-if="isBuiltinQuickStart" :settings="appStore.cachedPublicSettings" />
 
         <!-- Markdown mode with TOC -->
         <div v-else-if="isMarkdownMode" class="flex h-full overflow-hidden">

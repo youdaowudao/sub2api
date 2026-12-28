@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 
 	"github.com/gin-gonic/gin"
 )
@@ -21,6 +22,7 @@ type AuthHandler struct {
 	cfg                  *config.Config
 	authService          *service.AuthService
 	userService          *service.UserService
+	tickets              ticket.Repository
 	settingSvc           *service.SettingService
 	promoService         *service.PromoService
 	redeemService        *service.RedeemService
@@ -468,7 +470,13 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		return
 	}
 
-	user, err := h.userService.GetByID(service.WithEnterpriseStatus(c.Request.Context()), subject.UserID)
+	profileCtx := service.WithEnterpriseStatus(c.Request.Context())
+	initialTickets := c.Query("tickets") == "initial"
+	checkTickets := (initialTickets || c.Query("tickets") == "1") && h.tickets != nil
+	if checkTickets && initialTickets {
+		profileCtx = service.WithTicketProfile(profileCtx)
+	}
+	user, err := h.userService.GetByID(profileCtx, subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -482,7 +490,8 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 
 	type UserResponse struct {
 		userProfileResponse
-		RunMode string `json:"run_mode"`
+		RunMode string          `json:"run_mode"`
+		Tickets *ticket.Summary `json:"tickets,omitempty"`
 	}
 
 	runMode := config.RunModeStandard
@@ -490,7 +499,20 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		runMode = h.cfg.RunMode
 	}
 
+	var summary *ticket.Summary
+	if checkTickets {
+		siteID := service.PartnerSiteID(c.Request.Context())
+		actor := ticket.Actor{ID: subject.UserID, Admin: siteID == 0 && user.IsAdmin(), SiteID: siteID, IncludeOwned: siteID == 0 && (!initialTickets || user.TicketOwnerSiteID != 0)}
+		if initialTickets && !actor.Admin && !user.HasOpenTickets && !actor.IncludeOwned {
+			summary = &ticket.Summary{Open: map[int64]int64{}, Unread: map[int64]int64{}}
+		} else if data, err := h.tickets.Summary(c.Request.Context(), actor); err == nil {
+			summary = &data
+		} else {
+			slog.Warn("ticket summary unavailable")
+		}
+	}
 	response.Success(c, UserResponse{
+		Tickets:             summary,
 		userProfileResponse: userProfileResponseFromService(user, identities),
 		RunMode:             runMode,
 	})
@@ -654,7 +676,12 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 		return
 	}
 
-	frontendBaseURL := h.settingSvc.ResolvePasswordResetFrontendURL(c.Request.Context(), c.GetHeader("Origin"))
+	var frontendBaseURL string
+	if site := service.PartnerFromContext(c.Request.Context()); site != nil {
+		frontendBaseURL = site.ResetOrigin()
+	} else {
+		frontendBaseURL = h.settingSvc.ResolvePasswordResetFrontendURL(c.Request.Context(), c.GetHeader("Origin"))
+	}
 	if frontendBaseURL == "" {
 		slog.Error("frontend_url not configured in settings or config; cannot build password reset link")
 		response.InternalError(c, "Password reset is not configured")

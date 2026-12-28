@@ -134,6 +134,11 @@ export const FeatureFlags = {
     mode: 'opt-in',
     label: 'Risk Control',
   }),
+  partner: defineFlag({
+    key: 'partner_enabled',
+    mode: 'opt-in',
+    label: 'Partner',
+  }),
   affiliate: defineFlag({
     key: 'affiliate_enabled',
     mode: 'opt-in',

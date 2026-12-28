@@ -1,13 +1,28 @@
 package service
 
 import (
+	"context"
 	"slices"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
+// Only initial profile restoration needs to discover open tickets on another device.
+type ticketProfileKey struct{}
+
+func WithTicketProfile(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ticketProfileKey{}, true)
+}
+
+func WantsTicketProfile(ctx context.Context) bool {
+	enabled, _ := ctx.Value(ticketProfileKey{}).(bool)
+	return enabled
+}
+
 type User struct {
+	HasOpenTickets                 bool  `json:"-"`
+	TicketOwnerSiteID              int64 `json:"-"`
 	ID                             int64
 	EnterpriseID                   int64
 	EnterpriseRole                 string

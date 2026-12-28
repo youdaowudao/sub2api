@@ -224,5 +224,6 @@ func testServerLifecycle(entClient *ent.Client, tracker *service.VideoRelayTrack
 		nil, // referenceMediaService
 		nil, // userAccountBlocks
 		nil, // imageStorageSettings
+		nil, // ticketFiles
 	)
 }

@@ -16,6 +16,7 @@ func EnterpriseTransferLimits(settings map[string]string) (personal, company flo
 }
 
 var (
+	ErrEnterpriseTransferSite    = infraerrors.Conflict("ENTERPRISE_TRANSFER_SITE", "当前账号是分站站长，转入会注销原账号并影响分站运营。请使用另一个账号加入企业。")
 	ErrEnterpriseTransferChanged = infraerrors.Conflict("ENTERPRISE_TRANSFER_CHANGED", "转入金额或账户信息已变化，请重新核对后确认。原账号未注销。")
 	ErrEnterpriseTransferBusy    = infraerrors.Conflict("ENTERPRISE_TRANSFER_BUSY", "旧账号还有任务或请求正在结算，请稍后再试。原账号未注销。")
 	ErrEnterpriseTransferBalance = infraerrors.BadRequest("ENTERPRISE_TRANSFER_BALANCE", "旧余额超过个人上限，请先使用原账号的余额。原账号未注销。")

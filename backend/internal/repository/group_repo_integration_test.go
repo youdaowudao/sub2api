@@ -1518,3 +1518,23 @@ func (s *GroupRepoSuite) TestGroupOptionsProjection() {
 	}
 
 }
+
+func (s *GroupRepoSuite) TestAssistantUsesCustomerRateWithoutChangingTheNormalGroup() {
+	customer := mustCreateUser(s.T(), s.tx.Client(), &service.User{})
+	g := &service.Group{Name: "assistant-rate", Platform: service.PlatformOpenAI, RateMultiplier: 4, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard}
+	s.Require().NoError(s.repo.Create(s.ctx, g))
+	_, err := s.tx.ExecContext(s.ctx, `INSERT INTO user_group_rate_multipliers(user_id,group_id,rate_multiplier) VALUES ($1,$2,1)`, customer.ID, g.ID)
+	s.Require().NoError(err)
+	projected, err := s.repo.ListActiveForAssistant(s.ctx, customer.ID)
+	s.Require().NoError(err)
+	for _, row := range projected {
+		if row.ID == g.ID {
+			s.Require().Equal(1.0, row.RateMultiplier)
+			fresh, err := s.repo.GetByID(s.ctx, g.ID)
+			s.Require().NoError(err)
+			s.Require().Equal(4.0, fresh.RateMultiplier)
+			return
+		}
+	}
+	s.Fail("missing eligible group")
+}

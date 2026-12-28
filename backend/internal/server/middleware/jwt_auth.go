@@ -69,6 +69,11 @@ func jwtAuth(
 		}
 
 		// 从数据库获取最新的用户信息
+		if claims.PartnerSiteID != service.PartnerSiteID(c.Request.Context()) {
+			AbortWithError(c, 401, "INVALID_TOKEN", "Invalid token")
+			return
+		}
+
 		user, err := userService.GetByID(c.Request.Context(), claims.UserID)
 		if err != nil {
 			if errors.Is(err, service.ErrUserNotFound) {

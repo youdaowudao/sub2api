@@ -11,7 +11,7 @@ import (
 
 func (r *affiliateRepository) LookupInviter(ctx context.Context, lookup service.InviterLookup) (*service.InviterAccount, error) {
 	const projection = "SELECT u.id, u.email, u.username, u.status FROM users u "
-	const personal = "WHERE u.deleted_at IS NULL AND u.enterprise_id IS NULL AND "
+	const personal = "WHERE u.deleted_at IS NULL AND u.partner_site_id IS NULL AND u.enterprise_id IS NULL AND "
 	var query string
 	var arg any
 	switch {
@@ -58,8 +58,8 @@ func (r *affiliateRepository) GetUserInviter(ctx context.Context, userID int64) 
 SELECT COALESCE(a.inviter_id, 0), COALESCE(inviter.email, ''), COALESCE(inviter.username, '')
 FROM users u
 LEFT JOIN user_affiliates a ON a.user_id = u.id
-LEFT JOIN users inviter ON inviter.id = a.inviter_id AND inviter.deleted_at IS NULL AND inviter.status = $3
-WHERE u.id = $1 AND u.deleted_at IS NULL AND u.role = $2 AND u.enterprise_id IS NULL`, userID, service.RoleUser, service.StatusActive)
+LEFT JOIN users inviter ON inviter.id = a.inviter_id AND inviter.deleted_at IS NULL AND inviter.partner_site_id IS NULL AND inviter.status = $3
+WHERE u.id = $1 AND u.deleted_at IS NULL AND u.partner_site_id IS NULL AND u.role = $2 AND u.enterprise_id IS NULL`, userID, service.RoleUser, service.StatusActive)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,7 @@ func loadInviterParticipants(ctx context.Context, client *dbent.Client, userID, 
 SELECT u.id, u.email, u.username, u.role, u.status, u.enterprise_id IS NOT NULL, a.user_id IS NOT NULL, COALESCE(a.inviter_id, 0)
 FROM users u
 LEFT JOIN user_affiliates a ON a.user_id = u.id
-WHERE u.id IN ($1, $2) AND u.deleted_at IS NULL`, userID, inviterID)
+WHERE u.id IN ($1, $2) AND u.deleted_at IS NULL AND u.partner_site_id IS NULL`, userID, inviterID)
 	if err != nil {
 		return target, inviter, err
 	}

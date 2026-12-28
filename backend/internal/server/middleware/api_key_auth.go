@@ -221,6 +221,11 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			}
 		}
 		if isResponsesWebSocketRoute(c) {
+			if strings.EqualFold(c.GetHeader("Upgrade"), "websocket") && service.PartnerFromContext(c.Request.Context()) != nil {
+				turns := service.WatchPartnerTurns(service.PartnerFromContext(c.Request.Context()))
+				defer turns.Close()
+				c.Set("partner_stream", turns)
+			}
 			bindWSGenerationAuthRefresh(c, apiKeyService, subscriptionService, cfg, apiKeyString)
 		}
 
@@ -398,9 +403,15 @@ func wsGenerationSamePolicy(initial, latest *service.APIKey) bool {
 
 func bindWSGenerationAuthRefresh(c *gin.Context, keySvc *service.APIKeyService, subSvc *service.SubscriptionService, cfg *config.Config, credential string) {
 	clientIP := ip.GetSecurityClientIP(c, cfg.TrustForwardedIPForAPIKeyACL())
+	v, _ := c.Get("partner_stream")
+	turns, _ := v.(*service.PartnerTurns)
 	c.Set(wsGenerationAuthRefreshContextKey, WSGenerationAuthRefresh(func(ctx context.Context, initial *service.APIKey) (*service.APIKey, *service.UserSubscription, *WSGenerationAuthRejection) {
 		if keySvc == nil || credential == "" {
 			return nil, nil, &WSGenerationAuthRejection{Status: 503, Code: "API_KEY_AUTH_OVERLOADED", Message: "API key authentication is temporarily unavailable"}
+		}
+		ctx, available := turns.Current(ctx)
+		if !available {
+			return nil, nil, &WSGenerationAuthRejection{Status: 403, Code: "PARTNER_SITE_PAUSED", Message: "This site or address is paused（本站或当前访问地址已暂停，请联系站长）"}
 		}
 		latest, err := keySvc.GetByKey(ctx, credential)
 		if err != nil {
@@ -568,6 +579,11 @@ func apiKeyBalanceBelowAuthThreshold(balance float64, _ *config.Config) bool {
 }
 
 func validateAPIKeyGroupAllowed(apiKey *service.APIKey) bool {
+	if apiKey != nil && apiKey.PartnerSiteID != 0 {
+		return apiKey.User != nil && apiKey.GroupID != nil && apiKey.Group != nil && apiKey.Group.ID == *apiKey.GroupID &&
+			apiKey.Group.PartnerQuote != nil && apiKey.Group.PartnerQuote.SiteID == apiKey.PartnerSiteID &&
+			apiKey.Group.PartnerQuote.GroupID == apiKey.Group.ID && apiKey.Group.IsActive()
+	}
 	if apiKey == nil || apiKey.User == nil {
 		return true
 	}

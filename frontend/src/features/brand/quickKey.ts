@@ -47,6 +47,7 @@ export async function getCurrentQuickImport(selected: ApiKey, target: ImportApp)
     keysAPI.getById(selected.id).catch(error => offline(error, selected)),
     target === 'dsh' ? null : getPublicSettings().catch(error => offline(error, 'offline' as const))
   ])
+  if (settings !== 'offline' && settings?.partner_customer) return { key, app: null }
   const group = key.group
   if (key.id !== selected.id || !isImportableKey(key) || group?.status !== 'active' ||
       group.platform !== selected.group?.platform || group.id !== selected.group?.id) {

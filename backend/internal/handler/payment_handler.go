@@ -120,11 +120,11 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 
 	subject, _ := middleware2.GetAuthSubjectFromContext(c)
 	var enterpriseBilling *service.EnterpriseBillingRates
-	if subject.EnterpriseID > 0 && cfg.EnterpriseBilling.Valid() {
+	if subject.EnterpriseID > 0 && c.Query("target") != service.PartnerStockOrder && cfg.EnterpriseBilling.Valid() {
 		enterpriseBilling = &cfg.EnterpriseBilling
 	}
 	planList := []checkoutPlan{}
-	if subject.EnterpriseID == 0 {
+	if subject.EnterpriseID == 0 && service.PartnerFromContext(ctx) == nil && c.Query("target") != service.PartnerStockOrder {
 		// Fetch plans with group info
 		plans, _ := h.configService.ListPlansForSale(ctx)
 		groupInfo := h.configService.GetGroupInfoMap(ctx, plans)
@@ -147,7 +147,27 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 		}
 	}
 
+	localCfg := *cfg
+	cfg = &localCfg
+	target := ""
+	if site := service.PartnerFromContext(ctx); site != nil {
+		target = service.PartnerCustomerOrder
+		cfg.BalanceDisabled = cfg.BalanceDisabled || !cfg.Enabled || !site.OnlinePayment
+		cfg.RechargeFeeRate = site.CollectionRate
+	} else if c.Query("target") == service.PartnerStockOrder {
+		target = service.PartnerStockOrder
+		cfg.BalanceDisabled = cfg.BalanceDisabled || !cfg.Enabled
+		cfg.RechargeFeeRate = 0
+	}
+	if target != "" {
+		cfg.BalanceRechargeMultiplier = 1
+		cfg.RechargeBonusTiers = nil
+		cfg.HelpText = ""
+		cfg.HelpImageURL = ""
+		cfg.RechargeBonusNotice = ""
+	}
 	response.Success(c, checkoutInfoResponse{
+		Target:                        target,
 		Methods:                       limitsResp.Methods,
 		GlobalMin:                     limitsResp.GlobalMin,
 		GlobalMax:                     limitsResp.GlobalMax,
@@ -170,6 +190,7 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 
 type checkoutInfoResponse struct {
 	EnterpriseBilling             *service.EnterpriseBillingRates `json:"enterprise_billing,omitempty"`
+	Target                        string                          `json:"target,omitempty"`
 	Methods                       map[string]service.MethodLimits `json:"methods"`
 	GlobalMin                     float64                         `json:"global_min"`
 	GlobalMax                     float64                         `json:"global_max"`
@@ -285,7 +306,7 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 	if subject.EnterpriseID != 0 && req.OrderType == "" {
 		req.OrderType = payment.OrderTypeBalance
 	}
-	if subject.EnterpriseID != 0 && req.OrderType != payment.OrderTypeBalance {
+	if !enterpriseActor(c).AllowsPayment(req.OrderType) {
 		response.ErrorFrom(c, service.ErrEnterpriseForbidden)
 		return
 	}

@@ -44,6 +44,10 @@ vi.mock('@/stores/payment', () => ({
   }),
 }))
 
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({ cachedPublicSettings: { partner_customer: true, payment_enabled: routeState.query.resume_token !== 'resume-customer' } }),
+}))
+
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     refreshUser,
@@ -121,6 +125,24 @@ describe('PaymentResultView', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('uses the recorded customer credit after collection closes and keeps the invoice available', async () => {
+    routeState.query = { resume_token: 'resume-customer' }
+    resolveOrderPublicByResumeToken.mockResolvedValue({
+      data: { ...orderFactory('COMPLETED'), order_type: 'partner_customer', amount: 98.4, pay_amount: 100, fee_rate: 1.6 },
+    })
+    const wrapper = mount(PaymentResultView, {
+      global: { stubs: { OrderStatusBadge: true } },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('98.40')
+    expect(wrapper.text()).toContain('1.60')
+    expect(wrapper.text()).not.toContain('98.43')
+    expect(wrapper.text()).not.toContain('1.57')
+    expect(wrapper.text()).not.toContain('payment.result.backToRecharge')
+    expect(wrapper.text()).toContain('payment.result.viewOrders')
+    wrapper.unmount()
   })
 
   it('renders a pending state instead of a failure state when the restored order is still pending', async () => {

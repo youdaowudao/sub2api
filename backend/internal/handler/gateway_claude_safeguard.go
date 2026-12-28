@@ -289,10 +289,14 @@ func (h *GatewayHandler) recordGatewayCyberPolicyIfMarked(
 	if forwardErrored && gwSvc != nil {
 		releaseReservation = service.InflightReservationFromContext(requestCtx).Acquire()
 	}
+	station := service.PartnerFromContext(requestCtx)
 	go func() {
 		defer releaseReservation()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if station != nil {
+			ctx = service.WithPartnerHost(ctx, station)
+		}
 		if forwardErrored && gwSvc != nil {
 			ctx = usageRecordContext(requestCtx, ctx)
 		}
@@ -419,9 +423,15 @@ func (h *GatewayHandler) recordGatewayOpenAISafetyIfMarked(
 	if account != nil {
 		in.Provider = account.Platform
 	}
+	// The client may disconnect before this runs. Keep the originating
+	// site for the user lookup and the notification sender.
+	station := service.PartnerFromContext(requestCtx)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), imageSafetyRecordTimeout)
 		defer cancel()
+		if station != nil {
+			ctx = service.WithPartnerHost(ctx, station)
+		}
 		cmSvc.RecordOpenAISafetyEvent(ctx, in)
 	}()
 }

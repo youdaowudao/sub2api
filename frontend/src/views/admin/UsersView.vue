@@ -939,7 +939,7 @@ import Icon from '@/components/icons/Icon.vue'
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const subsitePath = computed(() => router?.getRoutes?.().find(r => r.path === '/admin/subsites')?.path)
+const subsitePath = computed(() => appStore.cachedPublicSettings?.partner_enabled ? '/admin/partners' : undefined)
 const view = ref<'users' | 'companies'>('users')
 const company = ref<AdminUser>()
 const companyList = computed(() => view.value === 'companies' && !company.value)

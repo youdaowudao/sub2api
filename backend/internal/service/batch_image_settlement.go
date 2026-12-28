@@ -164,6 +164,11 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 	if err != nil {
 		return nil, err
 	}
+	if job.PartnerSiteID > 0 {
+		// Group cost is charged only for successful items. The provider rate
+		// is for account statistics and must not change the site's purchase.
+		cmd.Partner = partnerMediaBill(job.PartnerSiteID, float64(job.SuccessCount)*job.BaseUnitPrice*job.AccountRateMultiplier*job.BatchDiscountMultiplier, job.PartnerPurchaseRate)
+	}
 	now := time.Now()
 	outputExpiresAt := now.Add(s.outputRetentionAfterTerminal())
 	cmd.SettleJob = &MarkBatchImageJobSettledParams{

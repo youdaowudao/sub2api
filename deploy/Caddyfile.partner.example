@@ -1,0 +1,47 @@
+# 分站入口示例，替换三个示例域名和本机端口后使用。
+# 主站、备用域名和自有域名共用原 HTTP 服务，未登记的 Host 在应用内拒绝。
+# 将本段全局选项与 deploy/Caddyfile 的全局块合并。只让入口进程访问申请接口。
+{
+    servers {
+        strict_sni_host on
+        max_header_size 64KB
+    }
+    on_demand_tls {
+        ask http://127.0.0.1:8080/internal/partner-tls
+    }
+}
+
+(app) {
+    @private path /internal/partner-tls /internal/partner-tls/*
+    respond @private 404
+    reverse_proxy 127.0.0.1:8080 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        flush_interval -1
+    }
+}
+
+# 主站须预先在系统设置里登记。实际使用时保留原有主站规则。
+main.example.org, api.example.org {
+    import app
+}
+
+# shops.example.net 及 *.shops.example.net 均指向入口。
+# 用已获授权的 DNS 服务商签发平台根域名与通配证书。
+# PARTNER_DNS_PROVIDER 填已安装的 DNS 模块名，按服务商要求配置运行环境。
+shops.example.net, *.shops.example.net {
+    tls {
+        dns {$PARTNER_DNS_PROVIDER}
+    }
+    import app
+}
+
+# 自有域名按需签发与续期。ask 只准许归属验证过的名字。
+# /.well-known/partner-routing 须原样转给应用，保留 Host 与响应正文。
+https:// {
+    tls {
+        on_demand
+    }
+    import app
+}

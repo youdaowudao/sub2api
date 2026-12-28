@@ -32,6 +32,9 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if req.OrderType == "" {
 		req.OrderType = payment.OrderTypeBalance
 	}
+	if err := scopePartnerPayment(ctx, &req); err != nil {
+		return nil, err
+	}
 	if normalized := NormalizeVisibleMethod(req.PaymentType); normalized != "" {
 		req.PaymentType = normalized
 	}
@@ -56,13 +59,20 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if user.Status != payment.EntityStatusActive {
 		return nil, infraerrors.Forbidden("USER_INACTIVE", "user account is disabled")
 	}
-	if req.Actor.CompanyID != 0 && (user.EnterpriseID != req.Actor.CompanyID || user.ID != req.Actor.WalletID() || req.OrderType != payment.OrderTypeBalance) {
+	if req.Actor.CompanyID != 0 && (user.EnterpriseID != req.Actor.CompanyID || user.ID != req.Actor.WalletID() || !req.Actor.AllowsPayment(req.OrderType)) {
 		return nil, ErrEnterpriseForbidden
 	}
 	if s.notificationEmailService != nil && req.Actor.UserID == req.UserID {
 		s.notificationEmailService.RememberRecipientLocale(ctx, req.UserID, user.Email, req.Locale)
 	}
 	feeRate := cfg.RechargeFeeRate
+	if isPartnerOrder(req.OrderType) {
+		var err error
+		req.partnerSite, feeRate, err = partnerOrderBinding(ctx, s.entClient, req)
+		if err != nil {
+			return nil, err
+		}
+	}
 	methodCurrency := payment.DefaultPaymentCurrency
 	if s.configService != nil {
 		methodCurrency, err = s.configService.ValidateMethodCurrencyConsistency(ctx, req.PaymentType)
@@ -83,7 +93,11 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 		bonusAmount = quote.Bonus
 		orderAmount = quote.Credited
 	}
-	payAmountStr, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, methodCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+	gatewayRate := feeRate
+	if isPartnerOrder(req.OrderType) {
+		gatewayRate = 0
+	}
+	payAmountStr, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, gatewayRate, methodCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +113,13 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 		selectedCurrency = paymentProviderConfigCurrency(sel.ProviderKey, sel.Config)
 	}
 	if selectedCurrency != methodCurrency {
-		payAmountStr, payAmount, err = calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, selectedCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+		payAmountStr, payAmount, err = calculateCreateOrderPayAmountForOrderType(limitAmount, gatewayRate, selectedCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if isPartnerOrder(req.OrderType) {
+		orderAmount, err = partnerNetCredit(payAmount, feeRate, selectedCurrency)
 		if err != nil {
 			return nil, err
 		}
@@ -120,7 +140,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	}
 	resp, err := s.invokeProvider(ctx, order, req, cfg, limitAmount, payAmountStr, payAmount, plan, sel)
 	if err != nil {
-		_, _ = s.entClient.PaymentOrder.UpdateOneID(order.ID).
+		_, _ = s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(order.ID), paymentorder.StatusEQ(OrderStatusPending)).
 			SetStatus(OrderStatusFailed).
 			Save(ctx)
 		return nil, err
@@ -134,7 +154,7 @@ func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrder
 	}
 	// 订单类型必须走白名单：未知类型会跳过充值开关与倍率计算，履约时却仍按余额到账。
 	switch req.OrderType {
-	case payment.OrderTypeBalance:
+	case payment.OrderTypeBalance, PartnerStockOrder, PartnerCustomerOrder:
 		if cfg.BalanceDisabled {
 			return nil, infraerrors.Forbidden("BALANCE_PAYMENT_DISABLED", "balance recharge has been disabled")
 		}
@@ -145,6 +165,9 @@ func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrder
 	}
 	if math.IsNaN(req.Amount) || math.IsInf(req.Amount, 0) || req.Amount <= 0 {
 		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "amount must be a positive number")
+	}
+	if isPartnerOrder(req.OrderType) && !decimal.NewFromFloat(req.Amount).Equal(decimal.NewFromFloat(req.Amount).Round(2)) {
+		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "请输入符合支付金额精度的金额")
 	}
 	if (cfg.MinAmount > 0 && req.Amount < cfg.MinAmount) || (cfg.MaxAmount > 0 && req.Amount > cfg.MaxAmount) {
 		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "amount out of range").
@@ -228,6 +251,12 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	}
 	if selectedProviderKey != "" {
 		b.SetProviderKey(selectedProviderKey)
+	}
+	if isPartnerOrder(req.OrderType) {
+		if providerSnapshot == nil {
+			providerSnapshot = make(map[string]any)
+		}
+		providerSnapshot[partnerOrderSite] = strconv.FormatInt(req.partnerSite, 10)
 	}
 	if providerSnapshot != nil {
 		b.SetProviderSnapshot(providerSnapshot)
@@ -397,7 +426,7 @@ func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, acto
 	}
 	var used float64
 	for _, o := range orders {
-		if o.OrderType == payment.OrderTypeBalance {
+		if o.OrderType == payment.OrderTypeBalance || isPartnerOrder(o.OrderType) {
 			used += o.PayAmount
 			continue
 		}
@@ -914,6 +943,9 @@ func (s *PaymentService) GetActorOrder(ctx context.Context, orderID int64, actor
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
+	if !paymentSiteMatches(ctx, o) {
+		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
+	}
 	return o, nil
 }
 
@@ -939,6 +971,13 @@ func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p Orde
 
 func (s *PaymentService) GetActorOrders(ctx context.Context, actor EnterpriseIdentity, p OrderListParams) ([]*dbent.PaymentOrder, int, error) {
 	q := s.entClient.PaymentOrder.Query().Where(actorOrderScope(actor, false))
+	if PartnerFromContext(ctx) != nil {
+		q = q.Where(paymentorder.OrderTypeEQ(PartnerCustomerOrder), func(sel *sql.Selector) {
+			sel.Where(sql.P(func(b *sql.Builder) {
+				b.Ident(sel.C(paymentorder.FieldProviderSnapshot)).WriteString("->>'partner_site_id' = ").Arg(strconv.FormatInt(PartnerSiteID(ctx), 10))
+			}))
+		})
+	}
 	if p.Status != "" {
 		q = q.Where(paymentorder.StatusEQ(p.Status))
 	}

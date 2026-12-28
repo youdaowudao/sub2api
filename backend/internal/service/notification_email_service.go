@@ -184,9 +184,10 @@ func (e notificationEmailDeliveryError) Unwrap() error {
 }
 
 type notificationEmailUnsubscribeClaims struct {
-	Email string `json:"email"`
-	Event string `json:"event"`
-	Exp   int64  `json:"exp"`
+	SiteID int64  `json:"site_id,omitempty"`
+	Email  string `json:"email"`
+	Event  string `json:"event"`
+	Exp    int64  `json:"exp"`
 }
 
 func NewNotificationEmailService(settingRepo SettingRepository, emailService *EmailService) *NotificationEmailService {
@@ -374,6 +375,10 @@ func (s *NotificationEmailService) PreviewTemplate(ctx context.Context, input No
 	return renderNotificationEmail(normalizedEvent, subject, htmlBody, variables, nil)
 }
 
+// The standard balance templates in both locales use a recharge_url anchor.
+// Preserve all other links, including unsubscribe.
+var balanceRechargeAnchor = regexp.MustCompile(`(?i)<a\b[^>]*\bhref\s*=\s*["']{{\s*recharge_url\s*}}["'][^>]*>[^<]*</a>`)
+
 func (s *NotificationEmailService) Send(ctx context.Context, input NotificationEmailSendInput) error {
 	info, normalizedEvent, err := s.eventInfo(input.Event)
 	if err != nil {
@@ -403,6 +408,9 @@ func (s *NotificationEmailService) Send(ctx context.Context, input NotificationE
 		return notificationEmailTemplateErr(err)
 	}
 	variables := s.runtimeVariables(ctx, normalizedEvent, locale, input)
+	if site := PartnerFromContext(ctx); site != nil && normalizedEvent == NotificationEmailEventBalanceLow && variables["recharge_url"] == "" {
+		tmpl.HTML = balanceRechargeAnchor.ReplaceAllString(tmpl.HTML, "")
+	}
 	rendered, err := renderNotificationEmail(normalizedEvent, tmpl.Subject, tmpl.HTML, variables, input.RawHTMLVariables)
 	if err != nil {
 		return notificationEmailTemplateErr(err)
@@ -441,7 +449,7 @@ func (s *NotificationEmailService) RememberRecipientLocale(ctx context.Context, 
 	if userID > 0 {
 		_ = s.settingRepo.Set(ctx, notificationEmailLocaleUserKeyPrefix+strconv.FormatInt(userID, 10), locale)
 	}
-	if emailHash := notificationEmailHash(email); emailHash != "" {
+	if emailHash := notificationEmailHash(verificationMailboxKey(ctx, email)); emailHash != "" {
 		_ = s.settingRepo.Set(ctx, notificationEmailLocaleEmailKeyPrefix+emailHash, locale)
 	}
 }
@@ -455,7 +463,7 @@ func (s *NotificationEmailService) ResolveRecipientLocale(ctx context.Context, u
 			return normalizeNotificationLocale(locale)
 		}
 	}
-	if emailHash := notificationEmailHash(email); emailHash != "" {
+	if emailHash := notificationEmailHash(verificationMailboxKey(ctx, email)); emailHash != "" {
 		if locale, err := s.settingRepo.GetValue(ctx, notificationEmailLocaleEmailKeyPrefix+emailHash); err == nil && strings.TrimSpace(locale) != "" {
 			return normalizeNotificationLocale(locale)
 		}
@@ -471,7 +479,11 @@ func (s *NotificationEmailService) IsUnsubscribed(ctx context.Context, email, ev
 	if !info.Optional {
 		return false, nil
 	}
-	for _, key := range []string{notificationEmailPreferenceKey(normalizedEvent, email), legacyNotificationEmailPreferenceKey(normalizedEvent, email)} {
+	keys := []string{notificationEmailPreferenceKey(normalizedEvent, verificationMailboxKey(ctx, email))}
+	if PartnerFromContext(ctx) == nil {
+		keys = append(keys, legacyNotificationEmailPreferenceKey(normalizedEvent, email))
+	}
+	for _, key := range keys {
 		if strings.TrimSpace(key) == "" {
 			continue
 		}
@@ -491,6 +503,9 @@ func (s *NotificationEmailService) Unsubscribe(ctx context.Context, token string
 	if err != nil {
 		return NotificationEmailUnsubscribeResult{}, err
 	}
+	if claims.SiteID != PartnerSiteID(ctx) {
+		return NotificationEmailUnsubscribeResult{}, ErrPartnerSiteNotFound
+	}
 	info, normalizedEvent, err := s.eventInfo(claims.Event)
 	if err != nil {
 		return NotificationEmailUnsubscribeResult{}, err
@@ -498,7 +513,7 @@ func (s *NotificationEmailService) Unsubscribe(ctx context.Context, token string
 	if !info.Optional {
 		return NotificationEmailUnsubscribeResult{}, fmt.Errorf("%s is transactional and cannot be unsubscribed", normalizedEvent)
 	}
-	if err := s.settingRepo.Set(ctx, notificationEmailPreferenceKey(normalizedEvent, claims.Email), "unsubscribed"); err != nil {
+	if err := s.settingRepo.Set(ctx, notificationEmailPreferenceKey(normalizedEvent, verificationMailboxKey(ctx, claims.Email)), "unsubscribed"); err != nil {
 		return NotificationEmailUnsubscribeResult{}, err
 	}
 	return NotificationEmailUnsubscribeResult{Event: normalizedEvent, Email: claims.Email, Done: true}, nil
@@ -603,6 +618,9 @@ func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, 
 }
 
 func (s *NotificationEmailService) siteName(ctx context.Context) string {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().SiteName
+	}
 	if s == nil || s.settingRepo == nil {
 		return defaultSiteName
 	}
@@ -614,6 +632,19 @@ func (s *NotificationEmailService) siteName(ctx context.Context) string {
 }
 
 func (s *NotificationEmailService) baseURL(ctx context.Context) string {
+	if site := PartnerFromContext(ctx); site != nil {
+		// The unsubscribe endpoint is a signed GET. It works on the API
+		// address even while the site has no interactive website.
+		if site.ToolProfile != nil {
+			if site.ToolProfile.WebOrigin == "" {
+				return site.ToolProfile.APIOrigin
+			}
+			if !site.Enabled {
+				return site.ToolProfile.WebOrigin
+			}
+		}
+		return site.ResetOrigin()
+	}
 	if s == nil || s.settingRepo == nil {
 		return ""
 	}
@@ -644,7 +675,7 @@ func (s *NotificationEmailService) createUnsubscribeToken(ctx context.Context, e
 	if err != nil {
 		return "", err
 	}
-	claims := notificationEmailUnsubscribeClaims{Email: strings.TrimSpace(email), Event: event, Exp: time.Now().Add(notificationEmailUnsubscribeTTL).Unix()}
+	claims := notificationEmailUnsubscribeClaims{SiteID: PartnerSiteID(ctx), Email: strings.TrimSpace(email), Event: event, Exp: time.Now().Add(notificationEmailUnsubscribeTTL).Unix()}
 	payload, err := json.Marshal(claims)
 	if err != nil {
 		return "", err

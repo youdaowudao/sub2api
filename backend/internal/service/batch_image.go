@@ -126,6 +126,8 @@ type BatchImageJob struct {
 	EstimatedCost           float64
 	HoldAmount              *float64
 	ActualCost              *float64
+	PartnerSiteID           int64   `json:"-"`
+	PartnerPurchaseRate     float64 `json:"-"`
 	BaseUnitPrice           float64
 	GroupRateMultiplier     float64
 	AccountRateMultiplier   float64
@@ -188,6 +190,8 @@ type CreateBatchImageJobParams struct {
 	EstimatedCost           float64
 	HoldAmount              *float64
 	ActualCost              *float64
+	PartnerSiteID           int64   `json:"-"`
+	PartnerPurchaseRate     float64 `json:"-"`
 	BaseUnitPrice           float64
 	GroupRateMultiplier     float64
 	AccountRateMultiplier   float64

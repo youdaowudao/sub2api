@@ -1635,7 +1635,6 @@
                 </div>
                 <Toggle v-model="form.password_reset_enabled" />
               </div>
-              <!-- Frontend URL - Only show when password reset is enabled -->
               <div
                 v-if="form.password_reset_enabled"
                 class="border-t border-gray-100 pt-4 dark:border-dark-700"
@@ -1643,42 +1642,24 @@
                 <label
                   class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                 >
-                  {{ t("admin.settings.registration.frontendUrl") }}
+                  {{ t("admin.settings.registration.frontendUrlAllowlist") }}
                 </label>
-                <input
-                  v-model="form.frontend_url"
-                  type="url"
-                  class="input"
+                <textarea
+                  v-model="frontendUrlAllowlistInput"
+                  rows="3"
+                  class="input font-mono text-sm"
+                  data-testid="frontend-url-allowlist-input"
                   :placeholder="
-                    t('admin.settings.registration.frontendUrlPlaceholder')
+                    t(
+                      'admin.settings.registration.frontendUrlAllowlistPlaceholder',
+                    )
                   "
                 />
                 <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-                  {{ t("admin.settings.registration.frontendUrlHint") }}
+                  {{
+                    t("admin.settings.registration.frontendUrlAllowlistHint")
+                  }}
                 </p>
-                <div class="mt-4">
-                  <label
-                    class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
-                  >
-                    {{ t("admin.settings.registration.frontendUrlAllowlist") }}
-                  </label>
-                  <textarea
-                    v-model="frontendUrlAllowlistInput"
-                    rows="3"
-                    class="input font-mono text-sm"
-                    data-testid="frontend-url-allowlist-input"
-                    :placeholder="
-                      t(
-                        'admin.settings.registration.frontendUrlAllowlistPlaceholder',
-                      )
-                    "
-                  />
-                  <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-                    {{
-                      t("admin.settings.registration.frontendUrlAllowlistHint")
-                    }}
-                  </p>
-                </div>
               </div>
 
               <!-- TOTP 2FA -->
@@ -6663,6 +6644,34 @@
                 </div>
               </div>
 
+              <!-- Website used by email and authorization flows -->
+              <div>
+                <label
+                  class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
+                >
+                  {{ t("admin.settings.registration.frontendUrl") }}
+                </label>
+                <input
+                  v-model="form.frontend_url"
+                  type="url"
+                  class="input"
+                  :placeholder="
+                    t('admin.settings.registration.frontendUrlPlaceholder')
+                  "
+                />
+                <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.registration.frontendUrlHint") }}
+                </p>
+              </div>
+
+              <label v-if="form.partner_policy" class="mb-4 block">
+                <span class="input-label">{{ t('partner.domainSuffix') }}</span>
+                <input v-model.trim="form.partner_policy.domain_suffix" class="input" placeholder="sites.example.net" autocapitalize="off" />
+                <span class="mt-1 block text-sm text-gray-500">{{ t('partner.domainSetup') }}</span>
+              </label>
+              <SiteDirectoryEditor v-if="form.partner_policy" v-model="form.partner_policy.verified_sites" :self-service="!!form.partner_policy.domain_suffix"
+                :website="form.frontend_url" :endpoint="form.api_base_url" />
+
               <!-- API Base URL -->
               <div>
                 <label
@@ -6860,6 +6869,60 @@
                 </button>
               </div>
 
+              <SiteBrandEditor v-model="form.site_brand" />
+              <ToolDistribution v-if="form.partner_policy" v-model="form.partner_policy.tools" edit />
+
+              <fieldset v-if="form.partner_policy" class="space-y-4 rounded-xl border border-gray-200 p-4 dark:border-dark-600">
+                <legend class="px-1 font-medium">{{ t("partner.policy") }}</legend>
+                <label class="flex items-center justify-between gap-3">
+                  <span>{{ t("partner.enable") }}</span>
+                  <Toggle v-model="form.partner_policy.enabled" />
+                </label>
+                <router-link v-if="!form.partner_policy.enabled" to="/admin/partners" class="text-primary-600 underline">
+                  {{ t('partner.admin.directory') }} · {{ t('partner.admin.finance') }}
+                </router-link>
+                <label class="flex items-center gap-3">
+                  <input v-model="form.partner_policy.collection_enabled" type="checkbox" />
+                  {{ t('partner.online.enable') }}
+                </label>
+                <label class="block">
+                  <span class="input-label">{{ t('partner.online.rate') }}</span>
+                  <input v-model.number="form.partner_policy.collection_rate" type="number" min="0" step="any" class="input" required />
+                </label>
+                <label class="block text-sm">
+                  <span>{{ t('partner.money.period') }}</span>
+                  <input v-model.number="form.partner_policy.settlement_hours" type="number" min="0" step="1" class="input" required />
+                </label>
+                <p class="text-sm text-gray-500">{{ t("partner.either") }}</p>
+                <div class="grid gap-4 sm:grid-cols-2">
+                  <label>
+                    <span class="input-label">{{ t("partner.recharge") }}</span>
+                    <input v-model.number="form.partner_policy.min_recharge" type="number" min="0" step="any" class="input" required />
+                  </label>
+                  <label>
+                    <span class="input-label">{{ t("partner.days") }}</span>
+                    <input v-model.number="form.partner_policy.min_days" type="number" min="0" step="1" class="input" required />
+                  </label>
+                </div>
+              <div class="mt-5 space-y-3 border-t border-gray-200 pt-4 dark:border-gray-700">
+                  <h4 class="font-medium">{{ t("partner.salesCatalog") }}</h4>
+                  <p class="text-sm text-gray-500">{{ t("partner.saleDefault") }}</p>
+                  <label v-for="group in partnerStandardGroups" :key="group.id" class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="min-w-0 [overflow-wrap:anywhere]">{{ group.name }}</span>
+                    <select
+                      class="input w-auto"
+                      :data-test="`partner-offer-${group.id}`"
+                      :value="form.partner_policy.group_offers?.[group.id] === undefined ? 'default' : form.partner_policy.group_offers[group.id] ? 'enabled' : 'disabled'"
+                      @change="setPartnerGroupSale(group, $event)"
+                    >
+                      <option value="default">{{ t("partner.priceDefault") }}</option>
+                      <option value="enabled">{{ t("partner.sellable") }}</option>
+                      <option value="disabled">{{ t("partner.unavailable") }}</option>
+                    </select>
+                  </label>
+                </div>
+              </fieldset>
+
               <!-- Contact Info -->
               <div>
                 <label
@@ -6971,9 +7034,6 @@
                     />
                   </div>
                 </div>
-                <p v-if="codexImageGroupOverlap" role="alert" class="text-sm text-red-600 dark:text-red-400">
-                  {{ t("admin.settings.site.autoConnectGroupOverlap") }}
-                </p>
               </section>
               <section class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700">
                 <h3 class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.site.canvasConnectionTitle") }}</h3>
@@ -9505,6 +9565,9 @@ import type {
   Proxy,
 } from "@/types";
 import type { ProviderInstance } from "@/types/payment";
+import ToolDistribution from "@/features/brand/components/ToolDistribution.vue";
+import SiteDirectoryEditor from "@/features/brand/components/SiteDirectoryEditor.vue";
+import SiteBrandEditor from "@/features/brand/components/SiteBrandEditor.vue";
 import AppLayout from "@/components/layout/AppLayout.vue";
 import Icon from "@/components/icons/Icon.vue";
 import Select, { type SelectOption } from "@/components/common/Select.vue";
@@ -9581,6 +9644,20 @@ const autoUpstreamCooldown = ref<AutoUpstreamCooldownView | null>(null);
 const appStore = useAppStore();
 // 关闭 step-up 开关是敏感操作：后端返回 STEP_UP_REQUIRED 时弹 TOTP 码重试
 const settingsStepUp = useStepUp();
+const partnerWasEnabled = ref(false);
+async function confirmPartnerShutdown() {
+  if (!partnerWasEnabled.value || form.partner_policy?.enabled !== false) return true;
+  try {
+    const { getPartnerDirectory } = await import("@/api/partner");
+    const impact = await getPartnerDirectory();
+    const text = t("partner.admin.closeText");
+    const details = t("partner.admin.review", { sites: impact.running, customers: impact.customers });
+    return window.prompt([t("partner.admin.confirmClose"), details, t("partner.admin.closeHelp", { text })].join("\n")) === text;
+  } catch {
+    appStore.showError(t("partner.admin.closeFailed"));
+    return false;
+  }
+}
 const adminSettingsStore = useAdminSettingsStore();
 const isZhLocale = computed(() => locale.value.startsWith("zh"));
 
@@ -9740,6 +9817,18 @@ const eligibleGroups = ref<AdminGroupOption[]>([]);
 const groupListLoaded = ref(false);
 const groupListFailed = ref(false);
 const groupsLoading = ref(false);
+const partnerStandardGroups = computed(() => eligibleGroups.value.filter(
+  (group) => group.subscription_type === "standard",
+));
+function setPartnerGroupSale(group: AdminGroupOption, event: Event) {
+  if (!form.partner_policy) return;
+  const value = (event.target as HTMLSelectElement).value;
+  const options = { ...form.partner_policy.group_offers };
+  if (value === "default") delete options[group.id];
+  else options[group.id] = value === "enabled";
+  form.partner_policy.group_offers = options;
+}
+
 const subscriptionGroups = computed(() => eligibleGroups.value.filter(
   (group) => group.subscription_type === "subscription",
 ));
@@ -10402,6 +10491,8 @@ const form = reactive<SettingsForm>({
   site_subtitle: "Subscription to API Conversion Platform",
   api_base_url: "",
   contact_info: "",
+  site_brand: {},
+  partner_policy: { enabled: false, min_recharge: 100, min_days: 15, collection_rate: 1.6, collection_enabled: false },
   doc_url: "",
   home_content: "",
   compact_home_enabled: false,
@@ -11150,7 +11241,7 @@ const autoConnectGroupOptions = computed(() => Object.fromEntries(autoConnectGro
     if (field.platform === "image") {
       return (group.platform === "openai" || group.platform === "composite") && group.allow_image_generation;
     }
-    return group.platform === field.platform && (field.platform !== "openai" || group.id !== form.quick_import_image_group_id);
+    return group.platform === field.platform;
   });
   const options = buildAdminGroupSelectOptions(candidates, group => ({ value: group.id, label: group.name, disabled: false }), t);
   const id = form[field.key] ?? 0;
@@ -11174,9 +11265,6 @@ const canvasGroupOptions = computed(() => buildAdminGroupSelectOptions(
   t,
 ));
 const gptGroupOverlap = computed(() => (form.quick_import_gpt_group_ids ?? []).includes(form.quick_import_image_group_id ?? 0));
-const codexImageGroupOverlap = computed(() =>
-  (form.quick_import_image_group_id ?? 0) > 0 && form.quick_import_image_group_id === form.auto_connect_codex_group_id
-);
 
 function addGPTGroup(value: string | number | boolean | null) {
   if (typeof value !== "number" || !canvasGroupOptions.value.some(option => option.value === value)) return;
@@ -11889,6 +11977,10 @@ async function loadSettings() {
     settings.payment_load_balance_strategy =
       settings.payment_load_balance_strategy || "round-robin";
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
+    form.site_brand = settings.site_brand ?? {};
+    form.partner_policy = settings.partner_policy ?? form.partner_policy;
+    if (form.partner_policy) form.partner_policy.settlement_hours ??= 24;
+    partnerWasEnabled.value = settings.partner_policy?.enabled === true;
     for (const [key, value] of Object.entries(settings)) {
       if (key === "redeem_shops") continue;
       if (key === "ws_ingress_config" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||
@@ -12235,10 +12327,6 @@ async function saveSettings() {
       form[key] !== savedAutoConnectGroupIds[key] ? [[key, form[key]]] : []
     ));
     const changedCanvasGroups = JSON.stringify(form.quick_import_gpt_group_ids ?? []) !== JSON.stringify(savedQuickImportGPTGroupIds.value);
-    if (codexImageGroupOverlap.value && ("quick_import_image_group_id" in changedAutoConnectGroups || "auto_connect_codex_group_id" in changedAutoConnectGroups)) {
-      appStore.showError(t("admin.settings.site.autoConnectGroupOverlap"));
-      return;
-    }
     if (gptGroupOverlap.value && (changedCanvasGroups || "quick_import_image_group_id" in changedAutoConnectGroups)) {
       appStore.showError(t("admin.settings.site.quickImportGPTGroupOverlap"));
       return;
@@ -12460,6 +12548,8 @@ async function saveSettings() {
       site_subtitle: form.site_subtitle,
       api_base_url: form.api_base_url,
       contact_info: form.contact_info,
+      site_brand: form.site_brand ?? {},
+      partner_policy: form.partner_policy,
       doc_url: form.doc_url,
       home_content: form.home_content,
       // Preserve the legacy value when saving unrelated settings.
@@ -12823,6 +12913,7 @@ async function saveSettings() {
       }
     }
 
+    if (!(await confirmPartnerShutdown())) return;
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
@@ -12859,6 +12950,9 @@ async function saveSettings() {
       form.quick_import_text_model_id = updated.quick_import_text_model_id;
     }
 
+    form.site_brand = updated.site_brand ?? {};
+    form.partner_policy = updated.partner_policy ?? form.partner_policy;
+    partnerWasEnabled.value = updated.partner_policy?.enabled === true;
     for (const [key, value] of Object.entries(updated)) {
       if (key === "redeem_shops") continue;
       if (key === "ws_ingress_config" || key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||

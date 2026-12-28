@@ -420,6 +420,17 @@ describe('RedeemView refresh after redemption', () => {
     wrapper.unmount()
   })
 
+  it('shows the retry instruction from the normalized wallet conflict and keeps the original code', async () => {
+    const message = '分站钱包余额不足，请联系站长补货后重试，兑换码仍可使用'
+    redeem.mockRejectedValueOnce({ status: 409, reason: 'PARTNER_WALLET_SHORT', message })
+    const wrapper = await submitCode()
+    expect(wrapper.text()).toContain(message)
+    expect((wrapper.get('input#code').element as HTMLInputElement).value).toBe(' REDEEM-CODE ')
+    expect(refreshUser).not.toHaveBeenCalled()
+    expect(showSuccess).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('keeps the code and reports failure when the redemption request itself fails', async () => {
     redeem.mockRejectedValue({ response: { data: { detail: 'Invalid code' } } })
     const wrapper = await submitCode()

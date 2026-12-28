@@ -48,7 +48,7 @@ func TestRedeemShopsPublicSelection(t *testing.T) {
 	payload, err := svc.GetPublicSettingsForInjection(ctx)
 	require.NoError(t, err)
 	require.Equal(t, shop, payload.(*PublicSettingsInjectionPayload).RedeemShopURL)
-	origins, err := svc.GetFrameSrcOrigins(ctx)
+	origins, err := svc.GetFrameSrcOrigins(ctx, nil)
 	require.NoError(t, err)
 	require.Contains(t, origins, "https://shop.example.org")
 	require.NotContains(t, origins, "https://other.example.org")

@@ -91,6 +91,7 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		return nil
 	}
 	out := &APIKey{
+		AssistantApp:       k.AssistantApp,
 		ID:                 k.ID,
 		UserID:             k.UserID,
 		Key:                k.Key,
@@ -667,6 +668,9 @@ func RedeemCodeFromService(rc *service.RedeemCode) *RedeemCode {
 		return nil
 	}
 	out := redeemCodeFromServiceBase(rc)
+	if rc.Type == service.RedeemTypePartnerCredit {
+		out.Type = service.RedeemTypeBalance
+	}
 	return &out
 }
 

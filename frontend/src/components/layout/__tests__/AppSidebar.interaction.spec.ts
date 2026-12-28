@@ -6,16 +6,20 @@ import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import zh from '@/i18n/locales/zh'
 import AppSidebar from '../AppSidebar.vue'
+import { useAuthStore } from '@/stores/auth'
+import { authAPI } from '@/api'
 
 const mocks = vi.hoisted(() => ({ rate: vi.fn(), warning: vi.fn(), refreshBatchImageAccess: vi.fn() }))
-const auth = reactive({ isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active', enterprise_role: '' } })
+const auth = reactive({ activeUnreadTickets: 0, tickets: { managed: 0, latest_event: 0 }, isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active', enterprise_role: '' } })
 const app = reactive({ sidebarCollapsed: false, mobileOpen: false, sidebarScrollTop: 0, backendModeEnabled: false, publicSettingsLoaded: true,
   siteName: 'Test', siteLogo: '', siteVersion: '', cachedPublicSettings: { affiliate_enabled: true, redeem_page_enabled: true, available_channels_enabled: true, custom_menu_items: [] as { id: string; visibility: string; label: string; sort_order: number; icon_svg: string }[] },
   toggleSidebar() { app.sidebarCollapsed = !app.sidebarCollapsed }, setMobileOpen(open: boolean) { app.mobileOpen = open }, showWarning: mocks.warning,
 })
 const admin = { customMenuItems: [], fetch: vi.fn(), paymentEnabled: false }
 const onboarding = { isCurrentStep: () => false }
-vi.mock('@/stores', () => ({ useAppStore: () => app, useAuthStore: () => auth, useAdminSettingsStore: () => admin, useOnboardingStore: () => onboarding }))
+let realAuth: ReturnType<typeof useAuthStore> | undefined
+vi.mock('@/api', () => ({ authAPI: { getCurrentUser: vi.fn(), logout: vi.fn() } }))
+vi.mock('@/stores', () => ({ useAppStore: () => app, useAuthStore: () => realAuth ?? auth, useAdminSettingsStore: () => admin, useOnboardingStore: () => onboarding }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => app }))
 vi.mock('@/stores/pluginEntries', () => ({ usePluginEntriesStore: () => ({ forMount: () => [] }) }))
 vi.mock('@/api/user', () => ({ getAffiliateRebateRate: mocks.rate }))
@@ -25,13 +29,19 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   setActivePinia(createPinia()); localStorage.clear(); vi.clearAllMocks()
   auth.isAuthenticated = true; auth.isAdmin = false; auth.isSimpleMode = false; auth.user.id = 1; auth.user.role = 'user'; auth.user.enterprise_role = ''
+  auth.tickets.managed = 0; auth.tickets.latest_event = 0
+  auth.activeUnreadTickets = 0
   app.sidebarCollapsed = false; app.mobileOpen = false; app.backendModeEnabled = false
   app.cachedPublicSettings.affiliate_enabled = true
   app.cachedPublicSettings.custom_menu_items = []
   app.cachedPublicSettings.redeem_page_enabled = true
   mocks.rate.mockResolvedValue({ effective_rebate_rate_percent: 10 })
 })
-afterEach(() => { vi.restoreAllMocks() })
+afterEach(async () => {
+  vi.restoreAllMocks()
+  if (realAuth) await realAuth.logout()
+  realAuth = undefined
+})
 
 async function create(initialPath = '/dashboard') {
   const routes = ['/dashboard', '/admin/dashboard', '/affiliate', '/:pathMatch(.*)*'].map(path => ({
@@ -130,6 +140,128 @@ describe('sidebar referral promotion integration', () => {
 
 
 describe('personal home navigation', () => {
+  it('restarts the staff badge animation for a new event but not when the newest ticket closes', async () => {
+    auth.isAdmin = true
+    auth.user.role = 'admin'
+    auth.tickets.managed = 2
+    auth.tickets.latest_event = 12
+    const { wrapper } = await create()
+    const badge = () => wrapper.get('a[href="/admin/tickets"] .ticket-count')
+    const initial = badge().element
+    auth.tickets.managed = 1
+    auth.tickets.latest_event = 8
+    await flushPromises()
+    expect(badge().text()).toBe('1')
+    expect(badge().element).toBe(initial)
+    auth.tickets.latest_event = 13
+    await flushPromises()
+    expect(badge().element).not.toBe(initial)
+    expect(badge().text()).toBe('1')
+  })
+
+  it.each(['second ticket', 'same unread count', 'list before summary', 'already read'])(
+    'keeps a static personal unread bubble with %s', async scenario => {
+      const store = useAuthStore()
+      realAuth = store
+      const user = { id: 32, role: 'user', status: 'active' }
+      const tickets = { open: { 8: 10, 9: 13 }, managed: 0, latest_event: 0, unread: { 9: 13 } }
+      vi.mocked(authAPI.getCurrentUser).mockResolvedValue({ data: { ...user, tickets } } as never)
+      await store.setToken('synthetic-login')
+      const first = await create()
+      const badge = () => first.wrapper.get('a[href="/tickets"] .ticket-count')
+      expect(badge().text()).toBe('1')
+      expect(badge().classes()).not.toContain('ticket-flash')
+      const initial = badge().element
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60000)
+      if (scenario === 'same unread count') {
+        store.syncTicket({ id: 9, answer_id: 13, unread: false })
+        await flushPromises()
+        expect(first.wrapper.find('a[href="/tickets"] .ticket-count').exists()).toBe(false)
+      }
+      if (scenario === 'list before summary') {
+        store.syncTicket({ id: 8, answer_id: 15, unread: true })
+        await flushPromises()
+        expect(badge().text()).toBe('2')
+        expect(badge().element).toBe(initial)
+      }
+      if (scenario === 'already read') store.syncTicket({ id: 8, answer_id: 15, unread: false })
+      const unread = scenario === 'same unread count' ? { 8: 12 }
+        : scenario === 'already read' ? { 9: 13 }
+        : { 8: scenario === 'list before summary' ? 15 : 12, 9: 13 }
+      vi.mocked(authAPI.getCurrentUser).mockResolvedValue({ data: { ...user, tickets: { ...tickets, unread } } } as never)
+      await store.refreshUser()
+      await flushPromises()
+      expect(badge().text()).toBe(String(Object.keys(unread).length))
+      if (scenario !== 'same unread count') expect(badge().element).toBe(initial)
+      expect(badge().classes()).not.toContain('ticket-flash')
+
+      const next = badge().element
+      clock.mockReturnValue(Date.now() + 60000)
+      await store.refreshUser()
+      await flushPromises()
+      expect(badge().element).toBe(next)
+      first.wrapper.unmount()
+      const { wrapper } = await create('/tickets')
+      const restored = () => wrapper.get('a[href="/tickets"] .ticket-count')
+      expect(restored().classes()).not.toContain('ticket-flash')
+      if (scenario === 'second ticket') {
+        store.syncTicket({ id: 8, answer_id: 12, unread: false })
+        await flushPromises()
+        expect(restored().text()).toBe('1')
+        expect(restored().classes()).not.toContain('ticket-flash')
+        store.syncTicket({ id: 9, answer_id: 15, unread: true })
+        await flushPromises()
+        expect(restored().text()).toBe('1')
+        expect(restored().classes()).not.toContain('ticket-flash')
+      }
+    }
+  )
+
+  it('does not flash the same ticket indicators again when another page mounts the sidebar', async () => {
+    auth.isAdmin = true
+    auth.user.role = 'admin'
+    auth.tickets.managed = 2
+    auth.tickets.latest_event = 12
+    auth.user.id = 21
+    auth.activeUnreadTickets = 1
+    const first = await create('/admin/dashboard')
+    expect(first.wrapper.findAll('.ticket-flash')).toHaveLength(1)
+    first.wrapper.unmount()
+    const { wrapper } = await create('/admin/tickets')
+    expect(wrapper.findAll('.ticket-count')).toHaveLength(2)
+    expect(wrapper.findAll('.ticket-flash')).toHaveLength(0)
+    auth.tickets.latest_event = 8
+    await flushPromises()
+    expect(wrapper.findAll('.ticket-flash')).toHaveLength(0)
+    auth.tickets.latest_event = 13
+    await flushPromises()
+    expect(wrapper.get('a[href="/admin/tickets"] .ticket-count').classes()).toContain('ticket-flash')
+    expect(wrapper.get('a[href="/tickets"] .ticket-count').classes()).not.toContain('ticket-flash')
+    auth.user.id = 2
+    auth.tickets.latest_event = 3
+    await flushPromises()
+    expect(wrapper.findAll('.ticket-flash')).toHaveLength(1)
+    auth.tickets.managed = 0
+    auth.activeUnreadTickets = 0
+    await flushPromises()
+  })
+
+  it('keeps the staff queue separate from personal unread replies and shows dots when collapsed', async () => {
+    auth.isAdmin = true
+    auth.user.role = 'admin'
+    auth.tickets.managed = 4
+    auth.activeUnreadTickets = 1
+    const { wrapper } = await create()
+    expect(wrapper.get('a[href="/admin/tickets"] .ticket-count').text()).toBe('4')
+    expect(wrapper.get('a[href="/tickets"] .ticket-count').text()).toBe('1')
+    app.sidebarCollapsed = true
+    await flushPromises()
+    expect(wrapper.findAll('.ticket-dot')).toHaveLength(2)
+    auth.tickets.managed = 0
+    auth.activeUnreadTickets = 0
+    await flushPromises()
+    expect(wrapper.findAll('.ticket-count')).toHaveLength(0)
+  })
   it('shows 首页 first for regular users, with the existing personal dashboard destination', async () => {
     const { wrapper } = await create()
     const links = wrapper.findAll('nav .sidebar-section a')

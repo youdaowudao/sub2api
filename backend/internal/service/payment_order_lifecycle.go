@@ -341,6 +341,9 @@ func (s *PaymentService) VerifyActorOrder(ctx context.Context, outTradeNo string
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
+	if !paymentSiteMatches(ctx, o) {
+		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
+	}
 	// Only verify orders that are still pending or recently expired
 	if o.Status == OrderStatusPending || o.Status == OrderStatusExpired {
 		result := s.reconcilePaid(ctx, o)
@@ -401,7 +404,7 @@ func (s *PaymentService) VerifyOrderPublic(ctx context.Context, outTradeNo strin
 	o, err := s.entClient.PaymentOrder.Query().
 		Where(paymentorder.OutTradeNo(outTradeNo), paymentorder.PaymentTypeNEQ(enterpriseBankType)).
 		Only(ctx)
-	if err != nil {
+	if err != nil || !paymentSiteMatches(ctx, o) {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
 	return o, nil

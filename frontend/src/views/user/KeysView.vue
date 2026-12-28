@@ -49,11 +49,11 @@
       </template>
 
       <template #actions>
-        <div class="flex justify-end gap-3">
+        <div class="flex flex-wrap items-center justify-end gap-2 sm:gap-3">
           <button
             @click="loadApiKeys"
             :disabled="loading"
-            class="btn btn-secondary"
+            class="btn btn-secondary max-sm:!h-10 max-sm:!w-10 max-sm:!p-0"
             :title="t('common.refresh')"
           >
             <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
@@ -61,7 +61,7 @@
           <div class="relative" ref="columnDropdownRef">
             <button
               @click="showColumnDropdown = !showColumnDropdown"
-              class="btn btn-secondary px-2 md:px-3"
+              class="btn btn-secondary px-2 md:px-3 max-sm:!h-10 max-sm:!w-10 max-sm:!p-0"
               :title="t('keys.columnSettings')"
             >
               <svg class="h-4 w-4 md:mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
@@ -90,10 +90,13 @@
               </button>
             </div>
           </div>
-          <button @click="showCreateModal = true" class="btn btn-primary" data-tour="keys-create-btn">
-            <Icon name="plus" size="md" class="mr-2" />
-            {{ t('keys.createKey') }}
-          </button>
+          <div class="flex items-center justify-end gap-2 sm:gap-3 max-[420px]:w-full max-[420px]:[&>button]:!flex-1" data-testid="key-connect-actions">
+            <AutoConnectButton />
+            <button @click="showCreateModal = true" class="btn btn-primary h-10 whitespace-nowrap" data-tour="keys-create-btn">
+              <Icon name="plus" size="md" class="mr-2" />
+              {{ t('keys.createKey') }}
+            </button>
+          </div>
         </div>
       </template>
 
@@ -403,16 +406,20 @@
             <!-- 一行操作：一键导入（双行字，强调色）+ 手动配置 + 导入到 CC Switch + 编辑 + 删除 -->
             <div data-tour="key-actions" class="flex items-stretch">
               <CodexImportButton
-                v-if="row.group?.status === 'active' && supportsDSH(row.group) && isImportableKey(row)"
+                v-if="!appStore.cachedPublicSettings?.partner_customer && !publicSettings?.partner_customer && row.group?.status === 'active' && supportsDSH(row.group) && isImportableKey(row)"
                 :api-key="row"
                 app="dsh"
                 stacked
                 class="mr-0.5"
               />
               <!-- 没有可导入目标的行保留同宽空位，各行按钮对齐 -->
-              <div class="mr-0.5 flex w-[4.75rem] flex-none items-center">
+              <div :class="appStore.cachedPublicSettings?.tool_site_id ? 'w-[6.25rem]' : 'w-[4.75rem]'" class="mr-0.5 flex flex-none items-center">
+                <div v-if="canImportKey(row) && appStore.cachedPublicSettings?.tool_site_id" class="grid w-full grid-cols-1 gap-1">
+                  <CodexImportButton v-for="target in siteImportApps(row.group)" :key="target"
+                    :api-key="row" :app="target" stacked data-tour="key-codex" />
+                </div>
                 <CodexImportButton
-                  v-if="canImportKey(row)"
+                  v-else-if="canImportKey(row)"
                   :api-key="row"
                   :app="importAppForGroup(row.group, publicSettings?.quick_import_image_group_id) ?? undefined"
                   stacked
@@ -420,7 +427,9 @@
                 />
               </div>
                 <button
+                  v-if="!publicSettings?.partner_preview_only && !appStore.cachedPublicSettings?.partner_preview_only"
                   data-tour="key-use"
+                  :title="publicSettings?.partner_customer && !publicSettings.tool_site_id ? t('keys.partnerImportUnavailable') : undefined"
                   @click="openUseKeyModal(row)"
                   class="key-action hover:bg-green-50 hover:text-green-600 dark:hover:bg-green-900/20 dark:hover:text-green-400"
                 >
@@ -428,7 +437,7 @@
                   <span>{{ t('keys.useKey') }}</span>
                 </button>
                 <button
-                  v-if="!publicSettings?.hide_ccs_import_button"
+                  v-if="!appStore.cachedPublicSettings?.partner_customer && !publicSettings?.partner_customer && !publicSettings?.hide_ccs_import_button"
                   data-tour="key-ccs"
                   @click="importToCcswitch(row)"
                   :title="t('keys.importToCcSwitchHint')"
@@ -1135,6 +1144,7 @@
 
     <!-- Use Key Modal -->
     <UseKeyModal
+      :use-page-for-catalog="Boolean(publicSettings?.tool_site_id)"
       :show="showUseKeyModal"
       :api-key="selectedKey?.key || ''"
       :base-url="publicSettings?.api_base_url || ''"
@@ -1320,6 +1330,7 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 	import Select from '@/components/common/Select.vue'
 	import SearchInput from '@/components/common/SearchInput.vue'
 	import Icon from '@/components/icons/Icon.vue'
+	import AutoConnectButton from '@/features/brand/components/AutoConnectButton.vue'
 	import UseKeyModal from '@/components/keys/UseKeyModal.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
 	import GroupBadge from '@/components/common/GroupBadge.vue'
@@ -1338,7 +1349,7 @@ import {
   type CcSwitchClientType
 } from '@/utils/ccswitchImport'
 import CodexImportButton from '@/features/brand/components/CodexImportButton.vue'
-import { canQuickImport, importAppForGroup } from '@/features/brand/config'
+import { canQuickImport, importAppForGroup, siteImportApps } from '@/features/brand/config'
 
 // Helper to format date for datetime-local input
 const formatDateTimeLocal = (isoDate: string): string => {
@@ -1467,6 +1478,8 @@ const hasUsedImport = useQuickImportUsage(accountId, computed(() => hasUsedQuick
 const importReminder = computed(() => `${t('keys.importDesktopOnly')} ${t('keys.importOpenAssistantFirst')}`)
 
 function canImportKey(key: ApiKey) {
+  if (appStore.cachedPublicSettings?.tool_site_id) return siteImportApps(key.group).length > 0 && isImportableKey(key)
+  if (appStore.cachedPublicSettings?.partner_customer || publicSettings.value?.partner_customer) return false
   return canQuickImport(key.group, publicSettings.value?.quick_import_image_group_id) && isImportableKey(key)
 }
 

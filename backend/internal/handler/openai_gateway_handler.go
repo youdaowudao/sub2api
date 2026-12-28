@@ -276,6 +276,9 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if parent == nil {
 		return base
 	}
+	if site := service.PartnerFromContext(parent); site != nil {
+		base = service.WithPartnerHost(base, site)
+	}
 	if clientRequestID, _ := parent.Value(ctxkey.ClientRequestID).(string); strings.TrimSpace(clientRequestID) != "" {
 		base = context.WithValue(base, ctxkey.ClientRequestID, strings.TrimSpace(clientRequestID))
 	}
@@ -5601,7 +5604,7 @@ func (h *OpenAIGatewayHandler) rejectIfCyberSessionBlocked(c *gin.Context, apiKe
 	if h == nil || h.gatewayService == nil || apiKey == nil {
 		return false
 	}
-	// 开关默认关：先走 ~ns 级缓存开关检查，再付出 key 派生(gjson+sha256)成本。
+	// 开关默认关：先走 `ns 级缓存开关检查，再付出 key 派生(gjson+sha256)成本。
 	if enabled, _ := h.gatewayService.CyberSessionBlockRuntime(c.Request.Context()); !enabled {
 		return false
 	}
@@ -5827,12 +5830,16 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithOwner(c *gin.Context
 	recordProvider := mark.EffectiveProvider(accountPlatform)
 	recordAction := mark.EffectiveAction()
 	recordCategory := mark.EffectiveCategory()
+	station := service.PartnerFromContext(requestCtx)
 	go func() {
 		defer releaseReservation()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if settlementContext != nil {
 			ctx = usageRecordContext(settlementContext, ctx)
+		}
+		if station != nil {
+			ctx = service.WithPartnerHost(ctx, station)
 		}
 		if cmSvc != nil {
 			cmSvc.RecordCyberPolicyEvent(ctx, service.CyberPolicyRecordInput{
@@ -5914,9 +5921,11 @@ func (h *OpenAIGatewayHandler) recordOpenAISafetyIfMarkedWithOwner(c *gin.Contex
 	}
 	c.Set(openAISafetyRecordedKey, true)
 	model = clientRequestedModel(c, model)
+	requestCtx := context.Background()
 	requestID := ""
 	if c.Request != nil {
-		requestID = contentModerationRequestID(c.Request.Context())
+		requestCtx = c.Request.Context()
+		requestID = contentModerationRequestID(requestCtx)
 	}
 	if requestID == "" {
 		requestID = c.Writer.Header().Get("X-Request-Id")
@@ -5970,6 +5979,9 @@ func (h *OpenAIGatewayHandler) recordOpenAISafetyIfMarkedWithOwner(c *gin.Contex
 			}
 		}
 	}
+	// The client may disconnect before this runs. Keep the originating
+	// site for the user lookup and the notification sender.
+	station := service.PartnerFromContext(requestCtx)
 	go func() {
 		defer func() {
 			in.Prompt = ""
@@ -5978,6 +5990,9 @@ func (h *OpenAIGatewayHandler) recordOpenAISafetyIfMarkedWithOwner(c *gin.Contex
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), imageSafetyRecordTimeout)
 		defer cancel()
+		if station != nil {
+			ctx = service.WithPartnerHost(ctx, station)
+		}
 		cmSvc.RecordOpenAISafetyEvent(ctx, in)
 	}()
 }

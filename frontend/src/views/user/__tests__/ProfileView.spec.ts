@@ -27,8 +27,10 @@ vi.mock('@/stores/auth', () => ({
   useAuthStore: () => reactiveAuth
 }))
 
+const { profileSettings } = vi.hoisted(() => ({ profileSettings: { partner_customer: false } }))
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
+    cachedPublicSettings: profileSettings,
     fetchPublicSettings: fetchPublicSettingsMock
   })
 }))
@@ -57,6 +59,7 @@ enableAutoUnmount(afterEach)
 
 describe('ProfileView', () => {
   beforeEach(() => {
+    profileSettings.partner_customer = false
     route.query = {}
     replace.mockReset().mockImplementation(({query}) => { route.query = query; return Promise.resolve() })
     getCheckin.mockReset().mockResolvedValue({enabled:false})
@@ -121,6 +124,17 @@ describe('ProfileView', () => {
     route.query = { tab: 'checkin' }
     await flushPromises()
     expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
+  })
+
+  it('allows the customer to manage their password without loading main records', async () => {
+    profileSettings.partner_customer = true
+    route.query = { tab: 'security' }
+    const w = mount(ProfileView, { global: { stubs: shellStubs } })
+    await flushPromises()
+    expect(w.get('.profile-security').isVisible()).toBe(true)
+    expect(getCheckin).not.toHaveBeenCalled()
+    expect(getHistory).not.toHaveBeenCalled()
+    expect(fetchPublicSettingsMock).not.toHaveBeenCalled()
   })
 
   it('renders the simplified single-column profile shell without separate stat cards', async () => {

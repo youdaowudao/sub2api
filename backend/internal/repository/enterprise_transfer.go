@@ -17,12 +17,14 @@ var _ service.EnterpriseTransferRepository = (*userRepository)(nil)
 func (r *userRepository) PreviewEnterpriseTransfer(ctx context.Context, userID int64, code string) (*service.EnterpriseTransferPreview, error) {
 	var data struct {
 		service.EnterpriseTransferPreview
-		Settings map[string]string
-		Previous decimal.Decimal
+		Settings  map[string]string
+		Previous  decimal.Decimal
+		SiteOwner bool `json:"site_owner"`
 	}
 	err := r.enterpriseRead(ctx, &data, `SELECT jsonb_build_object(
         'company_id',e.owner_id,'company',e.name,'email',u.email,
         'balance',u.balance,'frozen',u.frozen_balance,
+        'site_owner',EXISTS(SELECT 1 FROM partner_sites s WHERE s.owner_id=u.id),
         'settings',(SELECT jsonb_object_agg(key,value) FROM settings WHERE key IN ($3,$4)),
         'previous',(SELECT COALESCE(sum(member.transfer_amount),0) FROM users staff
             JOIN enterprise_members member ON member.user_id=staff.id WHERE staff.enterprise_id=e.owner_id),
@@ -45,6 +47,9 @@ func (r *userRepository) PreviewEnterpriseTransfer(ctx context.Context, userID i
 	}
 	if err != nil {
 		return nil, err
+	}
+	if data.SiteOwner {
+		return nil, service.ErrEnterpriseTransferSite
 	}
 	data.Calculate(data.Settings, data.Previous)
 	return &data.EnterpriseTransferPreview, nil

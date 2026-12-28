@@ -25,7 +25,7 @@ WITH probes AS (
 		split_part(RTRIM(LOWER(TRIM(email)), '.'), '@', 1) AS local_part,
 		split_part(RTRIM(LOWER(TRIM(email)), '.'), '@', 2) AS domain_part
 	FROM users
-	WHERE deleted_at IS NULL AND role <> $3
+	WHERE deleted_at IS NULL AND partner_site_id IS NULL AND role <> $3
 	AND (status=$2 OR EXISTS (SELECT 1 FROM enterprise_members WHERE user_id=users.id AND suspended_by_company AND NOT site_disabled))
 )
 SELECT c.id, c.email, c.username, c.enterprise_role
@@ -126,7 +126,7 @@ WITH companies AS MATERIALIZED (
     AND NOT owner_api_disabled RETURNING owner_id
 ), disabled AS (
 UPDATE users SET status = $1, updated_at = NOW()
-WHERE id = ANY($2) AND deleted_at IS NULL AND role <> $3
+WHERE id = ANY($2) AND deleted_at IS NULL AND partner_site_id IS NULL AND role <> $3
 AND (enterprise_role IS DISTINCT FROM 'owner' OR id IN (SELECT owner_id FROM companies WHERE personal))
 AND id NOT IN (SELECT owner_id FROM companies WHERE NOT personal)
 AND (status <> $1 OR EXISTS (SELECT 1 FROM enterprise_members WHERE user_id=users.id AND suspended_by_company AND NOT site_disabled))

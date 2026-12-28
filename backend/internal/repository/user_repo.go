@@ -66,6 +66,9 @@ func (r *userRepository) CreateWithEmailAliasGuardAndDomainLimit(ctx context.Con
 }
 
 func (r *userRepository) create(ctx context.Context, userIn *service.User, guardEmailAlias bool, domainLimit string) error {
+	if site := service.PartnerFromContext(ctx); site != nil && userIn != nil && site.OwnerEmailMatch(userIn.Email) {
+		return service.ErrEmailExists
+	}
 	if userIn == nil {
 		return nil
 	}
@@ -107,6 +110,7 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 	if domainLimit != "" {
 		lockKeys = append(lockKeys, registrationEmailDomainLockKey(domainLimit))
 	}
+	scopeEmailLockKeys(txCtx, lockKeys)
 	releaseEmailLock, err := lockRepositoryScopedKeys(
 		txCtx,
 		txClient,
@@ -142,37 +146,48 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 		}
 	}
 
+	if err := checkPartnerOwnerEmail(txCtx, txClient, userIn.Email); err != nil {
+		return err
+	}
 	if err := recordRegistrationActivity(txCtx, txClient); err != nil {
 		return err
 	}
 
-	builder := txClient.User.Create().
-		SetEmail(userIn.Email).
-		SetUsername(userIn.Username).
-		SetNotes(userIn.Notes).
-		SetPasswordHash(userIn.PasswordHash).
-		SetRole(userIn.Role).
-		SetBalance(userIn.Balance).
-		SetConcurrency(userIn.Concurrency).
-		SetStatus(userIn.Status).
-		SetSignupSource(userSignupSourceOrDefault(userIn.SignupSource)).
-		SetNillableLastLoginAt(userIn.LastLoginAt).
-		SetNillableLastActiveAt(userIn.LastActiveAt).
-		SetRpmLimit(userIn.RPMLimit).
-		SetRestrictPublicGroups(userIn.RestrictPublicGroups)
-	if userIn.EnterpriseID > 0 {
-		builder.SetEnterpriseID(userIn.EnterpriseID).SetEnterpriseRole(userIn.EnterpriseRole).SetBalanceNotifyEnabled(userIn.BalanceNotifyEnabled)
+	var created *dbent.User
+	if site := service.PartnerFromContext(txCtx); site != nil {
+		created, err = createPartnerCustomer(txCtx, txClient, site, userIn)
+	} else {
+		builder := txClient.User.Create().
+			SetEmail(userIn.Email).
+			SetUsername(userIn.Username).
+			SetNotes(userIn.Notes).
+			SetPasswordHash(userIn.PasswordHash).
+			SetRole(userIn.Role).
+			SetBalance(userIn.Balance).
+			SetConcurrency(userIn.Concurrency).
+			SetStatus(userIn.Status).
+			SetSignupSource(userSignupSourceOrDefault(userIn.SignupSource)).
+			SetNillableLastLoginAt(userIn.LastLoginAt).
+			SetNillableLastActiveAt(userIn.LastActiveAt).
+			SetRpmLimit(userIn.RPMLimit).
+			SetRestrictPublicGroups(userIn.RestrictPublicGroups)
+		if userIn.EnterpriseID > 0 {
+			builder.SetEnterpriseID(userIn.EnterpriseID).SetEnterpriseRole(userIn.EnterpriseRole).SetBalanceNotifyEnabled(userIn.BalanceNotifyEnabled)
+		}
+		created, err = builder.Save(txCtx)
 	}
-	created, err := builder.Save(txCtx)
 	if err != nil {
 		return translatePersistenceError(err, nil, service.ErrEmailExists)
 	}
 
-	if err := r.syncUserAllowedGroupsWithClient(txCtx, txClient, created.ID, userIn.AllowedGroups); err != nil {
-		return err
-	}
-	if err := ensureEmailAuthIdentityWithClient(txCtx, txClient, created.ID, created.Email, "user_repo_create"); err != nil {
-		return err
+	if service.PartnerFromContext(txCtx) == nil {
+		if err := r.syncUserAllowedGroupsWithClient(txCtx, txClient, created.ID, userIn.AllowedGroups); err != nil {
+			return err
+		}
+
+		if err := ensureEmailAuthIdentityWithClient(txCtx, txClient, created.ID, created.Email, "user_repo_create"); err != nil {
+			return err
+		}
 	}
 
 	if ownedTx != nil {
@@ -195,12 +210,43 @@ func (r *userRepository) GetUserForAPIKey(ctx context.Context, id int64) (*servi
 }
 
 func (r *userRepository) getUserByID(ctx context.Context, id int64, forKey bool) (*service.User, error) {
-	m, err := r.client.User.Query().Where(dbuser.IDEQ(id)).Only(ctx)
+	q := r.client.User.Query().Where(dbuser.IDEQ(id), userSiteScope(ctx))
+	// One indexed eligibility check on session restore. No periodic lookup
+	// for idle customers. Scope comes from the user row, not URL parameters.
+	withTickets := service.WantsTicketProfile(ctx) && r.client.Driver().Dialect() == "postgres"
+	if withTickets {
+		q.Where(func(s *entsql.Selector) {
+			s.AppendSelectExprAs(entsql.Expr(`EXISTS (SELECT 1 FROM support_tickets st
+				WHERE st.user_id=users.id AND st.site_id IS NOT DISTINCT FROM users.partner_site_id
+				AND st.status='open')`), "has_open_tickets")
+			if service.PartnerSiteID(ctx) == 0 {
+				s.AppendSelectExprAs(entsql.Expr(`COALESCE((
+					SELECT p.id FROM partner_sites p WHERE p.owner_id=users.id
+					AND EXISTS (SELECT 1 FROM support_tickets st WHERE st.site_id=p.id AND st.status='open')
+				),0)`), "ticket_owner_site_id")
+			}
+		})
+	}
+	m, err := q.Only(ctx)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
 
 	out := userEntityToService(m)
+	if withTickets {
+		open, err := m.Value("has_open_tickets")
+		if err != nil {
+			return nil, err
+		}
+		out.HasOpenTickets, _ = open.(bool)
+		if service.PartnerSiteID(ctx) == 0 {
+			owned, err := m.Value("ticket_owner_site_id")
+			if err != nil {
+				return nil, err
+			}
+			out.TicketOwnerSiteID, _ = owned.(int64)
+		}
+	}
 	if forKey && out.EnterpriseID != 0 {
 		if err := loadEnterpriseKeyAccess(ctx, r.sql, out); err != nil {
 			return nil, err
@@ -297,7 +343,7 @@ func (r *userRepository) GetVideoTaskAdmin(ctx context.Context, id *int64, sessi
 
 func (r *userRepository) GetByIDIncludeDeleted(ctx context.Context, id int64) (*service.User, error) {
 	ctx = mixins.SkipSoftDelete(ctx)
-	m, err := r.client.User.Query().Where(dbuser.IDEQ(id)).Only(ctx)
+	m, err := r.client.User.Query().Where(dbuser.IDEQ(id), userSiteScope(ctx)).Only(ctx)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
@@ -314,7 +360,7 @@ func (r *userRepository) GetByIDIncludeDeleted(ctx context.Context, id int64) (*
 
 func (r *userRepository) GetByEmail(ctx context.Context, email string) (*service.User, error) {
 	matches, err := r.client.User.Query().
-		Where(userEmailLookupPredicate(email)).
+		Where(userSiteScope(ctx), userEmailLookupPredicate(email)).
 		Order(dbent.Asc(dbuser.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -362,12 +408,17 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 
 	// 邮箱唯一性锁与查重只在本次确实要改邮箱时才做：不改邮箱的更新既不需要
 	// 串行化，也不该因为快照里的旧邮箱已被他人占用而报 ErrEmailExists。
+	if site := service.PartnerFromContext(ctx); site != nil && fields.Email && site.OwnerEmailMatch(userIn.Email) {
+		return service.ErrEmailExists
+	}
 	if fields.Email {
+		keys := []string{normalizedEmailUniquenessLockKey(userIn.Email)}
+		scopeEmailLockKeys(txCtx, keys)
 		releaseEmailLock, err := lockRepositoryScopedKeys(
 			txCtx,
 			txClient,
 			txAwareSQLExecutor(txCtx, r.sql, r.client),
-			normalizedEmailUniquenessLockKey(userIn.Email),
+			keys...,
 		)
 		if err != nil {
 			return err
@@ -379,7 +430,7 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 		}
 	}
 
-	existing, err := clientFromContext(txCtx, txClient).User.Get(txCtx, userIn.ID)
+	existing, err := clientFromContext(txCtx, txClient).User.Query().Where(dbuser.IDEQ(userIn.ID), userSiteScope(txCtx)).Only(txCtx)
 	if err != nil {
 		return translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
@@ -389,6 +440,11 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 	}
 
 	updateOp := txClient.User.UpdateOneID(userIn.ID)
+	if fields.Email {
+		if err := checkPartnerOwnerEmail(txCtx, txClient, userIn.Email); err != nil {
+			return err
+		}
+	}
 	if fields.Email {
 		updateOp = updateOp.SetEmail(userIn.Email)
 	}
@@ -449,6 +505,11 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 		return translatePersistenceError(err, service.ErrUserNotFound, service.ErrEmailExists)
 	}
 
+	if fields.Email && oldEmail != updated.Email {
+		if err := checkOwnedSiteCustomerEmail(txCtx, txClient, updated.ID, updated.Email); err != nil {
+			return err
+		}
+	}
 	if fields.AllowedGroups {
 		if err := r.syncUserAllowedGroupsWithClient(txCtx, txClient, updated.ID, userIn.AllowedGroups); err != nil {
 			return err
@@ -468,8 +529,10 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 	}
 	// 始终以库中的邮箱为准补齐 email 身份：未改邮箱时 updated.Email == oldEmail，
 	// 这里退化为幂等的身份补写，与改邮箱前的行为一致。
-	if err := replaceEmailAuthIdentityWithClient(txCtx, txClient, updated.ID, oldEmail, updated.Email, "user_repo_update"); err != nil {
-		return err
+	if service.PartnerFromContext(txCtx) == nil {
+		if err := replaceEmailAuthIdentityWithClient(txCtx, txClient, updated.ID, oldEmail, updated.Email, "user_repo_update"); err != nil {
+			return err
+		}
 	}
 
 	if tx != nil {
@@ -632,7 +695,7 @@ func (r *userRepository) deleteUser(ctx context.Context, exec *dbent.Client, id 
 	}
 
 	// The account may have opened a company after the administrator read it.
-	affected, err := exec.User.Delete().Where(dbuser.IDEQ(id),
+	affected, err := exec.User.Delete().Where(dbuser.IDEQ(id), mainSiteUser,
 		func(s *entsql.Selector) {
 			owners := entsql.Dialect(s.Dialect()).Select("owner_id").From(entsql.Table("enterprises"))
 			s.Where(entsql.NotIn(s.C(dbuser.FieldID), owners))
@@ -658,7 +721,7 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 		userCtx = mixins.SkipSoftDelete(ctx)
 	}
 
-	q := r.client.User.Query()
+	q := r.client.User.Query().Where(userSiteScope(ctx))
 
 	if filters.Status != "" {
 		q = q.Where(dbuser.StatusEQ(filters.Status))
@@ -1280,7 +1343,7 @@ func (r *userRepository) AdjustBalance(ctx context.Context, id int64, delta floa
 	const updateSQL = `
 		UPDATE users
 		SET balance = balance + $1, updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL AND balance + $1 >= 0
+		WHERE id = $2 AND deleted_at IS NULL AND partner_site_id IS NULL AND balance + $1 >= 0
 		RETURNING balance - $1, balance
 	`
 	change, ok, err := scanBalanceChange(ctx, clientFromContext(ctx, r.client), updateSQL, delta, id)
@@ -1312,7 +1375,7 @@ func (r *userRepository) SetBalance(ctx context.Context, id int64, value float64
 	const updateSQL = `
 		UPDATE users AS u
 		SET balance = $1, updated_at = NOW()
-		FROM (SELECT id, balance FROM users WHERE id = $2 AND deleted_at IS NULL) AS prev
+		FROM (SELECT id, balance FROM users WHERE id = $2 AND deleted_at IS NULL AND partner_site_id IS NULL) AS prev
 		WHERE u.id = prev.id AND u.deleted_at IS NULL
 		RETURNING prev.balance, u.balance
 	`
@@ -1329,7 +1392,7 @@ func (r *userRepository) SetBalance(ctx context.Context, id int64, value float64
 // currentBalance 读取用户当前余额，用户不存在时返回 ErrUserNotFound。
 func (r *userRepository) currentBalance(ctx context.Context, id int64) (balance float64, err error) {
 	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx,
-		`SELECT balance FROM users WHERE id = $1 AND deleted_at IS NULL`, id)
+		`SELECT balance FROM users WHERE id = $1 AND deleted_at IS NULL AND partner_site_id IS NULL`, id)
 	if err != nil {
 		return 0, err
 	}
@@ -1414,7 +1477,7 @@ func (r *userRepository) BatchSetConcurrency(ctx context.Context, userIDs []int6
 		value = 0
 	}
 	res, err := r.sql.ExecContext(ctx,
-		"UPDATE users SET concurrency = $1, updated_at = NOW() WHERE id = ANY($2) AND deleted_at IS NULL",
+		"UPDATE users SET concurrency = $1, updated_at = NOW() WHERE id = ANY($2) AND deleted_at IS NULL AND partner_site_id IS NULL",
 		value, pq.Array(userIDs))
 	if err != nil {
 		return 0, fmt.Errorf("batch set concurrency: %w", err)
@@ -1428,7 +1491,7 @@ func (r *userRepository) BatchAddConcurrency(ctx context.Context, userIDs []int6
 		return 0, nil
 	}
 	res, err := r.sql.ExecContext(ctx,
-		"UPDATE users SET concurrency = GREATEST(concurrency + $1, 0), updated_at = NOW() WHERE id = ANY($2) AND deleted_at IS NULL",
+		"UPDATE users SET concurrency = GREATEST(concurrency + $1, 0), updated_at = NOW() WHERE id = ANY($2) AND deleted_at IS NULL AND partner_site_id IS NULL",
 		delta, pq.Array(userIDs))
 	if err != nil {
 		return 0, fmt.Errorf("batch add concurrency: %w", err)
@@ -1458,7 +1521,7 @@ func (r *userRepository) BatchUpdateLimits(ctx context.Context, userIDs []int64,
 	args = append(args, pq.Array(userIDs))
 
 	query := fmt.Sprintf(
-		"UPDATE users SET %s WHERE id = ANY($%d) AND deleted_at IS NULL",
+		"UPDATE users SET %s WHERE id = ANY($%d) AND deleted_at IS NULL AND partner_site_id IS NULL",
 		strings.Join(setClauses, ", "),
 		len(args),
 	)
@@ -1471,7 +1534,7 @@ func (r *userRepository) BatchUpdateLimits(ctx context.Context, userIDs []int64,
 }
 
 func (r *userRepository) ExistsByEmail(ctx context.Context, email string) (bool, error) {
-	return r.client.User.Query().Where(userEmailLookupPredicate(email)).Exist(ctx)
+	return r.client.User.Query().Where(userSiteScope(ctx), userEmailLookupPredicate(email)).Exist(ctx)
 }
 
 // emailAliasCandidateLimit 限制一次别名查重最多取回的候选行数。探针都以去点后的
@@ -1489,13 +1552,10 @@ func existsByEmailAliasWithClient(ctx context.Context, client *dbent.Client, ema
 	return exists, err
 }
 
-func emailAliasOwnerIDWithClient(ctx context.Context, client *dbent.Client, email string, currentUserID int64) (int64, bool, error) {
-	if client == nil {
-		return 0, false, nil
-	}
+func emailAliasPredicates(email string) []predicate.User {
 	probes := service.EmailAliasDedupProbes(email)
 	if len(probes) == 0 {
-		return 0, false, nil
+		return nil
 	}
 
 	preds := make([]predicate.User, 0, 2*len(probes))
@@ -1506,8 +1566,19 @@ func emailAliasOwnerIDWithClient(ctx context.Context, client *dbent.Client, emai
 			dotStrippedEmailLike(escapeLikeWildcards(probe.Local)+"+%@"+escapeLikeWildcards(probe.Domain)),
 		)
 	}
+	return preds
+}
+
+func emailAliasOwnerIDWithClient(ctx context.Context, client *dbent.Client, email string, currentUserID int64) (int64, bool, error) {
+	if client == nil {
+		return 0, false, nil
+	}
+	preds := emailAliasPredicates(email)
+	if len(preds) == 0 {
+		return 0, false, nil
+	}
 	candidates, err := client.User.Query().
-		Where(dbuser.Or(preds...)).
+		Where(userSiteScope(ctx), dbuser.Or(preds...)).
 		Limit(emailAliasCandidateLimit).
 		Select(dbuser.FieldID, dbuser.FieldEmail).
 		All(ctx)
@@ -1558,17 +1629,16 @@ func (r *userRepository) UpdateEmailWithAliasGuard(
 	}
 	client := tx.Client()
 
-	releaseEmailLock, err := lockRepositoryScopedKeys(
-		ctx,
-		client,
-		txAwareSQLExecutor(ctx, r.sql, r.client),
-		normalizedEmailUniquenessLockKey(email),
-		emailAliasUniquenessLockKey(email),
-	)
+	keys := []string{normalizedEmailUniquenessLockKey(email), emailAliasUniquenessLockKey(email)}
+	scopeEmailLockKeys(ctx, keys)
+	releaseEmailLock, err := lockRepositoryScopedKeys(ctx, client, txAwareSQLExecutor(ctx, r.sql, r.client), keys...)
 	if err != nil {
 		return err
 	}
 	defer releaseEmailLock()
+	if err := checkPartnerOwnerEmail(ctx, client, email); err != nil {
+		return err
+	}
 
 	ownerID, exists, err := emailAliasOwnerIDWithClient(ctx, client, email, userID)
 	if err != nil {
@@ -1579,12 +1649,13 @@ func (r *userRepository) UpdateEmailWithAliasGuard(
 	}
 
 	if _, err := client.User.UpdateOneID(userID).
+		Where(userSiteScope(ctx)).
 		SetEmail(email).
 		SetPasswordHash(passwordHash).
 		Save(ctx); err != nil {
 		return translatePersistenceError(err, service.ErrUserNotFound, service.ErrEmailExists)
 	}
-	return nil
+	return checkOwnedSiteCustomerEmail(ctx, client, userID, email)
 }
 
 // dotStrippedEmailExpr 渲染下面的表达式：去掉存量邮箱的大小写、首尾空白（与
@@ -1630,7 +1701,7 @@ func ensureNormalizedEmailAvailableWithClient(ctx context.Context, client *dbent
 	}
 
 	matches, err := client.User.Query().
-		Where(userEmailLookupPredicate(email)).
+		Where(userSiteScope(ctx), userEmailLookupPredicate(email)).
 		All(ctx)
 	if err != nil {
 		return err
@@ -1688,7 +1759,7 @@ func countUsersByEmailDomainWithClient(ctx context.Context, client *dbent.Client
 	if client == nil || domain == "" {
 		return 0, nil
 	}
-	return client.User.Query().Where(userEmailDomainPredicate(domain)).Count(ctx)
+	return client.User.Query().Where(userSiteScope(ctx), userEmailDomainPredicate(domain)).Count(ctx)
 }
 
 func userEmailDomainPredicate(domain string) predicate.User {

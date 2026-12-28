@@ -278,7 +278,8 @@ export default {
         balance: '余额',
         concurrency: '并发数',
         subscription: '订阅',
-        invitation: '邀请码',
+        partner_stock: '分站钱包进货码',
+  invitation: '邀请码',
         // 管理员在用户管理页面调整余额/并发时产生的记录
         admin_balance: '余额（管理员）',
         admin_concurrency: '并发数（管理员）'
@@ -287,6 +288,8 @@ export default {
       balance: '余额',
       concurrency: '并发数',
       subscription: '订阅',
+      partner_stock: '分站钱包进货码',
+      stockHint: '仅限站长在「分站 → 充值」兑换。每兑换一张只增加对应分站的经营余额。',
       invitation: '邀请码',
       invitationHint: '邀请码用于限制用户注册，使用后自动标记为已使用。',
       allTypes: '全部类型',

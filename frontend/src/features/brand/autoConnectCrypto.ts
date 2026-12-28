@@ -18,8 +18,13 @@ export async function sealConnectMessage(
   const key = await crypto.subtle.importKey('raw', digest, 'AES-GCM', false, ['encrypt'])
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const stage = 'stage' in payload
-  const additionalData = utf8.encode(`usegoodai:1:${req.port}:${req.id}${stage ? ':login-required' : ''}`)
-  const body = utf8.encode(JSON.stringify({ v: 1, port: req.port, id: req.id, ...payload }))
+  const additionalData = utf8.encode(`usegoodai:${req.v}:${req.port}:${req.id}${stage ? ':login-required' : ''}`)
+  const body = utf8.encode(JSON.stringify({
+    v: req.v, port: req.port, id: req.id,
+    ...(req.v === 2 && { site_id: req.site_id, web_origin: window.location.origin,
+      selected_key_id: req.selected_key_id, intent: req.intent }),
+    ...payload
+  }))
   const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, body)
   const pub = await crypto.subtle.exportKey('raw', site.publicKey)
   const result = encode(new Uint8Array([...new Uint8Array(pub), ...iv, ...new Uint8Array(sealed)]))

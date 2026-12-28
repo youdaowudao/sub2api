@@ -3,6 +3,7 @@ import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import EnterpriseBankTransfer from '@/features/enterprise/EnterpriseBankTransfer.vue'
 import UButton from '@/features/enterprise/ui/UButton.vue'
 import PaymentView from '../PaymentView.vue'
+import { purchaseWallet } from '@/components/payment/paymentFlow'
 import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 import { formatPaymentAmount } from '@/components/payment/currency'
 import AmountInput from '@/components/payment/AmountInput.vue'
@@ -55,6 +56,57 @@ describe('PaymentView recharge and existing payment states', () => {
     expect(getCheckoutInfo).toHaveBeenCalledTimes(1)
     expect(createOrder).not.toHaveBeenCalled()
     rendered.unmount()
+  })
+
+  it('keeps a company owner’s site stock purchase separate from the company bank tab', async () => {
+    companyUser.role = 'owner'
+    routeState.query = { target: 'partner_stock' }
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ target: 'partner_stock', enterprise_billing: { bank_credit_percent: 80, invoice_fee_percent: 6 } }))
+    const view = create()
+    await flushPromises()
+    expect(view.text()).toContain('partner.online.partner_stock')
+    expect(view.text()).not.toContain('enterprise.transfer')
+    expect(view.findComponent(EnterpriseBankTransfer).exists()).toBe(false)
+  })
+  it('displays the collection fee as a single deduction and keeps stock separate', async () => {
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ target: 'partner_customer', recharge_fee_rate: 1.6 }))
+    create()
+    await flushPromises()
+    const vm = wrapper!.vm as unknown as { amount: number; creditedAmount: number; totalAmount: number; feeAmount: number }
+    vm.amount = 100
+    await flushPromises()
+    expect(vm.totalAmount).toBe(100)
+    expect(vm.creditedAmount).toBe(98.4)
+    expect(vm.feeAmount).toBe(1.6)
+    vm.amount = 8.75
+    await flushPromises()
+    expect(vm.creditedAmount).toBe(8.61)
+    expect(vm.feeAmount).toBe(0.14)
+    vm.amount = 100
+    await flushPromises()
+    expect(wrapper!.text()).toContain('partner.online.partner_customer')
+    expect(wrapper!.text()).toContain('98.40')
+    wrapper!.unmount()
+    routeState.query = { target: 'partner_stock' }
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ target: 'partner_stock' }))
+    create()
+    await flushPromises()
+    expect(getCheckoutInfo).toHaveBeenLastCalledWith('partner_stock')
+    expect(wrapper!.text()).toContain('partner.online.partner_stock')
+    const owner = wrapper!.vm as unknown as typeof vm
+    owner.amount = 100
+    await flushPromises()
+    expect(owner.creditedAmount).toBe(100)
+    expect(owner.totalAmount).toBe(100)
+    const originalKey = purchaseWallet(routeState.query)
+    routeState.query = {}
+    expect(purchaseWallet(routeState.query)).not.toBe(originalKey)
+    wrapper!.unmount()
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture())
+    create()
+    await flushPromises()
+    expect(getCheckoutInfo.mock.calls.at(-1)).toEqual([])
+    expect(wrapper!.text()).not.toContain('partner.online.partner_stock')
   })
   it('stays loading until checkout resolves, then exposes all three normal recharge targets', async () => {
     let done!: (value: ReturnType<typeof checkoutInfoFixture>) => void

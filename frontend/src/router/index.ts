@@ -276,6 +276,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/tickets',
+    name: 'Tickets',
+    component: () => import('@/views/user/TicketsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'My tickets', titleKey: 'tickets.personal' }
+  },
+  {
     path: '/usage',
     name: 'Usage',
     component: () => import('@/views/user/UsageView.vue'),
@@ -298,6 +304,18 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'redeem.title',
       descriptionKey: 'redeem.description'
     }
+  },
+  {
+    path: '/partner/customers/:customerId',
+    name: 'PartnerCustomer',
+    component: () => import('@/views/user/PartnerCustomerView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Customer records', titleKey: 'partner.books.title' }
+  },
+  {
+    path: '/partner',
+    name: 'Partner',
+    component: () => import('@/views/user/PartnerView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Partner', titleKey: 'partner.title' }
   },
   {
     path: '/affiliate',
@@ -515,6 +533,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/partners/:siteId/customers/:customerId',
+    name: 'AdminPartnersCustomer',
+    component: () => import('@/views/user/PartnerCustomerView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Customer records', titleKey: 'partner.books.title' }
+  },
+  {
+    path: '/admin/partners',
+    name: 'AdminPartners',
+    component: () => import('@/views/admin/PartnersView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Partner sites', titleKey: 'partner.admin.directory' }
+  },
+  {
     path: '/admin/users',
     name: 'AdminUsers',
     component: () => import('@/views/admin/UsersView.vue'),
@@ -710,6 +740,13 @@ const routes: RouteRecordRaw[] = [
       descriptionKey: 'admin.promptAudit.description',
       requiresRiskControl: true
     }
+  },
+  {
+    path: '/admin/tickets',
+    name: 'AdminTickets',
+    component: () => import('@/views/user/TicketsView.vue'),
+    props: { admin: true },
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Tickets', titleKey: 'tickets.management' }
   },
   {
     path: '/admin/usage',
@@ -927,6 +964,18 @@ router.beforeEach(async (to, _from, next) => {
 
   // Set page title
   const appStore = useAppStore()
+  if (appStore.cachedPublicSettings?.partner_customer) {
+    const publicPages = ['/home', '/login', '/register', '/email-verify', '/forgot-password', '/reset-password', '/payment/result']
+    const customerPages = [autoConnectPath, '/dashboard', '/keys', '/usage', '/redeem', '/profile', '/orders', '/tickets']
+    if (appStore.cachedPublicSettings.payment_enabled) {
+      customerPages.push('/purchase', '/payment/qrcode', '/payment/stripe', '/payment/stripe-popup')
+      publicPages.push('/payment/airwallex', '/auth/wechat/payment/callback')
+    }
+    if (!publicPages.includes(to.path) && !customerPages.includes(to.path)) {
+      next({ path: authStore.isAuthenticated ? '/dashboard' : '/home', replace: true })
+      return
+    }
+  }
   const adminSettingsStore = useAdminSettingsStore()
   const customMenuItems = [
     ...(visibleCustomMenuItems(appStore.cachedPublicSettings?.custom_menu_items, authStore.user)),
@@ -1032,6 +1081,10 @@ router.beforeEach(async (to, _from, next) => {
     next('/profile')
     return
   }
+  if (companyRole && companyRole !== 'owner' && (to.path === '/partner' || to.path.startsWith('/partner/'))) {
+    next('/dashboard')
+    return
+  }
   if (companyRole && (to.name === 'Affiliate' || to.name === 'Subscriptions')) {
     next('/dashboard')
     return
@@ -1062,7 +1115,8 @@ router.beforeEach(async (to, _from, next) => {
   if (
     to.meta.requiresPayment &&
     appStore.publicSettingsLoaded &&
-    appStore.cachedPublicSettings?.payment_enabled === false
+    appStore.cachedPublicSettings?.payment_enabled === false &&
+    !(appStore.cachedPublicSettings?.partner_customer && ['/orders', '/payment/result'].includes(to.path))
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return

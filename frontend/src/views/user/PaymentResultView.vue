@@ -61,7 +61,7 @@
             </div>
             <div v-if="hasAmountFields(order) && (order.amount !== order.pay_amount || orderBonusAmount(order) > 0)" class="flex justify-between">
               <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.creditedAmount') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ order.order_type === 'balance' ? '¥' + order.amount.toFixed(2) : formatGatewayAmount(order.amount) }}</span>
+              <span class="font-medium text-gray-900 dark:text-white">{{ order.order_type !== 'subscription' ? '¥' + order.amount.toFixed(2) : formatGatewayAmount(order.amount) }}</span>
             </div>
             <div v-if="hasPaymentType(order)" class="flex justify-between">
               <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.paymentMethod') }}</span>
@@ -92,7 +92,7 @@
         </div>
         <!-- Actions -->
         <div class="flex gap-3">
-          <button class="btn btn-secondary flex-1" @click="router.push('/purchase')">{{ t('payment.result.backToRecharge') }}</button>
+          <button v-if="canRecharge" class="btn btn-secondary flex-1" @click="router.push(order && 'order_type' in order && order.order_type === 'partner_stock' ? '/partner' : '/purchase')">{{ t('payment.result.backToRecharge') }}</button>
           <button class="btn btn-primary flex-1" @click="router.push('/orders')">{{ t('payment.result.viewOrders') }}</button>
         </div>
       </template>
@@ -111,6 +111,7 @@ import {
   readPaymentRecoverySnapshot,
 } from '@/components/payment/paymentFlow'
 import { usePaymentStore } from '@/stores/payment'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useSubscriptionStore } from '@/stores/subscriptions'
 import { paymentAPI } from '@/api/payment'
@@ -123,6 +124,11 @@ const i18n = useI18n()
 const { t } = i18n
 const route = useRoute()
 const router = useRouter()
+const appStore = useAppStore()
+const canRecharge = computed(() => {
+  const settings = appStore.cachedPublicSettings
+  return !settings?.partner_customer || settings.payment_enabled
+})
 const paymentStore = usePaymentStore()
 const authStore = useAuthStore()
 const subscriptionStore = useSubscriptionStore()
@@ -155,6 +161,7 @@ const refreshAttempts = ref(0)
 /** 充值金额 = pay_amount / (1 + fee_rate/100)，fee_rate=0 时等于 pay_amount */
 const baseAmount = computed(() => {
   if (!hasAmountFields(order.value)) return 0
+  if (order.value.order_type === 'partner_customer') return order.value.amount
   const feeRate = Number(order.value.fee_rate) || 0
   if (feeRate <= 0) return order.value.pay_amount ?? 0
   return Math.round((order.value.pay_amount / (1 + feeRate / 100)) * 100) / 100
@@ -224,7 +231,7 @@ function refreshAfterFulfillment(nextOrder: ResolvedOrder | null): void {
     }
     return
   }
-  if ('order_type' in nextOrder && nextOrder.order_type !== 'balance') {
+  if ('order_type' in nextOrder && nextOrder.order_type !== 'balance' && nextOrder.order_type !== 'partner_customer') {
     return
   }
 

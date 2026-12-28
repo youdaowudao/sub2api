@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
+
+	"github.com/shopspring/decimal"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -51,10 +54,19 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	}
 
 	result := &service.UsageBillingApplyResult{Applied: true}
+	var hour partnerHour
+	if cmd.Partner != nil {
+		if err := applyPartnerBalance(ctx, tx, cmd, result, &hour); err != nil {
+			return nil, err
+		}
+	}
 	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
 		return nil, err
 	}
 
+	if err := hour.write(ctx, tx, cmd.UserID); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -232,7 +244,7 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 	}
 
-	if cmd.BalanceCost > 0 {
+	if cmd.BalanceCost > 0 && cmd.Partner == nil {
 		if payerID := cmd.BalancePayerID(); cmd.PayerID > 0 {
 			amount := usageBillingAmount(cmd.BalanceCost)
 			members := map[int64]*usageBillingAmountGroup{cmd.UserID: {sum: amount}}
@@ -392,7 +404,7 @@ func reserveUsageBillingBalance(ctx context.Context, tx *sql.Tx, cmd *service.Ba
 
 func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
 	if cmd.HoldAmount <= 0 && cmd.ActualAmount <= 0 {
-		return &service.BatchImageBalanceHoldResult{}, nil
+		return captureZeroBalance(ctx, tx, cmd.Partner)
 	}
 	if cmd.ActualAmount-cmd.HoldAmount > 0.00000001 {
 		return nil, service.ErrBatchImageSettlementCostExceedsHold
@@ -400,16 +412,18 @@ func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	if cmd.IsEnterpriseMember() {
 		return settleEnterpriseMedia(ctx, tx, cmd, cmd.HoldAmount, cmd.ActualAmount)
 	}
-	return captureUsageBillingHeldBalance(ctx, tx, cmd.BalancePayerID(), cmd.HoldAmount, cmd.ActualAmount)
+	hold, due := cmd.HoldAmount, cmd.ActualAmount
+	if cmd.Partner != nil {
+		hold = service.QuantizeUsageBillingAmount(hold)
+		due = service.QuantizeUsageBillingAmount(due)
+	}
+	return captureUsageBillingHeldBalance(ctx, tx, cmd.BalancePayerID(), hold, due, cmd.Partner, 0)
 }
 
 // Reuse the original capture statement for both legacy floating amounts and
 // the locked, validated NUMERIC text of a partial video settlement.
-func captureUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, userID int64, holdAmount, actualAmount any) (*service.BatchImageBalanceHoldResult, error) {
-	var balance, frozen, cost float64
-	var company int64
-	var wallet enterpriseAlertWallet
-	err := tx.QueryRowContext(ctx, `
+func captureUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, userID int64, holdAmount, actualAmount any, partner *service.PartnerBilling, tokens int64) (*service.BatchImageBalanceHoldResult, error) {
+	query := `
 		UPDATE users
 		SET balance = balance
 				+ CASE WHEN $1 > $2 THEN $1 - $2 ELSE 0 END
@@ -417,7 +431,32 @@ func captureUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, userID int6
 			frozen_balance = COALESCE(frozen_balance, 0) - $1,
 			updated_at = NOW()
 		WHERE id = $3 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
-		RETURNING balance, frozen_balance, COALESCE(enterprise_id,0),balance_notify_threshold,balance_notify_threshold_type,total_recharged,$2::numeric
+	`
+	if partner != nil {
+		query += " AND partner_site_id = $4 RETURNING balance, frozen_balance"
+		var balance, frozen decimal.Decimal
+		err := tx.QueryRowContext(ctx, query, holdAmount, actualAmount, userID, partner.SiteID).Scan(&balance, &frozen)
+		if err != nil {
+			return nil, err
+		}
+		due, err := decimal.NewFromString(fmt.Sprint(actualAmount))
+		if err != nil {
+			return nil, err
+		}
+		hour := partnerHour{}
+		if err := hour.add(partner, due, balance, frozen, tokens); err != nil {
+			return nil, err
+		}
+		if err := hour.write(ctx, tx, userID); err != nil {
+			return nil, err
+		}
+		b, f := balance.InexactFloat64(), frozen.InexactFloat64()
+		return &service.BatchImageBalanceHoldResult{NewBalance: &b, FrozenBalance: &f}, nil
+	}
+	var balance, frozen, cost float64
+	var company int64
+	var wallet enterpriseAlertWallet
+	err := tx.QueryRowContext(ctx, query+`		RETURNING balance, frozen_balance, COALESCE(enterprise_id,0),balance_notify_threshold,balance_notify_threshold_type,total_recharged,$2::numeric
 	`, holdAmount, actualAmount, userID).Scan(&balance, &frozen, &company, &wallet.threshold, &wallet.kind, &wallet.recharged, &cost)
 	if err == nil {
 		wallet.frozen = frozen

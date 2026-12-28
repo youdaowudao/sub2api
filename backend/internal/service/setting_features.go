@@ -18,6 +18,9 @@ import (
 
 // IsRegistrationEnabled 检查是否开放注册
 func (s *SettingService) IsRegistrationEnabled(ctx context.Context) bool {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().RegistrationEnabled
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyRegistrationEnabled)
 	if err != nil {
 		// 安全默认：如果设置不存在或查询出错，默认关闭注册
@@ -28,6 +31,9 @@ func (s *SettingService) IsRegistrationEnabled(ctx context.Context) bool {
 
 // IsEmailVerifyEnabled 检查是否开启邮件验证
 func (s *SettingService) IsEmailVerifyEnabled(ctx context.Context) bool {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().EmailVerifyEnabled
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyEmailVerifyEnabled)
 	if err != nil {
 		return false
@@ -38,6 +44,9 @@ func (s *SettingService) IsEmailVerifyEnabled(ctx context.Context) bool {
 // IsRegistrationEmailDomainQuotaEnabled 检查白名单非空时是否放行非白名单域名限量注册。
 // 安全默认：设置缺失或查询出错时按关闭处理（保持白名单严格模式）。
 func (s *SettingService) IsRegistrationEmailDomainQuotaEnabled(ctx context.Context) bool {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().RegistrationEmailDomainQuotaEnabled
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyRegistrationEmailDomainQuotaEnabled)
 	if err != nil {
 		return false
@@ -47,6 +56,9 @@ func (s *SettingService) IsRegistrationEmailDomainQuotaEnabled(ctx context.Conte
 
 // GetRegistrationEmailSuffixWhitelist returns normalized registration email suffix whitelist.
 func (s *SettingService) GetRegistrationEmailSuffixWhitelist(ctx context.Context) []string {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().RegistrationEmailSuffixWhitelist
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyRegistrationEmailSuffixWhitelist)
 	if err != nil {
 		return []string{}
@@ -65,6 +77,9 @@ func (s *SettingService) IsPromoCodeEnabled(ctx context.Context) bool {
 
 // IsInvitationCodeEnabled 检查是否启用邀请码注册功能
 func (s *SettingService) IsInvitationCodeEnabled(ctx context.Context) bool {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().InvitationCodeEnabled
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyInvitationCodeEnabled)
 	if err != nil {
 		return false // 默认关闭
@@ -166,6 +181,9 @@ func (s *SettingService) GetAffiliateRebatePerInviteeCap(ctx context.Context) fl
 // IsPasswordResetEnabled 检查是否启用密码重置功能
 // 只看找回密码开关，与注册邮箱验证无关
 func (s *SettingService) IsPasswordResetEnabled(ctx context.Context) bool {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().PasswordResetEnabled
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyPasswordResetEnabled)
 	if err != nil {
 		return errors.Is(err, ErrSettingNotFound) // 仅未配置时默认开启，读取故障仍关闭。
@@ -180,6 +198,9 @@ func (s *SettingService) IsTotpEnabled(ctx context.Context) bool {
 }
 
 func (s *SettingService) TotpEnabledForVerification(ctx context.Context) (bool, error) {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.Registration[SettingKeyTotpEnabled] == "true", nil
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyTotpEnabled)
 	if errors.Is(err, ErrSettingNotFound) {
 		return false, nil
@@ -292,6 +313,9 @@ func parseAuditLogRetentionDays(value string) int {
 
 // GetSiteName 获取网站名称
 func (s *SettingService) GetSiteName(ctx context.Context) string {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().SiteName
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeySiteName)
 	if err != nil || value == "" {
 		return "Sub2API"
@@ -517,6 +541,13 @@ var captchaProviderConfigKeys = []string{
 }
 
 func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaProviderConfig, error) {
+	if site := PartnerFromContext(ctx); site != nil {
+		values, err := site.captchaSettings()
+		if err != nil {
+			return CaptchaProviderConfig{}, err
+		}
+		return parseCaptchaProviderConfig(values), nil
+	}
 	values, err := s.settingRepo.GetMultiple(ctx, captchaProviderConfigKeys)
 	if err != nil {
 		return CaptchaProviderConfig{}, fmt.Errorf("read captcha provider settings: %w", err)

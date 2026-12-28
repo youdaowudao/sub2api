@@ -21,7 +21,8 @@ export type OrderStatus =
 
 export type PaymentType = 'alipay' | 'wxpay' | 'alipay_direct' | 'wxpay_direct' | 'stripe' | 'easypay' | 'airwallex'
 
-export type OrderType = 'balance' | 'subscription'
+export type PartnerPaymentTarget = 'partner_stock' | 'partner_customer'
+export type OrderType = 'balance' | 'subscription' | PartnerPaymentTarget
 
 // ==================== Configuration ====================
 
@@ -74,6 +75,7 @@ export interface EnterpriseBillingRates {
 /** Response from /payment/checkout-info API — single call for the payment page */
 export interface CheckoutInfoResponse {
   enterprise_billing?: EnterpriseBillingRates
+  target?: PartnerPaymentTarget
   methods: Record<string, MethodLimit>
   global_min: number
   global_max: number
@@ -119,6 +121,8 @@ export interface PaymentOrder {
   paid_at?: string
   completed_at?: string
   refund_amount: number
+  manual_refund_amount?: number
+  updated_at?: string
   refund_reason?: string
   refund_requested_at?: string
   refund_requested_by?: number

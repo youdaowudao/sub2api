@@ -225,7 +225,62 @@ export interface LoginAgreementDocument {
   content_md: string
 }
 
+export interface SiteBrand {
+  guide_url?: string
+  kind?: 'qq_group' | 'qq' | 'wechat' | 'other'
+  label?: string
+  account?: string
+  link?: string
+  qr_url?: string
+  group_file_url?: string
+  welcome?: string
+  help?: string
+  reward?: string
+  signup?: string
+}
+
+export interface ToolDownloads {
+  windows?: string
+  mac?: string
+  image_windows?: string
+  image_mac?: string
+  helper_unix?: string
+  image_script?: string
+  image_unix?: string
+  helper_script?: string
+  codex_scripts?: string
+}
+
+export interface SiteOrigins {
+  web: string[]
+  api: string[]
+}
+
+export interface VerifiedSite extends SiteOrigins {
+  site_id: string
+}
+
+export interface PartnerPolicy {
+  verified_sites?: VerifiedSite[]
+  domain_suffix?: string
+  collection_enabled?: boolean
+  collection_rate?: number
+  settlement_hours?: number
+  group_offers?: Record<number, boolean>
+  tools?: ToolDownloads
+  enabled: boolean
+  min_recharge: number
+  min_days: number
+}
+
 export interface PublicSettings {
+  helper_script?: string
+  codex_scripts?: string
+  tool_site_id?: string
+  partner_customer?: boolean
+  partner_preview_only?: boolean
+  partner_enabled?: boolean
+  site_brand?: SiteBrand | null
   captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy
   captcha_scene_policy_invalid?: boolean
   registration_enabled: boolean
@@ -325,6 +380,7 @@ export interface AuthResponse {
 }
 
 export interface CurrentUserResponse extends User {
+  tickets?: import('@/api/tickets').TicketSummary
   run_mode?: 'standard' | 'simple'
 }
 
@@ -792,6 +848,7 @@ export interface CompositeRouteDecision {
 }
 
 export interface ApiKey {
+  assistant_app?: 'codex' | 'image'
   id: number
   user_id: number
   key: string
@@ -1930,7 +1987,7 @@ export interface CodexSessionImportResult {
 
 // ==================== Usage & Redeem Types ====================
 
-export type RedeemCodeType = 'balance' | 'concurrency' | 'subscription' | 'invitation'
+export type RedeemCodeType = 'balance' | 'partner_stock' | 'concurrency' | 'subscription' | 'invitation'
 export type UsageRequestType = 'unknown' | 'sync' | 'stream' | 'ws_v2' | 'cyber' | 'live'
 export type ImageSizeSource = 'output' | 'input' | 'default' | 'legacy'
 export type ImageSizeBreakdown = Record<string, number>

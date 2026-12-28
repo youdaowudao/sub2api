@@ -126,6 +126,11 @@ const enterpriseFinance = `, movements AS (
  LEFT JOIN payment_audit_logs log ON log.order_id=o.id::text AND log.action='REFUND_SUCCESS'
  WHERE o.order_type='balance' AND o.status IN ('REFUNDED','PARTIALLY_REFUNDED') AND NOT c.personal_periods @> o.refund_at
  UNION ALL
+ SELECT w.id,w.created_at,'siteTransfer',-w.amount,NULL,'CNY',NULL,NULL,c.owner_id,NULL,NULL
+ FROM company c JOIN partner_wallet_entries w ON w.actor_id=c.owner_id
+ WHERE w.kind='owner_transfer' AND w.created_at>=c.starts AND w.created_at<c.cutoff
+ AND NOT c.personal_periods @> w.created_at
+ UNION ALL
  SELECT u.id,u.created_at,'memberTransfer',m.transfer_amount,NULL,NULL,NULL,NULL,u.id,NULL,NULL
  FROM company c JOIN users u ON u.enterprise_id=c.owner_id AND u.created_at>=c.starts AND u.created_at<c.cutoff
  JOIN enterprise_members m ON m.user_id=u.id AND m.transfer_amount>0

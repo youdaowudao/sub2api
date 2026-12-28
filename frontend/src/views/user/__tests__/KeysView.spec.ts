@@ -492,6 +492,16 @@ describe('user KeysView column settings', () => {
     }
   })
 
+  it('keeps automatic connection beside create, including when the key list is empty', async () => {
+    const w = await mountView()
+    const actions = w.get('[data-testid="key-connect-actions"]')
+    const open = actions.get('[data-testid="auto-connect-entry"]')
+    const create = actions.get('[data-tour="keys-create-btn"]')
+    expect(open.element.nextElementSibling).toBe(create.element)
+    expect(open.attributes('type')).toBe('button')
+    w.unmount()
+  })
+
   it('uses the default API key columns with low-frequency columns hidden', async () => {
     const wrapper = await mountView()
 
@@ -780,6 +790,25 @@ describe('user KeysView column settings', () => {
       }
     }
   )
+
+  it('does not offer a customer configuration on a backup-only hostname', async () => {
+    getPublicSettings.mockResolvedValue({ partner_customer: true, partner_preview_only: true })
+    listKeys.mockResolvedValueOnce({ items: [antigravityKey()], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-testid="codex-import"]').exists()).toBe(false)
+    expect(wrapper.find('[data-tour="key-use"]').exists()).toBe(false)
+    expect(wrapper.find('[data-tour="key-ccs"]').exists()).toBe(false)
+  })
+
+  it('keeps local configuration available without passing partner credentials to the old helper', async () => {
+    getPublicSettings.mockResolvedValue({ partner_customer: true })
+    listKeys.mockResolvedValueOnce({ items: [antigravityKey()], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-testid="codex-import"]').exists()).toBe(false)
+    expect(wrapper.find('[data-tour="key-use"]').exists()).toBe(true)
+    expect(wrapper.find('[data-tour="key-ccs"]').exists()).toBe(false)
+  })
+
 
   it('shows the real destination and launches the right protocol for all supported group types', async () => {
     const row = (id: number, platform: string | null, status = 'active', allowImage = false) => ({

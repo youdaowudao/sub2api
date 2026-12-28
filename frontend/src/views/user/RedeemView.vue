@@ -361,6 +361,7 @@
 </template>
 
 <script setup lang="ts">
+import { extractApiErrorMessage } from '@/utils/apiError'
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
@@ -411,7 +412,7 @@ const { canWatch, enabled, notice, pulse, toggle, changed, pasted, paste } = use
 
 // Helper functions for history display
 const isBalanceType = (type: string) => {
-  return type === 'balance' || type === 'admin_balance'
+  return type === 'balance' || type === 'partner_credit' || type === 'admin_balance'
 }
 
 const isSubscriptionType = (type: string) => {
@@ -423,7 +424,7 @@ const isAdminAdjustment = (type: string) => {
 }
 
 const getHistoryItemTitle = (item: RedeemHistoryItem) => {
-  if (item.type === 'balance') {
+  if (item.type === 'balance' || item.type === 'partner_credit') {
     return t('redeem.balanceAddedRedeem')
   } else if (item.type === 'admin_balance') {
     return item.value >= 0 ? t('redeem.balanceAddedAdmin') : t('redeem.balanceDeductedAdmin')
@@ -518,7 +519,7 @@ const handleRedeem = async () => {
     // Show success toast
     appStore.showSuccess(t('redeem.codeRedeemSuccess'))
   } catch (error: any) {
-    errorMessage.value = error?.response?.data?.detail || error?.message || t('redeem.failedToRedeem')
+    errorMessage.value = extractApiErrorMessage(error, t('redeem.failedToRedeem'))
 
     appStore.showError(t('redeem.redeemFailed'))
   } finally {

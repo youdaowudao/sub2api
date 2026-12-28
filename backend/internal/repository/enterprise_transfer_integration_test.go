@@ -69,6 +69,27 @@ func TestEnterpriseTransferLimitsAndSettlement(t *testing.T) {
 		return auth.TransferEnterpriseUser(ctx, users, user, link.Code, "", quote, service.EnterpriseTransferAuthorization{Admin: true})
 	}
 
+	t.Run("site_owner_keeps_original_account", func(t *testing.T) {
+		host := create(90, 0)
+		quote := preview(host)
+		site, err := NewPartnerRepository(client, cfg).CreateSite(ctx, host.ID, "test", map[string]string{})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			for _, table := range []string{"partner_events", "partner_domains", "partner_wallets"} {
+				_, err := integrationDB.ExecContext(ctx, "DELETE FROM "+table+" WHERE site_id=$1", site.ID)
+				require.NoError(t, err)
+			}
+			_, err := integrationDB.ExecContext(ctx, "DELETE FROM partner_sites WHERE id=$1", site.ID)
+			require.NoError(t, err)
+		})
+		_, err = auth.PreviewEnterpriseTransfer(ctx, host.ID, link.Code)
+		require.ErrorIs(t, err, service.ErrEnterpriseTransferSite)
+		_, err = submit(host, quote)
+		require.ErrorIs(t, err, service.ErrEnterpriseTransferSite)
+		kept, err := repo.GetByID(ctx, host.ID)
+		require.NoError(t, err)
+		require.Zero(t, kept.EnterpriseID)
+	})
 	first := create(2, 1.003)
 	oldQuote := preview(first)
 	require.Equal(t, "1", oldQuote.PersonalLimit.String())

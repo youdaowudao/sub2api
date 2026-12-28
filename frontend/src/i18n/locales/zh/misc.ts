@@ -611,6 +611,8 @@ export default {
       orderDetail: '订单详情',
       orderType: '订单类型',
       orders: '订单',
+      partner_stockOrder: '分站进货',
+      partner_customerOrder: '分站客户充值',
       balanceOrder: '余额充值',
       subscriptionOrder: '订阅',
       paidAt: '支付时间',

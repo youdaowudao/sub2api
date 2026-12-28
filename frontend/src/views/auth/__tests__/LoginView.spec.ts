@@ -81,7 +81,6 @@ function mountLogin() {
         LinuxDoOAuthSection: true,
         LoginAgreementPrompt: true,
         OidcOAuthSection: true,
-        QqGroupInline: { template: '<div data-testid="qq-inline" />' },
         RouterLink: RouterLinkStub,
         TotpLoginModal: true,
         TurnstileWidget: true,
@@ -162,16 +161,30 @@ describe('LoginView password reset entry', () => {
   )
 })
 
-describe('LoginView QQ group row', () => {
-  beforeEach(() => {
-    getPublicSettingsMock.mockReset()
-    getPublicSettingsMock.mockResolvedValue(publicSettings)
-  })
-
-  it('shows the QQ group row in the title area', async () => {
+describe('LoginView site contact', () => {
+  it('leaves the title free of contact and promotion for an empty site', async () => {
+    getPublicSettingsMock.mockReset().mockResolvedValue({ ...publicSettings, site_brand: null, contact_info: 'private text' })
     const wrapper = mountLogin()
     await flushPromises()
+    expect(wrapper.find('[data-testid="qq-inline"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('private text')
+    wrapper.unmount()
+  })
 
-    expect(wrapper.find('[data-testid="qq-inline"]').exists()).toBe(true)
+  it('uses a WeChat-only contact without a QQ image, join target or copy action', async () => {
+    getPublicSettingsMock.mockReset().mockResolvedValue({
+      ...publicSettings, site_brand: { kind: 'wechat', qr_url: '/site/qr.png', welcome: 'Site support' }
+    })
+    const wrapper = mountLogin()
+    await flushPromises()
+    const row = wrapper.get('[data-testid="qq-inline"]')
+    expect(row.text()).toContain('Site support')
+    expect(row.find('img').exists()).toBe(false)
+    expect(row.find('[data-testid="qq-link"]').exists()).toBe(false)
+    expect(row.find('[data-testid="qq-copy"]').exists()).toBe(false)
+    await row.get('[data-testid="qq-scan"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="qq-qr-image"]')?.getAttribute('src')).toBe('/site/qr.png')
+    wrapper.unmount()
   })
 })

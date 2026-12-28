@@ -35,7 +35,8 @@ export const paymentAPI = {
   },
 
   /** Get all checkout page data in a single call */
-  getCheckoutInfo() {
+  getCheckoutInfo(target?: 'partner_stock') {
+    if (target) return apiClient.get<CheckoutInfoResponse>('/payment/checkout-info', { params: { target } })
     return apiClient.get<CheckoutInfoResponse>('/payment/checkout-info')
   },
 

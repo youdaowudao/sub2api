@@ -18,11 +18,13 @@ vi.mock('@/api/usage', () => ({ usageAPI: { getDashboardStats: stats, getDashboa
 vi.mock('@/api/checkin', () => ({ checkinAPI: { get: checkin } }))
 vi.mock('@/features/enterprise/api', () => ({ enterprise: { summary } }))
 vi.mock('@/api/user', () => ({ getMyPlatformQuotas: platform }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: null, contactInfo: '' }) }))
+const { dashboardSettings } = vi.hoisted(() => ({ dashboardSettings: { partner_customer: false } }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: dashboardSettings, contactInfo: '' }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: testUser, isSimpleMode: false, isAuthenticated: true, isLoggingOut: false, logoutVersion: 0, refreshUser }) }))
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (k: string) => k, locale: ref('en') }) }))
 enableAutoUnmount(afterEach)
 beforeEach(() => {
+  dashboardSettings.partner_customer = false
   vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 9, 25, 12))
   vi.clearAllMocks()
   Object.assign(testUser, { enterprise_id: undefined, enterprise_role: undefined, balance: undefined })
@@ -128,6 +130,22 @@ describe('enterprise personal dashboard', () => {
 })
 
 describe('user dashboard applied range', () => {
+  it('shows the site quick start with scoped totals and leaves check-in and charts off', async () => {
+    dashboardSettings.partner_customer = true
+    stats.mockResolvedValueOnce({ total_requests: 13, total_api_keys: 4 })
+    const w = await view()
+    expect(w.findComponent(QuickStart).exists()).toBe(true)
+    expect(w.findComponent(Charts).exists()).toBe(false)
+    expect(stats).toHaveBeenCalledTimes(1)
+    expect(stats.mock.calls[0][0].sessionGuard(testSession(7))).toBe(true)
+    expect(stats.mock.calls[0][0].sessionGuard(testSession(8))).toBe(false)
+    expect(w.getComponent(QuickStart).props('totalRequests')).toBe(13)
+    expect(w.getComponent(QuickStart).props('totalApiKeys')).toBe(4)
+    for (const request of [trend, models, recent]) expect(request).not.toHaveBeenCalled()
+    const { checkinAPI } = await import('@/api/checkin')
+    expect(checkinAPI.get).not.toHaveBeenCalled()
+  })
+
   it('binds usage totals to the account that requested them', async () => {
     stats.mockResolvedValueOnce({ total_requests: 3 })
     const w = await view()

@@ -1311,6 +1311,10 @@ func normalizeWeChatPaymentRedirectPath(path string) string {
 }
 
 func (h *AuthHandler) resolveWeChatPaymentOAuthCallbackURL(ctx context.Context, c *gin.Context) string {
+	// Payment OAuth state cookies are bound to the resolved site's host.
+	if service.PartnerFromContext(ctx) != nil {
+		return resolveWeChatOAuthAbsoluteURL("", c, "/api/v1/auth/oauth/wechat/payment/callback")
+	}
 	apiBaseURL := ""
 	if h != nil && h.settingSvc != nil {
 		if settings, err := h.settingSvc.GetAllSettings(ctx); err == nil && settings != nil {

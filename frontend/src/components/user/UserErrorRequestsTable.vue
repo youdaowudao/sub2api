@@ -116,7 +116,7 @@
       />
     </div>
 
-    <UserErrorDetailModal v-model:show="showDetail" :error-id="selectedId" />
+    <UserErrorDetailModal v-model:show="showDetail" :error-id="selectedId" :partner-customer="partnerCustomer" />
   </div>
 </template>
 
@@ -142,6 +142,7 @@ import type { Column } from '@/components/common/types'
 
 const props = defineProps<{
   rows: UserErrorRequest[]
+  partnerCustomer?: boolean
   total: number
   loading: boolean
   page: number

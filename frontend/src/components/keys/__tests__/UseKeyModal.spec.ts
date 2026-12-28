@@ -56,7 +56,7 @@ describe('UseKeyModal', () => {
     await app()!.trigger('click')
     const content = wrapper.get('pre code').text()
     expect(content).toBe([
-      'AGY_LLM_GATEWAY_URL=https://api.usegoodai.com',
+      'AGY_LLM_GATEWAY_URL=https://example.com',
       'AGY_LLM_GATEWAY_API_KEY=sk-test-gemini',
       'AGY_LLM_GATEWAY_WIRE_PROTOCOL=genai',
       'AGY_LLM_GATEWAY_MODELS=gemini-2.5-flash'
@@ -926,6 +926,7 @@ describe('UseKeyModal', () => {
     const wrapper = mount(UseKeyModal, {
       props: {
         show: true,
+        usePageForCatalog: true,
         apiKey: 'sk-composite-test',
         baseUrl: 'https://example.com/v1',
         platform: 'composite'
@@ -963,7 +964,7 @@ describe('UseKeyModal', () => {
     await flushPromises()
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://example.com/v1/models?format=codex',
+      `${window.location.origin}/v1/models?format=codex`,
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer sk-composite-test' })
       })

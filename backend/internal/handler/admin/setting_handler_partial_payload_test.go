@@ -442,6 +442,45 @@ func TestUpdateSettingsPasswordResetOmissionDoesNotAuditFalseChange(t *testing.T
 	}
 }
 
+func TestPublishAndClearSiteBrandWithoutChangingExistingPrivateContact(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeyContactInfo:   "Support for signed-in users",
+		service.SettingKeyPartnerPolicy: `{"enabled":false,"min_days":30,"min_recharge":45}`,
+	})
+	req := map[string]any{"site_brand": map[string]any{"kind": "wechat", "qr_url": "/images/qr.png", "welcome": "Demo site"}}
+	rec := doUpdateSettings(t, h, req, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"kind":"wechat","qr_url":"/images/qr.png","welcome":"Demo site"}`, repo.values[service.SettingKeySiteBrand])
+	before := repo.values[service.SettingKeySiteBrand]
+	rec = doUpdateSettings(t, h, map[string]any{"site_name": "Updated"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, before, repo.values[service.SettingKeySiteBrand])
+	require.JSONEq(t, `{"enabled":false,"min_days":30,"min_recharge":45}`, repo.values[service.SettingKeyPartnerPolicy])
+	rec = doUpdateSettings(t, h, map[string]any{"site_brand": map[string]any{"kind": "wechat", "link": "javascript:alert(1)"}}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, before, repo.values[service.SettingKeySiteBrand])
+	rec = doUpdateSettings(t, h, map[string]any{"site_brand": map[string]any{}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "null", repo.values[service.SettingKeySiteBrand])
+	require.Equal(t, "Support for signed-in users", repo.values[service.SettingKeyContactInfo])
+}
+
+func TestPartnerPolicySavedIndependently(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	rec := doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": 7, "min_recharge": 30}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"enabled":true,"min_days":7,"min_recharge":30,"collection_enabled":false,"collection_rate":1.6}`, repo.values[service.SettingKeyPartnerPolicy])
+	rec = doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": 7, "min_recharge": 30, "collection_enabled": true, "collection_rate": 0}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	rec = doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": 8, "min_recharge": 30}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"enabled":true,"min_days":8,"min_recharge":30,"collection_enabled":true,"collection_rate":0}`, repo.values[service.SettingKeyPartnerPolicy])
+
+	rec = doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": -2}}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"enabled":true,"min_days":8,"min_recharge":30,"collection_enabled":true,"collection_rate":0}`, repo.values[service.SettingKeyPartnerPolicy])
+}
+
 func TestUpdateRedeemShopsPartialAndInvalid(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
 	shops := service.RedeemShops{

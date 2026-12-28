@@ -279,6 +279,22 @@ func normalizeFrontendOrigin(raw string, requireEmptyPath bool) string {
 
 // GetPublicSettings 获取公开设置（无需登录）
 func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings, error) {
+	return s.readPublicSettings(ctx, nil)
+}
+
+// Only the router's startup and post-save refresh publish a directory. Normal
+// user responses never publish tenant data or replace a newer registration.
+func (s *SettingService) readPublicSettings(ctx context.Context, sites *PartnerService) (*PublicSettings, error) {
+	if sites != nil {
+		sites.ToolDirectory.mu.Lock()
+		defer sites.ToolDirectory.mu.Unlock()
+	}
+	if site := PartnerFromContext(ctx); site != nil {
+		if !site.Enabled {
+			return nil, ErrPartnerSiteNotFound
+		}
+		return site.PublicSettings(), nil
+	}
 	keys := []string{
 		SettingKeyRegistrationEnabled,
 		SettingKeyEmailVerifyEnabled,
@@ -310,6 +326,8 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeySiteSubtitle,
 		SettingKeyAPIBaseURL,
 		SettingKeyContactInfo,
+		SettingKeySiteBrand,
+		SettingKeyPartnerPolicy,
 		SettingKeyDocURL,
 		SettingKeyHomeContent,
 		SettingKeyCompactHomeEnabled,
@@ -430,7 +448,30 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 	}
 
 	policy, policyInvalid := captchaScenePolicyFromSettings(settings)
+	if sites != nil {
+		if err := sites.loadInitial(ctx, settings); err != nil {
+			return nil, err
+		}
+	}
+	partnerPolicy := ParsePartnerPolicy(settings[SettingKeyPartnerPolicy])
+	var codexScripts string
+	if partnerPolicy.Tools != nil {
+		codexScripts = partnerPolicy.Tools.CodexScripts
+	}
+	toolSiteID := ""
+	apiURL := settings[SettingKeyAPIBaseURL]
+	for _, verified := range partnerPolicy.VerifiedSites {
+		if verified.SiteID == "main" && len(verified.Web) > 0 {
+			toolSiteID = "main"
+			apiURL = verified.Web[0]
+			if len(verified.API) > 0 {
+				apiURL = verified.API[0]
+			}
+		}
+	}
+
 	return &PublicSettings{
+		ToolSiteID:         toolSiteID,
 		CaptchaScenePolicy: policy, CaptchaScenePolicyInvalid: policyInvalid,
 		RegistrationEnabled:                 settings[SettingKeyRegistrationEnabled] == "true",
 		EmailVerifyEnabled:                  emailVerifyEnabled,
@@ -458,40 +499,45 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AliyunCaptchaRegion:                 normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
 		SiteName:                            s.getStringOrDefault(settings, SettingKeySiteName, "Sub2API"),
 		SiteLogo:                            settings[SettingKeySiteLogo],
-		SiteSubtitle:                        s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform"),
-		APIBaseURL:                          settings[SettingKeyAPIBaseURL],
+		SiteSubtitle:                        strings.TrimSpace(settings[SettingKeySiteSubtitle]),
+		APIBaseURL:                          apiURL,
 		ContactInfo:                         settings[SettingKeyContactInfo],
-		DocURL:                              settings[SettingKeyDocURL],
-		HomeContent:                         settings[SettingKeyHomeContent],
-		CompactHomeEnabled:                  settings[SettingKeyCompactHomeEnabled] == "true",
-		HideCcsImportButton:                 settings[SettingKeyHideCcsImportButton] == "true",
-		QuickImportImageGroupID:             parseQuickImportGroupID(settings[SettingKeyQuickImportImageGroupID]),
-		QuickImportGPTGroupIDs:              parseQuickImportGPTGroupIDs(settings[SettingKeyQuickImportGPTGroupIDs]),
-		QuickImportTextModelID:              strings.TrimSpace(settings[SettingKeyQuickImportTextModelID]),
-		PurchaseSubscriptionEnabled:         settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
-		PurchaseSubscriptionURL:             strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
-		TableDefaultPageSize:                tableDefaultPageSize,
-		TablePageSizeOptions:                tablePageSizeOptions,
-		CustomMenuItems:                     settings[SettingKeyCustomMenuItems],
-		CustomEndpoints:                     settings[SettingKeyCustomEndpoints],
-		LinuxDoOAuthEnabled:                 linuxDoEnabled,
-		DingTalkOAuthEnabled:                dingTalkEnabled,
-		WeChatOAuthEnabled:                  weChatEnabled,
-		WeChatOAuthOpenEnabled:              weChatOpenEnabled,
-		WeChatOAuthMPEnabled:                weChatMPEnabled,
-		WeChatOAuthMobileEnabled:            weChatMobileEnabled,
-		BackendModeEnabled:                  settings[SettingKeyBackendModeEnabled] == "true",
-		MCPEnabled:                          s.cfg != nil && s.cfg.MCP.Enabled(),
-		PaymentEnabled:                      settings[SettingPaymentEnabled] == "true",
-		PaymentBalanceDisabled:              settings[SettingBalancePayDisabled] == "true",
-		OIDCOAuthEnabled:                    oidcEnabled,
-		OIDCOAuthProviderName:               oidcProviderName,
-		GitHubOAuthEnabled:                  gitHubEnabled,
-		GoogleOAuthEnabled:                  googleEnabled,
-		BalanceLowNotifyEnabled:             settings[SettingKeyBalanceLowNotifyEnabled] == "true",
-		AccountQuotaNotifyEnabled:           settings[SettingKeyAccountQuotaNotifyEnabled] == "true",
-		BalanceLowNotifyThreshold:           balanceLowNotifyThreshold,
-		BalanceLowNotifyRechargeURL:         settings[SettingKeyBalanceLowNotifyRechargeURL],
+		SiteBrand:                           parseSiteBrand(settings[SettingKeySiteBrand]),
+
+		PartnerEnabled:              partnerPolicy.Enabled,
+		HelperScript:                partnerPolicy.Tools.ScriptURL(),
+		CodexScripts:                codexScripts,
+		DocURL:                      settings[SettingKeyDocURL],
+		HomeContent:                 settings[SettingKeyHomeContent],
+		CompactHomeEnabled:          settings[SettingKeyCompactHomeEnabled] == "true",
+		HideCcsImportButton:         settings[SettingKeyHideCcsImportButton] == "true",
+		QuickImportImageGroupID:     parseQuickImportGroupID(settings[SettingKeyQuickImportImageGroupID]),
+		QuickImportGPTGroupIDs:      parseQuickImportGPTGroupIDs(settings[SettingKeyQuickImportGPTGroupIDs]),
+		QuickImportTextModelID:      strings.TrimSpace(settings[SettingKeyQuickImportTextModelID]),
+		PurchaseSubscriptionEnabled: settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
+		PurchaseSubscriptionURL:     strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
+		TableDefaultPageSize:        tableDefaultPageSize,
+		TablePageSizeOptions:        tablePageSizeOptions,
+		CustomMenuItems:             settings[SettingKeyCustomMenuItems],
+		CustomEndpoints:             settings[SettingKeyCustomEndpoints],
+		LinuxDoOAuthEnabled:         linuxDoEnabled,
+		DingTalkOAuthEnabled:        dingTalkEnabled,
+		WeChatOAuthEnabled:          weChatEnabled,
+		WeChatOAuthOpenEnabled:      weChatOpenEnabled,
+		WeChatOAuthMPEnabled:        weChatMPEnabled,
+		WeChatOAuthMobileEnabled:    weChatMobileEnabled,
+		BackendModeEnabled:          settings[SettingKeyBackendModeEnabled] == "true",
+		MCPEnabled:                  s.cfg != nil && s.cfg.MCP.Enabled(),
+		PaymentEnabled:              settings[SettingPaymentEnabled] == "true",
+		PaymentBalanceDisabled:      settings[SettingBalancePayDisabled] == "true",
+		OIDCOAuthEnabled:            oidcEnabled,
+		OIDCOAuthProviderName:       oidcProviderName,
+		GitHubOAuthEnabled:          gitHubEnabled,
+		GoogleOAuthEnabled:          googleEnabled,
+		BalanceLowNotifyEnabled:     settings[SettingKeyBalanceLowNotifyEnabled] == "true",
+		AccountQuotaNotifyEnabled:   settings[SettingKeyAccountQuotaNotifyEnabled] == "true",
+		BalanceLowNotifyThreshold:   balanceLowNotifyThreshold,
+		BalanceLowNotifyRechargeURL: settings[SettingKeyBalanceLowNotifyRechargeURL],
 
 		ChannelMonitorEnabled:                !isFalseSettingValue(settings[SettingKeyChannelMonitorEnabled]),
 		ChannelMonitorMode:                   normalizeChannelMonitorMode(settings[SettingKeyChannelMonitorMode]),
@@ -729,6 +775,13 @@ type PublicSettingsInjectionPayload struct {
 	SiteSubtitle                        string                   `json:"site_subtitle"`
 	APIBaseURL                          string                   `json:"api_base_url"`
 	ContactInfo                         string                   `json:"contact_info"`
+	SiteBrand                           *SiteBrand               `json:"site_brand"`
+	HelperScript                        string                   `json:"helper_script,omitempty"`
+	CodexScripts                        string                   `json:"codex_scripts,omitempty"`
+	ToolSiteID                          string                   `json:"tool_site_id,omitempty"`
+	PartnerCustomer                     bool                     `json:"partner_customer"`
+	PartnerPreviewOnly                  bool                     `json:"partner_preview_only"`
+	PartnerEnabled                      bool                     `json:"partner_enabled"`
 	DocURL                              string                   `json:"doc_url"`
 	HomeContent                         string                   `json:"home_content"`
 	CompactHomeEnabled                  bool                     `json:"compact_home_enabled"`
@@ -802,6 +855,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 	}
 
 	return &PublicSettingsInjectionPayload{
+		ToolSiteID:                          settings.ToolSiteID,
 		RegistrationEnabled:                 settings.RegistrationEnabled,
 		EmailVerifyEnabled:                  settings.EmailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:    settings.RegistrationEmailSuffixWhitelist,
@@ -832,6 +886,12 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		SiteSubtitle:                        settings.SiteSubtitle,
 		APIBaseURL:                          settings.APIBaseURL,
 		ContactInfo:                         settings.ContactInfo,
+		SiteBrand:                           settings.SiteBrand,
+		PartnerCustomer:                     settings.PartnerCustomer,
+		PartnerPreviewOnly:                  settings.PartnerPreviewOnly,
+		HelperScript:                        settings.HelperScript,
+		CodexScripts:                        settings.CodexScripts,
+		PartnerEnabled:                      settings.PartnerEnabled,
 		DocURL:                              settings.DocURL,
 		HomeContent:                         settings.HomeContent,
 		CompactHomeEnabled:                  settings.CompactHomeEnabled,
@@ -937,8 +997,8 @@ func safeRawJSONArray(raw string) json.RawMessage {
 
 // GetFrameSrcOrigins returns deduplicated http(s) origins from home_content URL,
 // purchase_subscription_url, and all custom_menu_items URLs. Used by the router layer for CSP frame-src injection.
-func (s *SettingService) GetFrameSrcOrigins(ctx context.Context) ([]string, error) {
-	settings, err := s.GetPublicSettings(ctx)
+func (s *SettingService) GetFrameSrcOrigins(ctx context.Context, sites *PartnerService) ([]string, error) {
+	settings, err := s.readPublicSettings(ctx, sites)
 	if err != nil {
 		return nil, err
 	}

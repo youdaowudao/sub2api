@@ -69,6 +69,7 @@ func generateRandomString(n int) string {
 }
 
 type CreateOrderRequest struct {
+	partnerSite     int64 // validated on the server before provider selection
 	UserID          int64
 	Actor           EnterpriseIdentity
 	Amount          float64

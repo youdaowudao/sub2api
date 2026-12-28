@@ -1,0 +1,9 @@
+# 本地文件	来源	版本	原路径	怎么处理的	改了什么
+frontend/src/components/partner-ui/lucideIcons.ts	npm @iconify-json/lucide（ISC，其中来自 Feather 的为 MIT）	1.2.169	icons.json	按需摘取	只取 kiss 分站和工单页面用到的 119 个，转成数组，去掉重复属性
+frontend/src/components/partner-ui/LUCIDE-LICENSE.txt	lucide-icons/lucide	main（2026-12-23）	LICENSE	原样复制	没改
+frontend/src/components/partner-ui/UButton.vue	nuxt/ui（MIT）	v4.12.0	src/runtime/components/Button.vue	只参考行为，自己写	用主站按钮样式；加载中自动禁用、图标放右边与原版一致
+frontend/src/components/partner-ui/UInput.vue	nuxt/ui（MIT）	v4.12.0	src/runtime/components/Input.vue	只参考行为，自己写	数字、去空格、延迟更新、加载中转圈的规则与原版一致
+frontend/src/components/partner-ui/UFormField.vue	nuxt/ui（MIT）	v4.12.0	src/runtime/components/FormField.vue	只参考行为，自己写	标签、说明、报错与输入框的关联方式与原版一致
+frontend/src/components/partner-ui/USwitch.vue	nuxt/ui（MIT）	v4.12.0	src/runtime/components/Switch.vue	只参考行为，自己写	用主站开关样式，补上禁用
+frontend/src/components/partner-ui/UTabs.vue	nuxt/ui（MIT）	v4.12.0	src/runtime/components/Tabs.vue	只参考行为，自己写	只做标签条，不做内容切换
+frontend/src/components/partner-ui/UAlert.vue	nuxt/ui（MIT）	v4.12.0	src/runtime/components/Alert.vue	只参考行为，自己写	不做关闭按钮和自带操作列表，搬来的页面没用到
