@@ -17,30 +17,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const gatewayStreamHeartbeatBytesKey = service.GatewayStreamHeartbeatBytesKey
-
 func recordGatewayStreamHeartbeat(c *gin.Context, written int) {
-	if c == nil || written <= 0 {
-		return
-	}
-	total, _ := c.Get(gatewayStreamHeartbeatBytesKey)
-	bytes, _ := total.(int)
-	c.Set(gatewayStreamHeartbeatBytesKey, bytes+written)
+	service.RecordGatewayQueueHeartbeat(c, written)
 }
 
 func gatewayStreamHasOnlyHeartbeats(c *gin.Context) bool {
-	if c == nil || c.Writer == nil {
-		return false
-	}
-	value, ok := c.Get(gatewayStreamHeartbeatBytesKey)
-	if !ok {
-		return false
-	}
-	heartbeatBytes, _ := value.(int)
-	if heartbeatBytes <= 0 {
-		return false
-	}
-	return service.OpenAICompactKeepaliveAdjustedWrittenSize(c) == heartbeatBytes
+	return c != nil && c.Writer != nil && c.Writer.Written() && service.OpenAICompactKeepaliveAdjustedWrittenSize(c) < 0
 }
 
 // claudeCodeValidator is a singleton validator for Claude Code client detection

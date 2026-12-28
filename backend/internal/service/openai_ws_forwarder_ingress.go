@@ -1264,35 +1264,26 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				turnMemory.exists = true
 				logOpenAIWSModeInfo("ingress_ws_http_bridge_prewarm_local account_id=%d turn=%d input_items=%d", account.ID, turn, len(turnReplayInput))
 			}
+			// 只在本轮已结束时消费触发项。本轮换号仍持有完整的 turnReplayInput。
+			keep, start := openAIWSBridgeHistoryWindow(account.Platform, turnReplayInput, result.wsReplayInput)
 			if memoryEnabled {
 				if result.wsHistoryMemoryErr != nil {
 					result.releaseWSReplayMemory()
 					return NewOpenAIWSBodyMemoryCloseError(result.wsHistoryMemoryErr)
 				}
-				nextHistory := turnMemory.hold()
-				if result.wsReplayMemory != nil {
-					combined, err := combineWSMemoryReplay(ctx, nextHistory, *result.wsReplayMemory)
-					nextHistory.drop()
-					if err != nil {
-						result.releaseWSReplayMemory()
-						return NewOpenAIWSBodyMemoryCloseError(err)
-					}
-					nextHistory = combined
-				}
+				nextHistory, err := bridgeMemoryReplayWindow(ctx, turnMemory, result.wsReplayMemory, keep, start)
 				result.releaseWSReplayMemory()
+				if err != nil {
+					return NewOpenAIWSBodyMemoryCloseError(err)
+				}
 				historyMemory.drop()
 				historyMemory = nextHistory
 				bridgeReplayInput, bridgeReplayInputExists = historyMemory.items, historyMemory.exists
 				turnMemory.drop()
 				currentItemsMemory.drop()
 			} else {
-				// 保存历史必须经 combine 新建头，禁止就地 append 或改写共享正文。
-				bridgeReplayInput = turnReplayInput
-				bridgeReplayInputExists = turnReplayInputExists
-				if result.wsReplayInputExists {
-					bridgeReplayInput = combineOpenAIWSReplayItems(bridgeReplayInput, result.wsReplayInput)
-					bridgeReplayInputExists = true
-				}
+				bridgeReplayInput = combineOpenAIWSReplayItems(turnReplayInput[:keep], result.wsReplayInput[start:])
+				bridgeReplayInputExists = turnReplayInputExists || result.wsReplayInputExists
 			}
 			lastBridgeResponseID = strings.TrimSpace(result.ResponseID)
 			if contextWindowBoundary.WindowID != "" {

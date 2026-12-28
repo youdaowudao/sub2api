@@ -447,6 +447,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
+	accountBoundHistoryRetryTried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	var resp *http.Response
 	var upstreamPassthroughModel string
@@ -507,6 +508,20 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					return nil, fmt.Errorf("agent identity task recovery failed: %w", recoveryErr)
 				}
 				continue
+			}
+			if !accountBoundHistoryRetryTried && isOpenAIAccountBoundHistoryError(resp.StatusCode, probeBody) {
+				accountBoundHistoryRetryTried = true
+				retryBody, retry, retryErr := buildOpenAISelfContainedRetryBody(body)
+				if retryErr != nil {
+					return nil, retryErr
+				}
+				if retry {
+					body = retryBody
+					rejectedFieldRetryState.remember(body)
+					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request once without account-bound history (account: %s)", account.Name)
+					continue
+				}
+				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Skip passthrough account-bound history retry because the request is not self-contained without it (account: %s)", account.Name)
 			}
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(probeBody)))
 			if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
@@ -1298,7 +1313,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	// （shouldFailoverOpenAIPassthroughResponse 已保证不切号），客户端需要其
 	// error.code/param/message 做明确处理（如丢弃失效加密思考块或触发自动压缩）；
 	// 在净化信封内仅保留标准字段并脱敏，不暴露上游额外字段与敏感头。
-	if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) {
+	if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) || isOpenAIAccountBoundHistoryError(resp.StatusCode, body) {
 		if resp.StatusCode == http.StatusBadRequest {
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		}
@@ -1398,6 +1413,24 @@ const openAIStreamKeepaliveBytesKey = "openai_stream_keepalive_bytes"
 // GatewayStreamHeartbeatBytesKey identifies queue heartbeats already counted by the handler.
 const GatewayStreamHeartbeatBytesKey = "gateway_stream_heartbeat_bytes"
 
+const gatewayQueueHeartbeatCountedKey = "gateway_queue_heartbeat_counted"
+
+// RecordGatewayQueueHeartbeat records the diagnostic counter separately without
+// subtracting the same bytes twice during HTTP stream recovery.
+func RecordGatewayQueueHeartbeat(c *gin.Context, written int) {
+	if c == nil || written <= 0 {
+		return
+	}
+	c.Set(GatewayStreamHeartbeatBytesKey, c.GetInt(GatewayStreamHeartbeatBytesKey)+written)
+	c.Set(gatewayQueueHeartbeatCountedKey, true)
+	RecordOpenAIStreamKeepaliveBytes(c, written)
+}
+
+// RecordOpenAIStreamKeepaliveBytes accounts for complete SSE heartbeats only.
+func RecordOpenAIStreamKeepaliveBytes(c *gin.Context, written int) {
+	recordOpenAIStreamKeepaliveBytes(c, written)
+}
+
 func recordOpenAIStreamKeepaliveBytes(c *gin.Context, written int) {
 	if c == nil || written <= 0 {
 		return
@@ -1422,8 +1455,8 @@ func openAIStreamClientOutputStarted(c *gin.Context, localStarted bool) bool {
 	return OpenAICompactKeepaliveAdjustedWrittenSize(c) >= 0
 }
 
-// Only ordinary OpenAI HTTP stream recovery may also disregard queue heartbeats.
-// Keep the legacy output boundary for terminal error handling and compact fallback.
+// Queue pings emitted by the gateway are already included in stream keepalive
+// accounting. Older callers may supply just the separate queue counter.
 func openAIHTTPStreamRecoveryOutputStarted(c *gin.Context, account *Account, localStarted bool) bool {
 	if localStarted || account == nil || account.Platform != PlatformOpenAI || c == nil || c.Writer == nil {
 		return openAIStreamClientOutputStarted(c, localStarted)
@@ -1434,7 +1467,7 @@ func openAIHTTPStreamRecoveryOutputStarted(c *gin.Context, account *Account, loc
 	}
 	value, _ := c.Get(GatewayStreamHeartbeatBytesKey)
 	heartbeatBytes, _ := value.(int)
-	return heartbeatBytes <= 0 || size != heartbeatBytes
+	return c.GetBool(gatewayQueueHeartbeatCountedKey) || heartbeatBytes <= 0 || size != heartbeatBytes
 }
 
 // Only the observed empty relay-ready frame is metadata on OpenAI HTTP streams.
@@ -2917,20 +2950,15 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 						MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, dataBytes, upstreamRequestID)
 					}
 				}
-				if !legacyStarted {
+				if !recoveryStarted && !relayReadySeen {
 					if !cyberHit && !sawBareError {
 						if status, errType, errMsg, matched := applyOpenAIStreamFailedErrorPassthroughRule(c, account.Platform, dataBytes, failedMessage); matched {
 							// 命中透传规则也要记录 ops 上游错误事件（对齐 CC/Messages 与
 							// antigravity 先例），否则透传命中的 failed 在监控中不可见。
 							s.recordOpenAIStreamUpstreamError(c, account, true, upstreamRequestID, "http_error", dataBytes, failedMessage)
+							stopKeepalive()
 							MarkResponseCommitted(c)
-							c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-							c.JSON(status, gin.H{
-								"error": gin.H{
-									"type":    errType,
-									"message": errMsg,
-								},
-							})
+							writeOpenAIJSONOrCommittedSSEError(c, status, errType, errMsg)
 							return resultWithUsage(), fmt.Errorf("upstream response failed: passthrough rule matched message=%s", errMsg)
 						}
 					}

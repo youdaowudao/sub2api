@@ -330,8 +330,8 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		// 续链只能由 OpenAI 兼容族归属账号服务（路由层已把这类请求收窄后交 OpenAI
 		// handler）；到达这里说明候选池无法承接，明确拒绝而不是静默丢弃上下文。
 		if strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != "" {
-			h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error",
-				"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id")
+			h.responsesStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
+				"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id", streamStarted)
 			return
 		}
 		// 委派 OpenAI 网关链创建的响应须记录下游归属，后续续链经 OpenAI handler 校验租户。
@@ -440,8 +440,8 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
 						"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id", true)
 				} else {
-					h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error",
-						"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id")
+					h.responsesStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
+						"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id", streamStarted)
 				}
 				return
 			}
@@ -484,8 +484,8 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
 					"Model is only available on Gemini accounts in this group, which do not support /v1/responses", true)
 			} else {
-				h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error",
-					"Model is only available on Gemini accounts in this group, which do not support /v1/responses")
+				h.responsesStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
+					"Model is only available on Gemini accounts in this group, which do not support /v1/responses", streamStarted)
 			}
 			return
 		}
@@ -638,7 +638,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		if actor.probe != nil {
 			actor.probe.trace.BeginForward(account)
 		}
-		writerSizeBeforeForward := c.Writer.Size()
+		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		// 渠道模型映射只作用于本次账号尝试：池请求按选中平台的渠道映射（attempt
 		// 策略产出，platform-scoped）派生，非池保持请求级映射语义不变。
 		attemptChannelMapping := schedChannelMapping
@@ -847,9 +847,12 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				// Can't failover if streaming content already sent
-				if c.Writer.Size() != writerSizeBeforeForward {
+				if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 					h.handleResponsesFailoverExhausted(c, failoverErr, true)
 					return
+				}
+				if c.Writer.Written() {
+					streamStarted = true
 				}
 				previousSwitches, previousRetries := fs.SwitchCount, fs.SameAccountRetryCount[account.ID]
 				action := fs.HandleFailoverError(requestCtx, h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
@@ -940,7 +943,19 @@ func (h *GatewayHandler) writeGeminiResponsesError(c *gin.Context, err *service.
 }
 
 // responsesErrorResponse writes an error in OpenAI Responses API format.
+func (h *GatewayHandler) responsesStreamingAwareError(c *gin.Context, status int, code, message string, started bool) {
+	if started || c.Writer.Written() {
+		h.handleStreamingAwareError(c, status, code, message, true)
+		return
+	}
+	h.responsesErrorResponse(c, status, code, message)
+}
+
 func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code, message string) {
+	if c.Writer.Written() {
+		h.handleStreamingAwareError(c, status, code, message, true)
+		return
+	}
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"code":    code,
