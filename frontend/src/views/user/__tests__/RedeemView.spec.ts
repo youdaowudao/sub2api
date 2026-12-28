@@ -115,6 +115,41 @@ describe('RedeemView refresh after redemption', () => {
     }
   })
 
+  it('uses exactly the current shop on each visit, and still redeems an existing code after both shops are cleared', async () => {
+    for (const url of [
+      'https://shop.example.org/store/A',
+      'https://shop.example.org/store/B',
+      'https://other.example.org/store/C',
+      ''
+    ]) {
+      vi.mocked(authAPI.getPublicSettings).mockResolvedValueOnce({
+        redeem_page_enabled: false, redeem_shop_url: url
+      } as Awaited<ReturnType<typeof authAPI.getPublicSettings>>)
+      const wrapper = mount(RedeemView, {
+        global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } }
+      })
+      try {
+        await flushPromises()
+        if (url) {
+          expect(wrapper.findAll('iframe').map(frame => frame.attributes('src'))).toEqual([url])
+          expect(wrapper.get('a[target="_blank"]').attributes('href')).toBe(url)
+        } else {
+          expect(wrapper.find('iframe').exists()).toBe(false)
+          expect(wrapper.find('a[target="_blank"]').exists()).toBe(false)
+          await wrapper.get('#code').setValue('LOCAL-CUSTOM-CODE')
+          await wrapper.get('form').trigger('submit')
+          await flushPromises()
+          expect(redeem).toHaveBeenCalledWith('LOCAL-CUSTOM-CODE')
+          expect(wrapper.text()).toContain('Code applied')
+        }
+      } finally {
+        wrapper.unmount()
+      }
+    }
+    expect(authAPI.getPublicSettings).toHaveBeenCalledTimes(4)
+    expect(redeem).toHaveBeenCalledTimes(1)
+  })
+
   it('moves focus to the code on mobile without a route change or shop reload', async () => {
     vi.mocked(authAPI.getPublicSettings).mockResolvedValueOnce({
       redeem_shop_url: 'https://example.org/new'

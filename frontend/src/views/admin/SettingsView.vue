@@ -7688,18 +7688,6 @@
                 />
               </div>
             </div>
-            <div class="flex items-center justify-between gap-4">
-              <div>
-                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
-                  {{ t('admin.settings.features.redeemPage.enabled') }}
-                </label>
-                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                  {{ t('admin.settings.features.redeemPage.enabledHint') }}
-                </p>
-              </div>
-              <Toggle v-model="form.redeem_page_enabled" />
-            </div>
-            <RedeemShopSettings v-model="form.redeem_shops" />
           </div>
         </div>
 
@@ -8263,7 +8251,31 @@
           </div>
         </div>
 
-        <!-- Tab: Email -->
+        <div v-show="activeTab === 'partner'" role="tabpanel" aria-labelledby="settings-tab-partner">
+          <section class="card" aria-labelledby="main-redeem-shops">
+            <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+              <h2 id="main-redeem-shops" class="text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t('admin.settings.partner.shops') }}
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t('admin.settings.partner.hint') }}
+              </p>
+            </div>
+            <RedeemShopSettings v-model="form.redeem_shops" />
+            <div class="flex items-center justify-between gap-4 border-t border-gray-100 px-6 py-5 dark:border-dark-700">
+              <div>
+                <label id="main-redeem-menu-label" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.settings.partner.enabled') }}
+                </label>
+                <p id="main-redeem-menu-hint" class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.partner.enabledHint') }}
+                </p>
+              </div>
+              <Toggle v-model="form.redeem_page_enabled" aria-labelledby="main-redeem-menu-label" aria-describedby="main-redeem-menu-hint" />
+            </div>
+          </section>
+        </div>
+
         <!-- Tab: Payment -->
         <div v-show="activeTab === 'payment'" class="space-y-6">
           <!-- Payment System Settings -->
@@ -9288,7 +9300,7 @@
         </div>
 
         <!-- Save dock — sticky so long tabs never require scrolling to the end -->
-        <div v-show="activeTab !== 'backup'" class="settings-save-dock">
+        <div v-show="activeTab !== 'backup'" class="settings-save-dock" :class="{ 'max-md:!static': activeTab === 'partner' }">
           <button
             type="submit"
             :disabled="saving || loadFailed"
@@ -9514,12 +9526,17 @@ type SettingsTab =
   | "users"
   | "gateway"
   | "payment"
+  | "partner"
   | "email"
   | "backup";
 const settingsRoute = useRoute();
-const activeTab = ref<SettingsTab>(settingsRoute?.query?.tab === "security" ? "security" : "general");
+const initialTab = settingsRoute?.query?.tab;
+const activeTab = ref<SettingsTab>(
+  initialTab === "security" || initialTab === "partner" ? initialTab : "general",
+);
 const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
+  { key: "partner" as SettingsTab, icon: "globe" as const },
   { key: "agreement" as SettingsTab, icon: "document" as const },
   { key: "features" as SettingsTab, icon: "bolt" as const },
   { key: "diagnostics" as SettingsTab, icon: "search" as const },
@@ -12074,7 +12091,8 @@ async function saveSettings() {
     if ([first, second].some(shop => !Number.isFinite(shop.fee_rate) || shop.fee_rate < 0 || shop.fee_rate >= 100 ||
         (shop.url && !isShopURL(shop.url))) ||
         ((first.url || second.url) && !(active === 2 ? second : first).url)) {
-      appStore.showError(t("admin.settings.features.redeemPage.invalid"));
+      selectSettingsTab("partner");
+      appStore.showError(t("admin.settings.partner.invalid"));
       return;
     }
     const changedAutoConnectGroups = Object.fromEntries(autoConnectGroupFields.value.flatMap(({ key }) =>
@@ -14226,11 +14244,11 @@ watch(
 
 @media (min-width: 768px) {
   .settings-tabs {
-    @apply min-w-full;
+    @apply min-w-full gap-0;
   }
 
   .settings-tab {
-    @apply min-w-0 flex-1 basis-0 overflow-hidden px-2 text-[13px];
+    @apply min-w-max flex-auto gap-1 px-1 text-[13px];
   }
 
   .settings-tab-icon {
