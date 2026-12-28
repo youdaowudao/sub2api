@@ -658,6 +658,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.SubscriptionEnabled != after.SubscriptionEnabled {
 		changed = append(changed, "subscription_enabled")
 	}
+	if before.RedeemShops != after.RedeemShops {
+		changed = append(changed, "redeem_shops")
+	}
 	if before.RedeemPageEnabled != after.RedeemPageEnabled {
 		changed = append(changed, "redeem_page_enabled")
 	}

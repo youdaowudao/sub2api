@@ -538,6 +538,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	// Subscription feature switch
 	updates[SettingKeySubscriptionEnabled] = strconv.FormatBool(settings.SubscriptionEnabled)
 	updates[SettingKeyRedeemPageEnabled] = strconv.FormatBool(settings.RedeemPageEnabled)
+	shops, err := json.Marshal(settings.RedeemShops)
+	if err != nil {
+		return nil, err
+	}
+	updates[SettingKeyRedeemShops] = string(shops)
 
 	// Model plaza feature switches + description
 	updates[SettingKeyModelPlazaEnabled] = strconv.FormatBool(settings.ModelPlazaEnabled)

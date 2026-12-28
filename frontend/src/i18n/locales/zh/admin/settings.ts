@@ -161,8 +161,14 @@ export default {
           enabledHint: '关闭后用户端侧边栏入口隐藏，接口返回空数组。',
         },
         redeemPage: {
-          enabled: '启用兑换页面',
-          enabledHint: '关闭后用户侧栏隐藏「兑换」，直接访问兑换页面会返回首页。管理员兑换码管理、兑换接口及历史记录不受影响。',
+          enabled: '在侧栏显示「使用兑换码」',
+          enabledHint: '隐藏后仍可通过 /redeem 打开页面。店铺、兑换和记录照常可用。',
+          shops: '购码店铺',
+          shop: '店铺 {n}',
+          shopURL: '店铺网址',
+          rate: '代收费率 (%)',
+          hint: '客户只看到选中的店铺。请填写公开店址，代收费率按店铺分别保存。',
+          invalid: '请检查店铺网址和费率，并选中一家已填写地址的店铺。',
         },
         siteBillingMode: {
           title: '站点类型',

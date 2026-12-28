@@ -7699,6 +7699,7 @@
               </div>
               <Toggle v-model="form.redeem_page_enabled" />
             </div>
+            <RedeemShopSettings v-model="form.redeem_shops" />
           </div>
         </div>
 
@@ -9387,6 +9388,7 @@ import {
 import type {
   AuthSourceDefaultsState,
   AuthSourceType,
+  RedeemShops,
   SystemSettings,
   WSIngressConfigView,
   BodyFixView,
@@ -9423,6 +9425,7 @@ import PaymentProviderList from "@/components/payment/PaymentProviderList.vue";
 import PaymentProviderDialog from "@/components/payment/PaymentProviderDialog.vue";
 import GroupBadge from "@/components/common/GroupBadge.vue";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
+import RedeemShopSettings from "./RedeemShopSettings.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import WSIngressSettingsCard from "@/components/admin/settings/WSIngressSettingsCard.vue";
 import RequestBodyFixesCard from "@/components/admin/settings/RequestBodyFixesCard.vue";
@@ -10170,12 +10173,14 @@ interface DefaultSubscriptionGroupOption {
 
 type SettingsForm = Omit<
   SystemSettings,
+  | "redeem_shops"
   | "cache_hit_rate_default_range"
   | "wechat_connect_open_enabled"
   | "wechat_connect_mp_enabled"
   | "wechat_connect_mobile_enabled"
   | "openai_oauth_scheduling_rate_multiplier"
 > & {
+  redeem_shops: RedeemShops;
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
   registration_overseas_verify_enabled: boolean;
   registration_overseas_email_verify_enabled: boolean;
@@ -10563,6 +10568,11 @@ const form = reactive<SettingsForm>({
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
   subscription_enabled: true,
   redeem_page_enabled: true,
+  redeem_shops: {
+    active: 1,
+    first: { url: "", fee_rate: 0 },
+    second: { url: "", fee_rate: 0 },
+  },
   // Model Plaza feature switches + description
   model_plaza_enabled: false,
   model_plaza_require_auth: false,
@@ -10986,6 +10996,18 @@ async function saveWebSearchConfig(): Promise<boolean> {
 
 const savedQuickImportGPTGroupIds = ref<number[]>([]);
 const savedQuickImportTextModelId = ref("");
+// A stale tab saving an unrelated option must not switch the active shop.
+let savedRedeemShops = JSON.stringify(form.redeem_shops);
+
+function syncRedeemShops(shops?: RedeemShops) {
+  if (!shops) return;
+  form.redeem_shops = {
+    active: shops.active || 1,
+    first: { ...shops.first },
+    second: { ...shops.second },
+  };
+  savedRedeemShops = JSON.stringify(form.redeem_shops);
+}
 const savedUserAccountBlockDuration = ref(DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS);
 const autoConnectGroupFields = computed(() => [
   { key: "auto_connect_codex_group_id", label: "Codex", platform: "openai", testId: "auto-connect-codex-group" },
@@ -11748,6 +11770,7 @@ async function loadSettings() {
     }
     savedQuickImportGPTGroupIds.value = [...(settings.quick_import_gpt_group_ids ?? [])];
     form.quick_import_gpt_group_ids = [...savedQuickImportGPTGroupIds.value];
+    syncRedeemShops(settings.redeem_shops);
     savedQuickImportTextModelId.value = settings.quick_import_text_model_id ?? "";
     form.quick_import_text_model_id = savedQuickImportTextModelId.value;
     savedUserAccountBlockDuration.value = settings.user_account_block_duration_hours ?? DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS;
@@ -11756,6 +11779,7 @@ async function loadSettings() {
       settings.payment_load_balance_strategy || "round-robin";
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
     for (const [key, value] of Object.entries(settings)) {
+      if (key === "redeem_shops") continue;
       if (key === "ws_ingress_config" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||
           key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled" ||
           key === "openai_stream_diagnostics_until" || key === "openai_stream_diagnostics_server_time") continue;
@@ -12033,10 +12057,26 @@ const siteBillingModeHint = computed(() =>
   t(`admin.settings.features.siteBillingMode.hints.${SITE_BILLING_MODE_I18N_KEYS[siteBillingMode.value]}`),
 );
 
+function isShopURL(value: string) {
+  try {
+    const url = new URL(value);
+    return /^https?:\/\//i.test(value) && !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 async function saveSettings() {
   if (loading.value || loadFailed.value || checkinToggleSaving.value) return;
   saving.value = true;
   try {
+    const { first, second, active } = form.redeem_shops;
+    if ([first, second].some(shop => !Number.isFinite(shop.fee_rate) || shop.fee_rate < 0 || shop.fee_rate >= 100 ||
+        (shop.url && !isShopURL(shop.url))) ||
+        ((first.url || second.url) && !(active === 2 ? second : first).url)) {
+      appStore.showError(t("admin.settings.features.redeemPage.invalid"));
+      return;
+    }
     const changedAutoConnectGroups = Object.fromEntries(autoConnectGroupFields.value.flatMap(({ key }) =>
       form[key] !== savedAutoConnectGroupIds[key] ? [[key, form[key]]] : []
     ));
@@ -12564,6 +12604,9 @@ async function saveSettings() {
       // Subscription feature switch
       subscription_enabled: form.subscription_enabled,
       redeem_page_enabled: form.redeem_page_enabled,
+      ...(JSON.stringify(form.redeem_shops) !== savedRedeemShops
+        ? { redeem_shops: form.redeem_shops }
+        : {}),
       // Model Plaza feature switches + description
       model_plaza_enabled: form.model_plaza_enabled,
       model_plaza_require_auth: form.model_plaza_require_auth,
@@ -12649,12 +12692,14 @@ async function saveSettings() {
       savedQuickImportGPTGroupIds.value = [...updated.quick_import_gpt_group_ids];
       form.quick_import_gpt_group_ids = [...updated.quick_import_gpt_group_ids];
     }
+    syncRedeemShops(updated.redeem_shops);
     if (updated.quick_import_text_model_id !== undefined) {
       savedQuickImportTextModelId.value = updated.quick_import_text_model_id;
       form.quick_import_text_model_id = updated.quick_import_text_model_id;
     }
 
     for (const [key, value] of Object.entries(updated)) {
+      if (key === "redeem_shops") continue;
       if (key === "ws_ingress_config" || key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||
           key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled" ||
           key === "openai_stream_diagnostics_until" || key === "openai_stream_diagnostics_server_time") continue;

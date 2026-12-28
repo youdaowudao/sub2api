@@ -441,3 +441,32 @@ func TestUpdateSettingsPasswordResetOmissionDoesNotAuditFalseChange(t *testing.T
 		})
 	}
 }
+
+func TestUpdateRedeemShopsPartialAndInvalid(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	shops := service.RedeemShops{
+		Active: 2,
+		First:  service.RedeemShop{URL: "https://first.example.org/shop/A", FeeRate: 1.8},
+		Second: service.RedeemShop{URL: "https://second.example.org/shop/B", FeeRate: 3},
+	}
+	rec := doUpdateSettings(t, h, map[string]any{"redeem_shops": shops}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var saved service.RedeemShops
+	require.NoError(t, json.Unmarshal([]byte(repo.values[service.SettingKeyRedeemShops]), &saved))
+	require.Equal(t, shops, saved)
+	rec = doUpdateSettings(t, h, map[string]any{"redeem_page_enabled": false}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), shops.Second.URL)
+	for _, bad := range []service.RedeemShop{
+		{URL: "javascript:alert(1)"},
+		{URL: "https://first.example.org", FeeRate: -1},
+		{},
+	} {
+		shops.Second = bad
+		rec = doUpdateSettings(t, h, map[string]any{"redeem_shops": shops}, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	}
+	var actual service.RedeemShops
+	require.NoError(t, json.Unmarshal([]byte(repo.values[service.SettingKeyRedeemShops]), &actual))
+	require.Equal(t, saved, actual)
+}

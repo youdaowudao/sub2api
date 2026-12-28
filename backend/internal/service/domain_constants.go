@@ -576,7 +576,7 @@ const (
 	// admin "site billing mode" selector. Defaults to true (opt-out feature).
 	SettingKeySubscriptionEnabled = "subscription_enabled"
 
-	// SettingKeyRedeemPageEnabled controls the user-facing redemption page only. Defaults to true.
+	// SettingKeyRedeemPageEnabled controls the redemption sidebar link only. Defaults to true.
 	SettingKeyRedeemPageEnabled = "redeem_page_enabled"
 
 	// SettingKeyModelPlazaEnabled is a DB-backed soft switch for the Model Plaza page

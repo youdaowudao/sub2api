@@ -289,6 +289,7 @@ export interface PublicSettings {
   /** When false, the whole user-facing subscription surface is hidden. Default true. */
   subscription_enabled: boolean
   redeem_page_enabled: boolean
+  redeem_shop_url?: string
   /** Mirrors payment config BALANCE_PAYMENT_DISABLED; true = balance top-up closed (subscription-only site). */
   payment_balance_disabled: boolean
   model_plaza_enabled: boolean

@@ -1297,7 +1297,7 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
-  it("loads, disables and re-enables the redemption page using the existing settings save", async () => {
+  it("changes sidebar visibility independently of the selected shop and its rate", async () => {
     const wrapper = mountView();
     await flushPromises();
     const featuresTab = wrapper.findAll("button").find(node => node.text().includes("admin.settings.tabs.features"));
@@ -1305,16 +1305,37 @@ describe("admin SettingsView payment visible method controls", () => {
     await featuresTab!.trigger("click");
     const toggle = toggleByLabel(wrapper, "admin.settings.features.redeemPage.enabled");
     expect((toggle.element as HTMLInputElement).checked).toBe(true);
+    // Another tab may configure the shops after this page was loaded.
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.calls.at(-1)?.[0]).not.toHaveProperty("redeem_shops");
+    const shops = wrapper.get('input[name="redeem-shop"]').element.closest("fieldset")!;
+    const fields = wrapper.findAll("input").filter(input => shops.contains(input.element));
+    const addresses = fields.filter(node => node.attributes("type") === "url");
+    const rates = fields.filter(node => node.attributes("type") === "number");
+    await addresses[0].setValue("https://shop.example.org/product/A");
+    await rates[0].setValue("1.8");
+    await addresses[1].setValue("https://shop.example.org/product/B");
+    await rates[1].setValue("3");
+    await fields.filter(node => node.attributes("type") === "radio")[1].setValue(true);
     await toggle.setValue(false);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
-    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: false }));
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      redeem_page_enabled: false,
+      redeem_shops: {
+        active: 2,
+        first: { url: "https://shop.example.org/product/A", fee_rate: 1.8 },
+        second: { url: "https://shop.example.org/product/B", fee_rate: 3 },
+      },
+    }));
     expect(fetchPublicSettings).toHaveBeenCalledWith(true);
     expect((toggle.element as HTMLInputElement).checked).toBe(false);
     await toggle.setValue(true);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: true }));
+    expect(updateSettings.mock.calls.at(-1)?.[0]).not.toHaveProperty("redeem_shops");
   });
 
   it.each([true, false])("keeps compact home value %s without a visible switch", async (enabled) => {

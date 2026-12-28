@@ -138,12 +138,15 @@ func (s *SettingService) validateAutoConnectGroups(ctx context.Context, settings
 	return nil
 }
 
-// These settings are read from storage for each assistant batch. Omitting them
-// does not affect any of the in-process caches refreshed by an admin save.
+// Count only omissions that affect in-process caches refreshed by an admin save.
 func cachedSettingOmissions(omitted OmittedSettingKeys) int {
 	count := len(omitted)
 	// Only the committed value and the runtime batch publish this switch.
 	if _, skip := omitted[SettingKeyOpenAIResponsesHistoryFailoverEnabled]; skip {
+		count--
+	}
+	// Shop selection is read through public settings, including on CSP refresh.
+	if _, skip := omitted[SettingKeyRedeemShops]; skip {
 		count--
 	}
 	for _, key := range assistantGroupKeys {

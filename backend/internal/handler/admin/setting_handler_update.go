@@ -376,8 +376,9 @@ type UpdateSettingsRequest struct {
 	AvailableChannelsEnabled *bool `json:"available_channels_enabled"`
 
 	// Subscription feature switch (user-facing subscription surface; see SettingKeySubscriptionEnabled)
-	SubscriptionEnabled *bool `json:"subscription_enabled"`
-	RedeemPageEnabled   *bool `json:"redeem_page_enabled"`
+	SubscriptionEnabled *bool                `json:"subscription_enabled"`
+	RedeemPageEnabled   *bool                `json:"redeem_page_enabled"`
+	RedeemShops         *service.RedeemShops `json:"redeem_shops"`
 
 	// Model Plaza feature switches + description
 	ModelPlazaEnabled     *bool   `json:"model_plaza_enabled"`
@@ -574,6 +575,20 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	shops := previousSettings.RedeemShops
+	if req.RedeemShops == nil {
+		omitted[service.SettingKeyRedeemShops] = struct{}{}
+	} else {
+		shops = *req.RedeemShops
+		if err := shops.Normalize(); err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		if shops == previousSettings.RedeemShops {
+			omitted[service.SettingKeyRedeemShops] = struct{}{}
+		}
+	}
+
 	// Keep the effective previous default in the audit snapshot when this field is omitted.
 	passwordResetEnabled := req.PasswordResetEnabled
 	if _, skipped := omitted[service.SettingKeyPasswordResetEnabled]; skipped {
@@ -2199,6 +2214,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.SubscriptionEnabled
 		}(),
+		RedeemShops: shops,
 		RedeemPageEnabled: func() bool {
 			if req.RedeemPageEnabled != nil {
 				return *req.RedeemPageEnabled
@@ -2696,6 +2712,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AvailableChannelsEnabled: updatedSettings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      updatedSettings.SubscriptionEnabled,
 		RedeemPageEnabled:        updatedSettings.RedeemPageEnabled,
+		RedeemShops:              updatedSettings.RedeemShops,
 
 		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,

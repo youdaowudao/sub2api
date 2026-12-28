@@ -161,8 +161,14 @@ export default {
           enabledHint: 'When off, the sidebar entry is hidden and the endpoint returns an empty list.',
         },
         redeemPage: {
-          enabled: 'Enable redemption page',
-          enabledHint: 'When disabled, the Redeem sidebar entry is hidden and direct visits return to the dashboard. Admin code management, redemption APIs and history are unaffected.',
+          enabled: 'Show “Use a code” in the sidebar',
+          enabledHint: 'Hiding this link keeps /redeem, purchases, redemptions and history available.',
+          shops: 'Redemption shops',
+          shop: 'Shop {n}',
+          shopURL: 'Shop URL',
+          rate: 'Collection fee (%)',
+          hint: 'Customers see the selected shop. Enter public URLs. Each shop has its own collection rate.',
+          invalid: 'Check the shop URLs and fee rates, then select a shop with a URL.',
         },
         siteBillingMode: {
           title: 'Site Billing Mode',

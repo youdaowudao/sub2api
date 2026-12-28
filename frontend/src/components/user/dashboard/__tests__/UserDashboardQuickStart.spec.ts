@@ -130,11 +130,9 @@ describe('quick start panel', () => {
     expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
   })
 
-  it('hides the recharge link only when both purchase and redemption are disabled', async () => {
+  it('keeps quick recharge available when the sidebar link is hidden', async () => {
     settings.value = { payment_enabled: false, redeem_page_enabled: false }
-    const w = await panel()
-    expect(w.find('[data-testid="quick-start-recharge"]').exists()).toBe(false)
-    expect(w.find('[data-testid="quick-start-reward"]').exists()).toBe(true)
+    expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
     settings.value = { payment_enabled: true, redeem_page_enabled: false }
     expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/purchase')
     settings.value = { payment_enabled: false, redeem_page_enabled: true }

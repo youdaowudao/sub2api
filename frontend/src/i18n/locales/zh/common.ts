@@ -246,7 +246,7 @@ export default {
     myVideos: "我的视频",
     usage: '使用记录',
     videoTasks: '视频任务',
-    redeem: '兑换',
+    redeem: '使用兑换码',
     affiliate: '邀请返利',
     affiliatePromo: {
       title: '专属推广官',

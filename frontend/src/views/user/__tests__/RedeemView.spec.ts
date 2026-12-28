@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { authAPI } from '@/api'
 import RedeemView from '../RedeemView.vue'
 
 const { redeem, getHistory, refreshUser, fetchActiveSubscriptions, showError, showWarning, showSuccess } = vi.hoisted(() => ({
@@ -23,7 +24,10 @@ vi.mock('@/stores/subscriptions', () => ({
   useSubscriptionStore: () => ({ fetchActiveSubscriptions }),
 }))
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ showError, showWarning, showSuccess }),
+  useAppStore: () => ({
+    showError, showWarning, showSuccess,
+    cachedPublicSettings: { redeem_shop_url: 'https://inactive.example.org/old' },
+  }),
 }))
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
@@ -42,6 +46,116 @@ async function submitCode() {
 }
 
 describe('RedeemView refresh after redemption', () => {
+  it('opens the public shop without forwarding the login, fills once, and waits for confirmation', async () => {
+    const url = 'https://example.org/shop/demo?product=42'
+    const code = '12345678abcdef0012345678abcdef00'
+    const board = Object.assign(new EventTarget(), { readText: vi.fn().mockResolvedValue('previous') })
+    vi.stubGlobal('navigator', { clipboard: board, permissions: { query: async () => ({ state: 'granted' }) } })
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    vi.mocked(authAPI.getPublicSettings).mockResolvedValueOnce({
+      redeem_page_enabled: false, redeem_shop_url: url
+    } as Awaited<ReturnType<typeof authAPI.getPublicSettings>>)
+    const wrapper = mount(RedeemView, {
+      global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    try {
+      await flushPromises()
+      expect(authAPI.getPublicSettings).toHaveBeenCalledTimes(1)
+      const frame = wrapper.get('iframe').element
+      expect(wrapper.get('a[target="_blank"]').attributes('href')).toBe(url)
+      expect(frame.getAttribute('src')).toBe(url)
+      expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer')
+      expect(frame.getAttribute('allow')).toContain("clipboard-read 'none'")
+      expect(wrapper.get('aside').text()).toContain('redeem.records')
+      const field = wrapper.get<HTMLInputElement>('#code')
+      await wrapper.get('[aria-pressed]').trigger('click')
+      await flushPromises()
+      expect(field.element.value).toBe('')
+      async function copy(text: string) {
+        board.readText.mockResolvedValue(text)
+        board.dispatchEvent(new Event('clipboardchange'))
+        await flushPromises()
+      }
+      const nextCode = 'd'.repeat(32)
+      let resolveClipboard!: (value: string) => void
+      board.readText.mockReturnValueOnce(new Promise<string>((resolve) => { resolveClipboard = resolve }))
+      board.dispatchEvent(new Event('clipboardchange'))
+      await field.setValue('still typing')
+      resolveClipboard(nextCode)
+      await flushPromises()
+      expect(field.element.value).toBe('still typing')
+      await field.setValue('')
+      await copy('sk-' + code)
+      expect(field.element.value).toBe('')
+      await copy(code + '\n' + 'a'.repeat(32))
+      expect(field.element.value).toBe('')
+      expect(wrapper.text()).toContain('redeem.multiple')
+      await copy('卡密：' + code)
+      expect(field.element.value).toBe(code)
+      expect(wrapper.find('.code-ready').exists()).toBe(true)
+      expect(redeem).not.toHaveBeenCalled()
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(redeem).toHaveBeenCalledTimes(1)
+      expect(redeem).toHaveBeenCalledWith(code)
+      expect(wrapper.get('iframe').element).toBe(frame)
+      await copy(code)
+      expect(field.element.value).toBe('')
+      await field.setValue('custom-code')
+      await copy('a'.repeat(32))
+      expect(field.element.value).toBe('custom-code')
+      await wrapper.get('[aria-pressed]').trigger('click')
+      await field.setValue('')
+      await copy('a'.repeat(32))
+      expect(field.element.value).toBe('')
+    } finally {
+      wrapper.unmount()
+      focus.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('moves focus to the code on mobile without a route change or shop reload', async () => {
+    vi.mocked(authAPI.getPublicSettings).mockResolvedValueOnce({
+      redeem_shop_url: 'https://example.org/new'
+    } as Awaited<ReturnType<typeof authAPI.getPublicSettings>>)
+    const wrapper = mount(RedeemView, {
+      attachTo: document.body,
+      global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    try {
+      await flushPromises()
+      const frame = wrapper.get('iframe').element
+      const jump = wrapper.findAll('button').find(button => button.text() === 'redeem.skipToRedeem')!
+      await jump.trigger('click')
+      expect(document.activeElement).toBe(wrapper.get('input#code').element)
+      expect(wrapper.get('iframe').element).toBe(frame)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('leaves the form usable when the shop is empty and clipboard access fails', async () => {
+    vi.stubGlobal('navigator', { clipboard: { readText: vi.fn().mockRejectedValue(new Error('denied')) } })
+    const wrapper = mount(RedeemView, {
+      global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    try {
+      await flushPromises()
+      expect(wrapper.find('iframe').exists()).toBe(false)
+      await wrapper.get('form button[type="button"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('redeem.manualPaste')
+      const field = wrapper.get<HTMLInputElement>('#code')
+      await field.trigger('paste', { clipboardData: { getData: () => '卡密：12345678-ABCDEF00-12345678-ABCDEF00' } })
+      expect(field.element.value).toBe('12345678-ABCDEF00-12345678-ABCDEF00')
+      expect(redeem).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     redeem.mockResolvedValue({ type: 'balance', value: 20, message: 'Code applied' })
@@ -83,6 +197,14 @@ describe('RedeemView refresh after redemption', () => {
       wrapper.unmount()
     }
   )
+
+  it('shows the reason returned by the API client and keeps the input for correction', async () => {
+    redeem.mockRejectedValue({ message: 'Expired demo code' })
+    const wrapper = await submitCode()
+    expect(wrapper.text()).toContain('Expired demo code')
+    expect(wrapper.get<HTMLInputElement>('#code').element.value.trim()).toBe('REDEEM-CODE')
+    wrapper.unmount()
+  })
 
   it('pages on the server, changes size, and resets page and total after redeeming', async () => {
     getHistory.mockResolvedValue({ items: [], total: 101 })
