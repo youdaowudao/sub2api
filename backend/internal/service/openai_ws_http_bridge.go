@@ -388,12 +388,13 @@ func prepareOpenAIWSHTTPBridgeObject(account *Account, body map[string]any) {
 	body["stream"] = true
 }
 
-func prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx context.Context, account *Account, payload []byte) ([]byte, *pkghttputil.WSBodyMemoryOwner, error) {
+func prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx context.Context, account *Account, payload []byte, precise ...bool) ([]byte, *pkghttputil.WSBodyMemoryOwner, error) {
 	if !pkghttputil.HasWSRequestBodyMemory(ctx) {
 		body, err := prepareOpenAIWSHTTPBridgeBody(account, payload)
 		return body, nil, err
 	}
 	mem := newWSMaterializer(ctx)
+	mem.preciseTools = len(precise) > 0 && precise[0]
 	defer mem.close()
 	skeleton, replay, rawInput, err := wsRawInputSkeleton(payload, mem)
 	if err != nil {
@@ -416,7 +417,7 @@ func prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx context.Context, account *Accou
 	}
 	items := make([]any, len(replay.items))
 	for i, raw := range replay.items {
-		if wsRawItemNeedsNormalization(raw) {
+		if rawInputNeedsNormalization(raw, mem.preciseTools) {
 			if err := mem.decode(raw, &items[i]); err != nil {
 				return nil, nil, err
 			}
@@ -683,6 +684,14 @@ func completeOpenAIWSHTTPBridgePrewarm(ctx context.Context, model string, writeC
 	return &OpenAIForwardResult{ResponseID: responseID}, nil
 }
 
+// The ingress owns original for the duration of the synchronous bridge call.
+// Do not retain the first frame in the connection context or a retry error.
+type openAIWSBridgeFrame struct {
+	prewarm      bool
+	original     []byte
+	continuation bool
+}
+
 func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	ctx context.Context,
 	c *gin.Context,
@@ -697,9 +706,13 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	grokCacheIdentity string,
 	turn int,
 	writeClientMessage func([]byte) error,
-	localPrewarm ...bool,
+	frames ...openAIWSBridgeFrame,
 ) (*OpenAIForwardResult, error) {
-	prewarm := len(localPrewarm) > 0 && localPrewarm[0]
+	frame := openAIWSBridgeFrame{original: payload}
+	if len(frames) != 0 {
+		frame = frames[0]
+	}
+	prewarm := frame.prewarm
 	if s == nil {
 		return nil, errors.New("service is nil")
 	}
@@ -714,7 +727,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 	responseModelObserver := &upstreamResponseModelObserver{}
 
-	body, preparedOwner, err := prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx, account, payload)
+	preciseTools := s.requestBodyFixes().WSBridge
+	body, preparedOwner, err := prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx, account, payload, preciseTools)
 	if err != nil {
 		if errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
 			return nil, NewOpenAIWSBodyMemoryCloseError(err)
@@ -797,6 +811,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				}
 			}
 			inheritedToolCount = len(inheritedTools)
+			if mem != nil {
+				mem.preciseTools = preciseTools
+			}
 			next, mapping, err := adaptResponsesClientToolsForFunctionUpstreamWithMemory(body, openAIWSHTTPBridgeToolUpstreamName(account), inheritedState.ClientMapping, mem, inheritedTools)
 			if err != nil {
 				return nil, err
@@ -950,18 +967,25 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			break
 		}
 
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
 		_ = resp.Body.Close()
-		if !markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil) {
-			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
+		policyHit := markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
+		if !policyHit {
+			policyHit = MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
 		}
-		if resp.StatusCode == http.StatusBadRequest &&
-			extractUpstreamErrorCode(respBody) == openAIWSFallbackReasonInvalidEncryptedContent {
-			lineageMemory := newWSMaterializer(ctx)
-			s.markOpenAIWSInvalidEncryptedContentLineageFromPayload(c, body, "ingress_ws_http_bridge_invalid_encrypted_lineage_mark", account.ID, turn, lineageMemory)
-			lineageMemory.close()
-			if lineageMemory != nil && lineageMemory.err != nil {
-				return nil, lineageMemory.err
+		if resp.StatusCode == http.StatusBadRequest {
+			errMsg := extractUpstreamErrorMessage(respBody)
+			if reason, _ := classifyOpenAIWSErrorEventFromRaw(
+				extractUpstreamErrorCode(respBody),
+				gjson.Get(openAIWSPayloadStringView(respBody), "error.type").String(),
+				errMsg,
+			); reason == openAIWSFallbackReasonInvalidEncryptedContent {
+				lineageMemory := newWSMaterializer(ctx)
+				s.markOpenAIWSInvalidEncryptedContentLineageFromPayload(c, body, errMsg, "ingress_ws_http_bridge_invalid_encrypted_lineage_mark", account.ID, turn, lineageMemory)
+				lineageMemory.close()
+				if lineageMemory != nil && lineageMemory.err != nil {
+					return nil, lineageMemory.err
+				}
 			}
 		}
 		retryMem := newWSMaterializer(ctx)
@@ -997,6 +1021,15 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		if upstreamMsg == "" {
 			upstreamMsg = http.StatusText(resp.StatusCode)
+		}
+		if turn == 1 && !frame.continuation && account.Platform != PlatformGrok && resp.StatusCode == http.StatusBadRequest &&
+			!policyHit && readErr == nil && len(respBody) < openAIWSHTTPBridgeErrorBodyLimitBytes &&
+			ctx.Value(openAIWSHistoryKey{}) == true && isCompactionHistoryRejection(resp.StatusCode, respBody, upstreamMsg) &&
+			ctx.Err() == nil && len(frame.original) != 0 && !HasCompactionTriggerInInput(frame.original) &&
+			s.openAIResponsesHistoryReplayable(frame.original) {
+			if failure := s.newHistoryFailover(ctx, c, resp, account, true, respBody, upstreamMsg); failure != nil {
+				return nil, failure
+			}
 		}
 		shouldFailover := s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody)
 		if account.Platform == PlatformGrok {
@@ -1183,6 +1216,17 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 
 	pendingSSEEventType := ""
+	invalidEncryptedTracker := &openAIWSInvalidEncryptedTurnTracker{
+		svc:           s,
+		groupID:       getOpenAIGroupIDFromContext(c),
+		bridgeContext: c,
+		apiKeyID:      getAPIKeyIDFromContext(c),
+		accountID:     account.ID,
+		turn:          turn,
+		logKey:        "ingress_ws_http_bridge_invalid_encrypted_lineage_mark",
+		payload:       body,
+	}
+	defer invalidEncryptedTracker.flush()
 	finalizeBareError := func() error {
 		if !bareErrorPending {
 			return nil
@@ -1407,6 +1451,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			bareErrorOwner.Drop()
 			bareErrorOwner = nil
 			bareErrorMessage = ""
+			invalidEncryptedTracker.clearPending()
 		}
 		suppressClientMessage := officialOpenAIResponses && bareErrorPending && eventType != "response.failed"
 		if eventType == "error" || eventType == "response.failed" {
@@ -1416,21 +1461,21 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 			statusCode := openAIStreamFailureStatus(upstreamMessage, errMessage)
 			shouldFailover := openAIStreamFailedEventShouldFailover(upstreamMessage, errMessage)
-			if eventType == "error" {
+			switch eventType {
+			case "error":
 				errCodeRaw, errTypeRaw, _ := parseOpenAIWSErrorEventFields(upstreamMessage)
 				shouldFailover = openAIStreamErrorEventShouldFailover(upstreamMessage, errMessage)
 				if account.Platform == PlatformGrok {
 					statusCode = openAIWSErrorHTTPStatusFromRaw(errCodeRaw, errTypeRaw)
 				}
 				if reason, _ := classifyOpenAIWSErrorEventFromRaw(errCodeRaw, errTypeRaw, errMessage); reason == openAIWSFallbackReasonInvalidEncryptedContent {
-					lineageMemory := newWSMaterializer(ctx)
-					s.markOpenAIWSInvalidEncryptedContentLineageFromPayload(c, body, "ingress_ws_http_bridge_invalid_encrypted_lineage_mark", account.ID, turn, lineageMemory)
-					lineageMemory.close()
-					if lineageMemory != nil && lineageMemory.err != nil {
-						// The attempt has already been sent: reuse the bounded
-						// usage drain instead of abandoning its real terminal.
-						stopForMemory(lineageMemory.err)
+					if err := invalidEncryptedTracker.record(ctx, errMessage); err != nil {
+						stopForMemory(err)
 					}
+				}
+			case "response.failed":
+				if err := invalidEncryptedTracker.recordFailed(ctx, upstreamMessage); err != nil {
+					stopForMemory(err)
 				}
 			}
 			requestScopedCapacity := isOpenAIUpstreamCapacityShedEvent(upstreamMessage)
@@ -1697,7 +1742,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	return resultWithUsage(true), terminalErr
 }
 
-func resolveGrokWSCacheIdentity(c *gin.Context, account *Account, seedPayload, currentPayload []byte, originalModel string) (string, error) {
+func resolveGrokWSCacheIdentity(c *gin.Context, account *Account, seedPayload, currentPayload []byte, originalModel string, precise ...bool) (string, error) {
 	// Same exclusions as resolveGrokCacheIdentity. Do not reparse and
 	// normalize the conversation seed when cache routing is inapplicable.
 	if getAPIKeyIDFromContext(c) <= 0 || isOpenAIResponsesCompactPath(c) {
@@ -1707,7 +1752,7 @@ func resolveGrokWSCacheIdentity(c *gin.Context, account *Account, seedPayload, c
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
-	body, owner, err := prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx, account, seedPayload)
+	body, owner, err := prepareOpenAIWSHTTPBridgeBodyWithMemory(ctx, account, seedPayload, precise...)
 	if err != nil {
 		return "", err
 	}

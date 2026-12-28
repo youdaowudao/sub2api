@@ -24,6 +24,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 func TestAPIContracts(t *testing.T) {
@@ -924,6 +926,7 @@ func TestAPIContracts(t *testing.T) {
 					"auto_connect_codex_group_id": 0,
 					"auto_connect_claude_group_id": 0,
 					"auto_connect_antigravity_group_id": 0,
+					"auto_connect_dsh_group_id": 0,
 					"quick_import_gpt_group_ids": [],
 					"quick_import_text_model_id": "",
 					"user_account_block_duration_hours": 24,
@@ -967,6 +970,8 @@ func TestAPIContracts(t *testing.T) {
 					"openai_ttft_mode": "semantic",
 					"openai_ws_new_account_default_mode": "off",
 					"openai_native_tpm_stream_recovery_enabled": true,
+					"openai_responses_history_failover_enabled": true,
+					"openai_stream_diagnostics_until": 0,
 					"gemini_image_response_read_max_mib": 200,
 					"openai_advanced_scheduler_enabled": true,
 					"openai_advanced_scheduler_sticky_weighted_enabled": false,
@@ -1261,6 +1266,7 @@ func TestAPIContracts(t *testing.T) {
 					"auto_connect_codex_group_id": 0,
 					"auto_connect_claude_group_id": 0,
 					"auto_connect_antigravity_group_id": 0,
+					"auto_connect_dsh_group_id": 0,
 					"quick_import_gpt_group_ids": [],
 					"quick_import_text_model_id": "",
 					"user_account_block_duration_hours": 24,
@@ -1337,6 +1343,8 @@ func TestAPIContracts(t *testing.T) {
 					"openai_ttft_mode": "semantic",
 					"openai_ws_new_account_default_mode": "off",
 					"openai_native_tpm_stream_recovery_enabled": true,
+					"openai_responses_history_failover_enabled": true,
+					"openai_stream_diagnostics_until": 0,
 					"gemini_image_response_read_max_mib": 200,
 					"openai_advanced_scheduler_enabled": false,
 					"openai_advanced_scheduler_sticky_weighted_enabled": false,
@@ -1540,9 +1548,22 @@ func TestAPIContracts(t *testing.T) {
 				tt.setup(t, deps)
 			}
 
+			before := time.Now().UnixMilli()
 			status, body := doRequest(t, deps.router, tt.method, tt.path, tt.body, tt.headers)
+			after := time.Now().UnixMilli()
 			require.Equal(t, tt.wantStatus, status)
-			require.JSONEq(t, tt.wantJSON, body)
+			wantJSON := tt.wantJSON
+			if tt.method == http.MethodGet && tt.path == "/api/v1/admin/settings" {
+				const serverTimePath = "data.openai_stream_diagnostics_server_time"
+				serverTime := gjson.Get(body, serverTimePath)
+				require.Equal(t, gjson.Number, serverTime.Type)
+				require.GreaterOrEqual(t, serverTime.Int(), before)
+				require.LessOrEqual(t, serverTime.Int(), after)
+				var err error
+				wantJSON, err = sjson.Set(wantJSON, serverTimePath, serverTime.Int())
+				require.NoError(t, err)
+			}
+			require.JSONEq(t, wantJSON, body)
 		})
 	}
 }

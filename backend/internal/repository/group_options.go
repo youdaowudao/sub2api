@@ -10,18 +10,18 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-func (r *groupRepository) ListAutoConnectGroupPlatforms(ctx context.Context, ids []int64) (map[int64]string, error) {
+func (r *groupRepository) ListAutoConnectGroups(ctx context.Context, ids []int64) (map[int64]service.GroupOption, error) {
 	rows, err := r.client.Group.Query().
 		Where(group.IDIn(ids...), group.StatusEQ(service.StatusActive)).
-		Select(group.FieldID, group.FieldPlatform).All(ctx)
+		Select(group.FieldID, group.FieldPlatform, group.FieldDisplayCategory).All(ctx)
 	if err != nil {
 		return nil, err
 	}
-	platforms := make(map[int64]string, len(rows))
+	options := make(map[int64]service.GroupOption, len(rows))
 	for _, row := range rows {
-		platforms[row.ID] = row.Platform
+		options[row.ID] = service.GroupOption{ID: row.ID, Platform: row.Platform, DisplayCategory: row.DisplayCategory}
 	}
-	return platforms, nil
+	return options, nil
 }
 
 func (r *groupRepository) ListGroupOptions(ctx context.Context, request service.GroupOptionsQuery) ([]service.GroupOption, int64, error) {

@@ -1,6 +1,7 @@
 package requestmodel
 
 import (
+	"bytes"
 	"strings"
 	"unsafe"
 
@@ -56,9 +57,16 @@ func rawString(b []byte) string {
 	return unsafe.String(unsafe.SliceData(b), len(b))
 }
 
-// visitWSJSONObject uses the same string boundary scanner as conflict checking.
-// It runs only on already validated JSON and skips nested values in one pass.
 func visitWSJSONObject(body []byte, visit func(key, value []byte) bool) {
+	if body = bytes.TrimSpace(body); len(body) > 0 && body[0] == '{' {
+		VisitJSONChildren(body, visit)
+	}
+}
+
+// VisitJSONChildren walks an already validated object or array without copying
+// its fields. Keys include the quotes and are nil for array elements. The
+// callback receives read-only views, including each occurrence of duplicate keys.
+func VisitJSONChildren(body []byte, visit func(key, value []byte) bool) {
 	i := 0
 	space := func() {
 		for i < len(body) && body[i] <= ' ' {
@@ -66,28 +74,34 @@ func visitWSJSONObject(body []byte, visit func(key, value []byte) bool) {
 		}
 	}
 	space()
-	if i >= len(body) || body[i] != '{' {
+	if i >= len(body) || (body[i] != '{' && body[i] != '[') {
 		return
 	}
+	object := body[i] == '{'
 	i++
 	for {
 		space()
-		if i >= len(body) || body[i] == '}' || body[i] != '"' {
+		if i >= len(body) || body[i] == '}' || body[i] == ']' {
 			return
 		}
-		keyStart := i
-		end, _ := scanJSONString(body, i+1)
-		if end == len(body) {
-			return
+		var key []byte
+		if object {
+			if body[i] != '"' {
+				return
+			}
+			end, _ := scanJSONString(body, i+1)
+			if end == len(body) {
+				return
+			}
+			key = body[i : end+1]
+			i = end + 1
+			space()
+			if i >= len(body) || body[i] != ':' {
+				return
+			}
+			i++
+			space()
 		}
-		key := body[keyStart : end+1]
-		i = end + 1
-		space()
-		if i >= len(body) || body[i] != ':' {
-			return
-		}
-		i++
-		space()
 		start := i
 		depth := 0
 		for i < len(body) {
@@ -110,7 +124,7 @@ func visitWSJSONObject(body []byte, visit func(key, value []byte) bool) {
 			i++
 		}
 	valueEnd:
-		if !visit(key, body[start:i]) || i >= len(body) || body[i] != ',' {
+		if !visit(key, bytes.TrimSpace(body[start:i])) || i >= len(body) || body[i] != ',' {
 			return
 		}
 		i++

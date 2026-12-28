@@ -42,7 +42,7 @@ func replaceOpenAIRawInputWithSplices(body []byte, input gjson.Result, items []s
 			return body
 		}
 		var err error
-		owner, err = pkghttputil.ReserveWSBodyMemoryOwner(wsMem.ctx, int64(size))
+		owner, err = pkghttputil.ReserveRequestBodyMemoryOwner(wsMem.ctx, int64(size))
 		if err != nil {
 			wsMem.err = err
 			return body

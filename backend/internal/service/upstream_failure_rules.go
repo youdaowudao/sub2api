@@ -73,8 +73,8 @@ func newUpstreamFailureRules(values map[string]string, cfg *config.Config) Upstr
 		}
 		rules.Transport = &transportFailureView{
 			Enabled:      !cfg.Gateway.DisableOpenAITransportErrorCooldown,
-			Reachability: int(openAITransportReachabilityCooldown / time.Second),
-			ProxyAuth:    int(openAITransportProxyAuthCooldown / time.Second),
+			Reachability: int(upstreamTransportReachability.cooldown() / time.Second),
+			ProxyAuth:    int(upstreamTransportProxyAuth.cooldown() / time.Second),
 		}
 	}
 	raw, exists := values[SettingKeyOpenAIAPIKeyHealthBreakerSettings]

@@ -394,6 +394,8 @@ type InflightEstimateRequest struct {
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
 	SearchCalls int
+	// GeminiGrounding distinguishes optional native grounding from dedicated search endpoints.
+	GeminiGrounding bool
 	// 视频：分辨率与时长（秒）。
 	VideoResolution      string
 	VideoDurationSeconds int
@@ -792,11 +794,25 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			}
 		}
 	}
-	if req.SearchCalls > 0 {
-		if d.billing != nil {
-			if b := d.billing.CalculateSearchCost(req.SearchCalls, groupSearchPricePer1kFromAPIKey(apiKey), textRate); b != nil && b.ActualCost > 0 {
-				cost += b.ActualCost
+	if req.SearchCalls > 0 && d.billing != nil {
+		price := groupSearchPricePer1kFromAPIKey(apiKey)
+		if req.GeminiGrounding {
+			// Grounding is additive. A tool alone must not hide an unpriced
+			// primary model or suppress the existing fallback candidates.
+			if !validCost(cost) {
+				return 0
 			}
+			groundingModel := model
+			if model == req.Model && upstreamInput != "" {
+				groundingModel = upstreamInput
+			}
+			price = configuredGeminiGroundingPrice(apiKey)
+			if price == nil || !geminiPerQueryGrounding(groundingModel) {
+				return cost
+			}
+		}
+		if b := d.billing.CalculateSearchCost(req.SearchCalls, price, textRate); b != nil && b.ActualCost > 0 {
+			cost += b.ActualCost
 		}
 	}
 	if !validCost(cost) {

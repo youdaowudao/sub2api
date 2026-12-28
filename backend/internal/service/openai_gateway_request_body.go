@@ -2218,6 +2218,68 @@ type openAIResponsesCompatibilityOptions struct {
 	WebSocket bool
 }
 
+func isOpenAIPlaceholderToolType(name string) bool {
+	name = strings.TrimSpace(name)
+	return name == "" || strings.EqualFold(name, "none") || strings.EqualFold(name, "null")
+}
+
+// Some clients emit placeholder entries alongside real tools. Limit cleanup
+// to explicit top-level declarations. In particular, tool_choice:"none" is
+// meaningful, and a tool without a type may still be a legacy definition.
+func dropOpenAIPlaceholderTools(body []byte, memories ...*wsMaterializer) ([]byte, bool, error) {
+	if !bytes.Contains(body, []byte(`"tools"`)) && !JSONMayEscapePlainASCII(body) {
+		return body, false, nil
+	}
+	wsMem := firstWSMaterializer(memories)
+	tools := rawJSONFieldView(body, "tools", wsMem)
+	if !tools.IsArray() {
+		return body, false, nil
+	}
+	isPlaceholder := func(tool gjson.Result) bool {
+		if tool.Type == gjson.Null {
+			return true
+		}
+		kind := wsMem.resultGet(tool, "type")
+		return (kind.Type == gjson.Null && kind.Exists()) ||
+			(kind.Type == gjson.String && isOpenAIPlaceholderToolType(kind.Str))
+	}
+	// Do not allocate a replacement or re-encode a normal payload.
+	found := false
+	tools.ForEach(func(_, tool gjson.Result) bool {
+		found = isPlaceholder(tool)
+		return !found
+	})
+	if wsMem != nil && wsMem.err != nil {
+		return body, false, wsMem.err
+	}
+	if !found {
+		return body, false, nil
+	}
+	if wsMem != nil {
+		release, err := wsMem.reserveText(int64(len(tools.Raw)))
+		if err != nil {
+			return body, false, err
+		}
+		defer release()
+	}
+	kept := make([]byte, 0, len(tools.Raw))
+	kept = append(kept, '[')
+	tools.ForEach(func(_, tool gjson.Result) bool {
+		if !isPlaceholder(tool) {
+			if len(kept) > 1 {
+				kept = append(kept, ',')
+			}
+			kept = append(kept, tool.Raw...)
+		}
+		return true
+	})
+	out, err := wsMem.setRaw(body, "tools", append(kept, ']'))
+	if err != nil {
+		return body, false, fmt.Errorf("remove placeholder Responses tools: %w", err)
+	}
+	return out, true, nil
+}
+
 func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *Account, opts openAIResponsesCompatibilityOptions, memories ...*wsMaterializer) ([]byte, bool, error) {
 	wsMem := firstWSMaterializer(memories)
 
@@ -2241,6 +2303,12 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 				changed = true
 			}
 		}
+	}
+	if next, dropped, err := dropOpenAIPlaceholderTools(normalized, wsMem); err != nil {
+		return body, false, err
+	} else if dropped {
+		normalized = next
+		changed = true
 	}
 	if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplayWithMemory(normalized, wsMem); err != nil {
 		return body, false, err

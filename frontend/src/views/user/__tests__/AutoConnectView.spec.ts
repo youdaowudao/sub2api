@@ -94,6 +94,39 @@ async function collect(apps = request.apps) {
   return decrypt(result.url)
 }
 
+it('accepts DSH alone or as the fifth app and delivers one key in request order', async () => {
+  const apps = ['codex', 'image', 'claude', 'antigravity', 'dsh']
+  expect(readRequest(fragment({ apps }), origin)?.req.apps).toEqual(apps)
+  expect(readRequest(fragment({ apps: [...apps, 'extra'] }), origin)).toBeNull()
+  expect(readRequest(fragment({ apps: ['dsh', 'dsh'] }), origin)).toBeNull()
+  const choices = { codex: group(8), image: group(11), claude: group(2, 'anthropic'), antigravity: group(3, 'gemini'), dsh: group(5) }
+  groups.mockResolvedValue(choices)
+  rows = [row(8), row(11), row(2), row(3), row(5, { id: 7, name: 'selected' }), row(5)]
+  const items = await collect(apps)
+  expect(items.map((item: { app: string }) => item.app)).toEqual(apps)
+  expect(items[4]).toMatchObject({ app: 'dsh', name: 'selected', key: row(5).key })
+  expect(list).toHaveBeenCalledTimes(5)
+  expect(create).not.toHaveBeenCalled()
+  rows = []
+  const result = await collect(['dsh'])
+  expect(result).toHaveLength(1)
+  expect(result[0]).toMatchObject({ app: 'dsh', key: row(5).key })
+  expect(create).toHaveBeenCalledOnce()
+  expect(create).toHaveBeenCalledWith('group-5', 5, 'auto-' + request.id + '-dsh-5', expect.anything())
+})
+
+it('isolates an unbound DSH group and detects an older group response without a fallback', async () => {
+  groups.mockResolvedValueOnce({ codex: group(8), dsh: null })
+  rows = [row(8)]
+  const result = await collect(['dsh', 'codex'])
+  expect(result[0]).toEqual({ app: 'dsh', error: 'NO_GROUP' })
+  expect(result[1]).toMatchObject({ app: 'codex', key: row(8).key })
+  expect(list).toHaveBeenCalledTimes(1)
+  expect(await collect(['dsh'])).toEqual([{ app: 'dsh', error: 'UNSUPPORTED' }])
+  expect(list).toHaveBeenCalledTimes(1)
+  expect(create).not.toHaveBeenCalled()
+})
+
 it('rejects malformed, expired, foreign, repeated and unsolicited requests before lookup', async () => {
   for (const changes of [{ v: 2 }, { id: 'wrong' }, { port: 80 }, { port: 65536 }, { expires: 1 },
     { expires: Date.now() + 3600000 }, { apps: [] }, { apps: ['image', 'image'] }, { automatic: true }, { login_required: false }, { login_required: "true" }]) {

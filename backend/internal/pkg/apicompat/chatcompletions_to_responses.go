@@ -1,7 +1,9 @@
 package apicompat
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -28,12 +30,116 @@ func ChatCompletionsToResponsesWithMinOutputTokens(req *ChatCompletionsRequest, 
 }
 
 func ChatCompletionsToResponsesWithMemory(req *ChatCompletionsRequest, minOutputTokens int, memory *ResponsesToolMemory) (*ResponsesRequest, error) {
+	return chatCompletionsToResponses(req, false, minOutputTokens, memory)
+}
+
+var ErrUnsupportedInputAudio = errors.New("input_audio is not supported on this conversion route")
+
+func ChatCompletionsToResponsesForGemini(req *ChatCompletionsRequest) (*ResponsesRequest, error) {
+	return ChatCompletionsToResponsesForGeminiWithMinOutputTokens(req, DefaultMinMaxOutputTokens)
+}
+
+func ChatCompletionsToResponsesForGeminiWithMinOutputTokens(req *ChatCompletionsRequest, minOutputTokens int) (*ResponsesRequest, error) {
+	return chatCompletionsToResponses(req, true, minOutputTokens, nil)
+}
+
+func chatCompletionsToResponses(req *ChatCompletionsRequest, allowAudio bool, minOutputTokens int, memory *ResponsesToolMemory) (*ResponsesRequest, error) {
+	if req.ambiguousInputAudio {
+		if !allowAudio {
+			return nil, newInputAudioValidationError("duplicate input_audio message or content fields: %w", ErrUnsupportedInputAudio)
+		}
+		return nil, newInputAudioValidationError("invalid input_audio: duplicate message or content fields")
+	}
+	var converted ChatCompletionsRequest
+	var messageAudio map[int]map[int]string
+	for index, message := range req.Messages {
+		hasAudio, ambiguous := chatContentAudioStatus(message.Content)
+		if !hasAudio {
+			continue
+		}
+		if !allowAudio || message.Role != "user" {
+			return nil, newInputAudioValidationError("%w", ErrUnsupportedInputAudio)
+		}
+		if ambiguous {
+			return nil, newInputAudioValidationError("invalid input_audio: duplicate content fields")
+		}
+		// Only the Gemini route converts audio. A budgeted Responses WS
+		// request rejects it above, without materializing an audio payload.
+		var rawParts []json.RawMessage
+		if err := memory.unmarshal(message.Content, &rawParts); err != nil {
+			return nil, newInputAudioValidationError("invalid input_audio message content: %w", err)
+		}
+		if err := validateChatAudioParts(rawParts); err != nil {
+			return nil, newInputAudioValidationError("invalid input_audio message content: %w", err)
+		}
+		var parts []ChatContentPart
+		if err := memory.unmarshal(message.Content, &parts); err != nil {
+			return nil, newInputAudioValidationError("invalid input_audio message content: %w", err)
+		}
+		changed := false
+		audioParts := make(map[int]string)
+		responsePartIndex := 0
+		for partIndex, part := range parts {
+			if part.Type != "input_audio" {
+				responsePartIndex += len(convertChatContentPartsToResponses(parts[partIndex : partIndex+1]))
+				continue
+			}
+			var audio struct {
+				Data   string `json:"data"`
+				Format string `json:"format"`
+			}
+			if err := json.Unmarshal(part.InputAudio, &audio); err != nil {
+				return nil, newInputAudioValidationError("invalid input_audio: expected data and format strings")
+			}
+			mimeType := map[string]string{
+				"wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg",
+				"flac": "audio/flac", "aac": "audio/aac", "mp4": "audio/mp4", "m4a": "audio/mp4",
+			}[audio.Format]
+			if mimeType == "" {
+				return nil, newInputAudioValidationError("unsupported input_audio format %q", audio.Format)
+			}
+			decoded, err := base64.StdEncoding.Strict().DecodeString(audio.Data)
+			if err != nil || len(decoded) == 0 {
+				return nil, newInputAudioValidationError("invalid input_audio data: expected non-empty base64")
+			}
+			parts[partIndex] = ChatContentPart{
+				Type: "file", PromptCacheBreakpoint: part.PromptCacheBreakpoint,
+				File: &ChatFile{FileData: "data:" + mimeType + ";base64," + audio.Data},
+			}
+			audioParts[responsePartIndex] = parts[partIndex].File.FileData
+			responsePartIndex++
+			changed = true
+		}
+		if changed {
+			content, err := memory.marshal(parts)
+			if err != nil {
+				return nil, err
+			}
+			if messageAudio == nil {
+				converted = *req
+				converted.Messages = append([]ChatMessage(nil), req.Messages...)
+				messageAudio = make(map[int]map[int]string)
+			}
+			converted.Messages[index].Content = content
+			messageAudio[index] = audioParts
+		}
+	}
+	if messageAudio != nil {
+		req = &converted
+	}
 	if err := openai.ValidateGPT61ReasoningEffort(req.Model, req.ReasoningEffort); err != nil {
 		return nil, err
 	}
-	input, err := convertChatMessagesToResponsesInput(req.Messages, memory)
+	input, messageInputIndexes, err := convertChatMessagesToResponsesInputWithIndexes(req.Messages, memory, messageAudio != nil)
 	if err != nil {
 		return nil, err
+	}
+	var inputAudio map[int]map[int]string
+	if messageAudio != nil {
+		inputAudio = make(map[int]map[int]string, len(messageAudio))
+		for messageIndex, parts := range messageAudio {
+			inputAudio[messageInputIndexes[messageIndex]] = parts
+		}
 	}
 
 	inputJSON, err := memory.marshal(input)
@@ -42,6 +148,7 @@ func ChatCompletionsToResponsesWithMemory(req *ChatCompletionsRequest, minOutput
 	}
 
 	out := &ResponsesRequest{
+		chatInputAudio:     inputAudio,
 		Model:              req.Model,
 		Instructions:       req.Instructions,
 		Input:              inputJSON,
@@ -120,13 +227,17 @@ func ChatCompletionsToResponsesWithMemory(req *ChatCompletionsRequest, minOutput
 	return out, nil
 }
 
-// convertChatMessagesToResponsesInput converts the Chat Completions messages
-// array into a Responses API input items array.
-func convertChatMessagesToResponsesInput(msgs []ChatMessage, memories ...*ResponsesToolMemory) ([]ResponsesInputItem, error) {
-	memory := firstResponsesToolMemory(memories)
+func convertChatMessagesToResponsesInputWithIndexes(msgs []ChatMessage, memory *ResponsesToolMemory, trackAudio bool) ([]ResponsesInputItem, []int, error) {
 	var out []ResponsesInputItem
+	var messageInputIndexes []int
+	if trackAudio {
+		messageInputIndexes = make([]int, len(msgs))
+	}
 	legacyIDs := legacyFunctionCallIDs{msgs: msgs}
-	for _, m := range msgs {
+	for messageIndex, m := range msgs {
+		if trackAudio {
+			messageInputIndexes[messageIndex] = len(out)
+		}
 		switch {
 		case m.Role == "assistant" && m.FunctionCall != nil && len(m.ToolCalls) == 0:
 			m.ToolCalls = []ChatToolCall{{
@@ -139,11 +250,50 @@ func convertChatMessagesToResponsesInput(msgs []ChatMessage, memories ...*Respon
 		}
 		items, err := chatMessageToResponsesItems(m, memory)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out = append(out, items...)
 	}
-	return out, nil
+	return out, messageInputIndexes, nil
+}
+
+func validateChatAudioParts(parts []json.RawMessage) error {
+	for _, raw := range parts {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return fmt.Errorf("expected content part object")
+		}
+		var part ChatContentPart
+		if err := json.Unmarshal(raw, &part); err != nil {
+			return err
+		}
+		switch part.Type {
+		case "input_audio":
+		case "text":
+			var rawText json.RawMessage
+			for name, value := range fields {
+				if strings.EqualFold(name, "text") {
+					rawText = value
+					break
+				}
+			}
+			var text *string
+			if err := json.Unmarshal(rawText, &text); err != nil || text == nil {
+				return fmt.Errorf("expected text string")
+			}
+		case "image_url":
+			if part.ImageURL == nil || part.ImageURL.URL == "" || isEmptyBase64DataURI(part.ImageURL.URL) {
+				return fmt.Errorf("expected non-empty image_url")
+			}
+		case "file":
+			if part.File == nil || (part.File.FileData == "" && part.File.FileID == "") {
+				return fmt.Errorf("expected file_data or file_id")
+			}
+		default:
+			return fmt.Errorf("unsupported content part type %q", part.Type)
+		}
+	}
+	return nil
 }
 
 // legacyFunctionCallIDs pairs legacy function calls with their results. Legacy

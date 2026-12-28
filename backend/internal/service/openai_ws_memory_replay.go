@@ -26,7 +26,7 @@ func newWSMemoryReplay(ctx context.Context, count int, exists bool) (wsMemoryRep
 		return wsMemoryReplay{}, pkghttputil.ErrRequestBodyMemoryBudget
 	}
 	size := int64(count) * int64(unsafe.Sizeof(json.RawMessage(nil))+unsafe.Sizeof((*pkghttputil.WSBodyMemoryOwner)(nil)))
-	owner, err := pkghttputil.ReserveWSBodyMemoryOwner(ctx, size)
+	owner, err := pkghttputil.ReserveRequestBodyMemoryOwner(ctx, size)
 	if err != nil {
 		return wsMemoryReplay{}, err
 	}

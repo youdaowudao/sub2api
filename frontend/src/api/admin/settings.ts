@@ -478,7 +478,19 @@ export interface UpstreamChargedFailureSettings {
   avoid_minutes: number;
 }
 
+export type BodyFixKey = 'ws_bridge_tool_detection' | 'http_tool_rewrite'
+
+export interface BodyFixSettings extends Record<BodyFixKey, boolean> {
+  revision: number
+}
+
+export interface BodyFixView {
+  saved: BodyFixSettings | null
+  effective: BodyFixSettings | null
+}
+
 export interface SystemSettings {
+  request_body_fixes?: BodyFixView
   auto_upstream_cooldown?: AutoUpstreamCooldownView;
   upstream_failure_rules?: UpstreamFailureRules;
   ws_ingress_config?: WSIngressConfigView;
@@ -583,6 +595,7 @@ export interface SystemSettings {
   auto_connect_codex_group_id?: number;
   auto_connect_claude_group_id?: number;
   auto_connect_antigravity_group_id?: number;
+  auto_connect_dsh_group_id?: number;
   quick_import_gpt_group_ids?: number[];
   quick_import_text_model_id?: string;
   table_default_page_size: number;
@@ -728,6 +741,9 @@ export interface SystemSettings {
   openai_ws_new_account_default_mode: string;
   gemini_image_response_read_max_mib: number;
   openai_native_tpm_stream_recovery_enabled: boolean;
+  openai_responses_history_failover_enabled: boolean;
+  openai_stream_diagnostics_until?: number;
+  openai_stream_diagnostics_server_time?: number;
   enable_fingerprint_unification: boolean;
   enable_metadata_passthrough: boolean;
   enable_cch_signing: boolean;
@@ -1005,6 +1021,7 @@ export interface UpdateSettingsRequest {
   auto_connect_codex_group_id?: number;
   auto_connect_claude_group_id?: number;
   auto_connect_antigravity_group_id?: number;
+  auto_connect_dsh_group_id?: number;
   quick_import_gpt_group_ids?: number[];
   quick_import_text_model_id?: string;
   table_default_page_size?: number;
@@ -1126,6 +1143,8 @@ export interface UpdateSettingsRequest {
   openai_ws_new_account_default_mode?: string;
   gemini_image_response_read_max_mib?: number;
   openai_native_tpm_stream_recovery_enabled?: boolean;
+  openai_responses_history_failover_enabled?: boolean;
+  openai_stream_diagnostics_enabled?: boolean;
   enable_fingerprint_unification?: boolean;
   enable_metadata_passthrough?: boolean;
   enable_cch_signing?: boolean;
@@ -1877,7 +1896,19 @@ export async function updateVideoPriceWarning(marginPercent: number, options?: S
  return data;
 }
 
+export async function updateRequestBodyFix(
+  field: BodyFixKey,
+  enabled: boolean,
+  baseRevision: number,
+): Promise<BodyFixView> {
+  const { data } = await apiClient.put<BodyFixView>('/admin/settings/request-body-fixes', {
+    field, enabled, base_revision: baseRevision,
+  })
+  return data
+}
+
 export const settingsAPI = {
+  updateRequestBodyFix,
   updateVideoPriceWarning,
   getSettings,
   updateWSIngressSettings,

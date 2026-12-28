@@ -757,21 +757,31 @@ func groupListOrder(params pagination.PaginationParams) []func(*entsql.Selector)
 	return []func(*entsql.Selector){dbent.Asc(field), dbent.Asc(tieField)}
 }
 
-func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, error) {
+func (r *groupRepository) ListActiveForPlaza(ctx context.Context) ([]service.Group, error) {
 	groups, err := withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.StatusEQ(service.StatusActive)).Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID))).All(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	groupIDs := make([]int64, 0, len(groups))
 	outGroups := make([]service.Group, 0, len(groups))
 	for i := range groups {
 		g := groupEntityToService(groups[i])
 		captureVideoQuoteGroup(ctx, groups[i], g)
 		outGroups = append(outGroups, *g)
-		groupIDs = append(groupIDs, g.ID)
 	}
 
+	return outGroups, nil
+}
+
+func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, error) {
+	outGroups, err := r.ListActiveForPlaza(ctx)
+	if err != nil {
+		return nil, err
+	}
+	groupIDs := make([]int64, 0, len(outGroups))
+	for i := range outGroups {
+		groupIDs = append(groupIDs, outGroups[i].ID)
+	}
 	counts, err := r.loadAccountCounts(ctx, groupIDs)
 	if err == nil {
 		for i := range outGroups {

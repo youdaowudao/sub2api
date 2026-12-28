@@ -69,6 +69,39 @@ function mountTable(
 }
 
 describe('PlazaModelPricingTable', () => {
+  it('uses yuan for domestic customer prices and dollars for official prices', () => {
+    const wrapper = mount(PlazaModelPricingTable, { props: {
+      models: [tokenModel()], rateMultiplier: 0.8, domestic: true,
+    } })
+    const row = wrapper.get('tbody tr').text()
+    expect(row).toContain('¥2.40')
+    expect(row).toContain('$3.00')
+    expect(row).not.toContain('$2.40')
+  })
+
+  it('prices resolution-based video per second and domestic requests per call', () => {
+    const video = tokenModel({ name: 'grok-imagine-video', pricing: {
+      ...tokenModel().pricing!, billing_mode: 'video', per_request_price: 0.1
+    } })
+    const request = tokenModel({ name: 'request', pricing: {
+      ...tokenModel().pricing!, billing_mode: 'per_request', per_request_price: 0.3
+    } })
+    const wrapper = mount(PlazaModelPricingTable, {
+      props: { models: [video, request], domestic: true, rateMultiplier: 2, videoRateIndependent: true, videoRateMultiplier: 0.5 }
+    })
+    expect(wrapper.text()).toContain('modelPlaza.video.perOutputSecond')
+    expect(wrapper.text()).toContain('¥0.05')
+    expect(wrapper.text()).toContain('¥0.60')
+  })
+
+  it('distinguishes an unavailable price from a free model', () => {
+    const wrapper = mount(PlazaModelPricingTable, { props: {
+      models: [tokenModel({ pricing: null })], rateMultiplier: 1,
+    } })
+    expect(wrapper.text()).toContain('modelPlaza.table.pricePending')
+    expect(wrapper.text()).not.toContain('$0.00')
+  })
+
   it('reorders only video row slots and shows the single shared presentation note', () => {
     const video = (name: string, rank: number): PlazaModel => ({
       name, platform: 'openai', pricing: null, official_pricing: null,

@@ -24,7 +24,7 @@
           <th colspan="3" class="pz-bg pt-2 text-center">
             <div class="pz-title border-b pb-2 font-semibold">
               {{ t('modelPlaza.table.paidPrice') }}
-              <span class="pz-unit ml-1 normal-case font-normal">{{ t('modelPlaza.table.unitPerMillion') }}</span>
+              <span class="pz-unit ml-1 normal-case font-normal">{{ paidUnit }}</span>
             </div>
           </th>
           <th
@@ -158,6 +158,9 @@
           </td>
 
           <!-- token 计费:输入 / 输出 / 缓存(写/读),有阶梯时每档一行;档位标签只放输入列,其余列按行对齐 -->
+          <td v-else-if="!m.pricing" colspan="3" class="pz-cell px-3 py-2.5 text-sm text-gray-500">
+            {{ t('modelPlaza.table.pricePending') }}
+          </td>
           <template v-else-if="billingMode(m) === BILLING_MODE_TOKEN">
             <td class="pz-cell px-3 py-2.5 align-middle font-mono font-semibold text-gray-900 dark:text-gray-50">
               <template v-if="tokenIntervals(m).length">
@@ -396,6 +399,7 @@ const props = defineProps<{
   models: PlazaModel[]
   /** 分组平台;实付分区底色随平台着色,未知平台回退品牌青。 */
   platform?: string
+  domestic?: boolean
   accentPlatform?: string
   /** 分组默认倍率。 */
   rateMultiplier: number
@@ -421,6 +425,11 @@ const { copyToClipboard } = useClipboard()
 
 /** 实付分区只从平台拿一个主色,浅底/标题/下划线全部由 scoped CSS 用 color-mix 派生。 */
 const accentStyle = computed(() => ({ '--plaza-accent': platformAccentColor(props.accentPlatform ?? props.platform ?? '') }))
+
+const paidUnit = computed(() => paidCurrency(t('modelPlaza.table.unitPerMillion')))
+function paidCurrency(formatted: string): string {
+  return props.domestic ? formatted.replace('$', '¥') : formatted
+}
 
 const PER_MILLION = 1_000_000
 
@@ -460,7 +469,7 @@ function billingMode(m: PlazaModel): BillingMode {
 }
 
 function billingModeLabel(m: PlazaModel): string {
-  if (m.video) return t('modelPlaza.video.label')
+  if (billingMode(m) === BILLING_MODE_VIDEO) return t('modelPlaza.video.label')
   return billingMode(m) === BILLING_MODE_IMAGE
     ? t('modelPlaza.table.perImage')
     : t('modelPlaza.table.perRequest')
@@ -551,7 +560,7 @@ function periodRate(period: PlazaTimePricingPeriod): number {
 function paidPerMillion(value: number | null | undefined, period: PlazaTimePricingPeriod | null = null): string {
   if (value == null) return '-'
   const rate = period ? periodRate(period) : effectiveRate.value
-  return formatScaled(value * rate, PER_MILLION, MIN_DECIMALS)
+  return paidCurrency(formatScaled(value * rate, PER_MILLION, MIN_DECIMALS))
 }
 
 /** 图片和视频分别使用对应的独立倍率开关。 */
@@ -574,7 +583,7 @@ function requestRate(m: PlazaModel): number {
 function paidRequestPrice(m: PlazaModel, value: number | null | undefined): string {
   if (value == null) return '-'
   const displayed = formatScaled(value * requestRate(m), 1, MIN_DECIMALS)
-  return billingMode(m) === BILLING_MODE_VIDEO ? displayed.replace('$', '¥') : displayed
+  return billingMode(m) === BILLING_MODE_VIDEO ? displayed.replace('$', '¥') : paidCurrency(displayed)
 }
 
 /** 官方参考价不乘倍率。 */
@@ -585,6 +594,7 @@ function official(value: number | null | undefined): string {
 
 /** 非 token 计费的单位后缀:按图片 → “/ 张”,按次 → “/ 次”。 */
 function perUnitSuffix(m: PlazaModel): string {
+  if (billingMode(m) === BILLING_MODE_VIDEO) return t('modelPlaza.video.perOutputSecond')
   return billingMode(m) === BILLING_MODE_IMAGE
     ? t('modelPlaza.table.perUnitImage')
     : t('modelPlaza.table.perUnitRequest')

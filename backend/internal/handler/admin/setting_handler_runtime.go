@@ -13,6 +13,37 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// UpdateRequestBodyFix saves one switch, independently of the main settings form.
+func (h *SettingHandler) UpdateRequestBodyFix(c *gin.Context) {
+	var req struct {
+		Revision *int64 `json:"base_revision"`
+		Field    string `json:"field"`
+		Enabled  *bool  `json:"enabled"`
+	}
+	dec := json.NewDecoder(c.Request.Body)
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.Revision == nil || req.Enabled == nil {
+		response.BadRequest(c, "Invalid request body setting")
+		return
+	}
+	if h.opsService == nil || h.opsService.EffectiveRequestBodyFixes() == nil {
+		c.JSON(503, gin.H{"code": 503, "message": "Runtime settings unavailable"})
+		return
+	}
+	next, err := h.settingService.UpdateRequestBodyFix(c.Request.Context(), *req.Revision, req.Field, *req.Enabled)
+	switch {
+	case errors.Is(err, service.ErrInvalidRequestBodyFix):
+		response.BadRequest(c, err.Error())
+	case errors.Is(err, service.ErrRequestBodyFixConflict):
+		c.JSON(409, gin.H{"code": 409, "message": err.Error()})
+	case err != nil:
+		response.ErrorFrom(c, err)
+	default:
+		h.opsService.PublishRequestBodyFixes(next)
+		response.Success(c, gin.H{"saved": next, "effective": h.opsService.EffectiveRequestBodyFixes()})
+	}
+}
+
 func (h *SettingHandler) UpdateKey403Policy(c *gin.Context) {
 	var req struct {
 		Revision *int64 `json:"base_revision"`

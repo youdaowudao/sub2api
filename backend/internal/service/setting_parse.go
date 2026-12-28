@@ -332,6 +332,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	policy, policyInvalid := captchaScenePolicyFromSettings(settings)
 	result := &SystemSettings{
 		AutoUpstreamCooldown: autoCooldown,
+		RequestBodyFixes:     readRequestBodyFixes(settings),
 		UpstreamFailureRules: newUpstreamFailureRules(settings, s.cfg),
 		Checkin:              &checkin,
 		CaptchaScenePolicy:   policy, CaptchaScenePolicyInvalid: policyInvalid,
@@ -395,6 +396,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		AutoConnectCodexGroupID:                parseQuickImportGroupID(settings[SettingKeyAutoConnectCodexGroupID]),
 		AutoConnectClaudeGroupID:               parseQuickImportGroupID(settings[SettingKeyAutoConnectClaudeGroupID]),
 		AutoConnectAntigravityGroupID:          parseQuickImportGroupID(settings[SettingKeyAutoConnectAntigravityGroupID]),
+		AutoConnectDSHGroupID:                  parseQuickImportGroupID(settings[SettingKeyAutoConnectDSHGroupID]),
 		PurchaseSubscriptionEnabled:            settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
 		PurchaseSubscriptionURL:                strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
 		CustomMenuItems:                        settings[SettingKeyCustomMenuItems],
@@ -893,6 +895,8 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.OpenAIWSNewAccountDefaultMode, _ = parseOpenAIWSNewAccountDefaultMode(settings[SettingKeyOpenAIWSNewAccountDefaultMode])
 	result.GeminiImageResponseReadMaxMiB = parseGeminiImageResponseReadMaxMiB(settings)
 	result.OpenAINativeTPMStreamRecoveryEnabled = parseOpenAINativeTPMStreamRecoveryEnabled(settings)
+	result.OpenAIResponsesHistoryFailoverEnabled = parseResponsesHistoryFailoverEnabled(settings)
+	result.OpenAIStreamDiagnosticsUntil = parseStreamDiagnosticsUntil(settings[SettingKeyOpenAIStreamDiagnosticsUntil])
 	if v, ok := settings[SettingKeyEnableFingerprintUnification]; ok && v != "" {
 		result.EnableFingerprintUnification = v == "true"
 	} else {

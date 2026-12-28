@@ -42,7 +42,7 @@ describe('user dashboard applied range', () => {
     stats.mockResolvedValueOnce({ total_requests: 3 })
     const w = await view()
     expect(w.getComponent(QuickStart).props('statsAccountId')).toBe(7)
-    expect(w.getComponent(QuickStart).props('accountCreatedAt')).toBe(testUser.created_at)
+    expect(w.getComponent(QuickStart).props('totalRequests')).toBe(3)
     expect(stats.mock.calls[0][0].sessionGuard(testSession(7))).toBe(true)
     expect(stats.mock.calls[0][0].sessionGuard(testSession(8))).toBe(false)
   })

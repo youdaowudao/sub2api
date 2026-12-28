@@ -1,4 +1,5 @@
 import { sortGroupsForDisplay, type DisplayGroup, type GroupDisplayHeader } from './groupDisplayOrder'
+import { platformUsesGateway } from '@/constants/platformCatalog'
 import type { GroupPlatform } from '@/types'
 
 export const GROUP_DISPLAY_ICON_PLATFORMS = [
@@ -29,6 +30,16 @@ export function groupIconPlatform<Platform extends string>(group: { platform: Pl
 export function groupPlazaPlatform(group: GroupWithCategory): string {
   const category = group.display_category?.trim()
   return category === 'openai' || category === 'anthropic' || category === 'gemini' ? category : group.platform
+}
+
+// 广场仅在筛选和排序时合并国产、画图分组。徽标与价格表仍使用平台配色。
+export function plazaCategory(group: GroupWithCategory): string {
+  const category = groupCategory(group)
+  return category === 'other' ? group.platform : category
+}
+
+export function supportsDSH(group?: GroupWithCategory | null): boolean {
+  return group?.display_category === 'domestic' && platformUsesGateway(group.platform, 'openai')
 }
 
 export function groupCategory(group: GroupWithCategory): Category {

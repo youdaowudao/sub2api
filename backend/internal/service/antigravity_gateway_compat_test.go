@@ -179,7 +179,7 @@ func TestAntigravityCompatToolSchemaItemsMatchSelectedType(t *testing.T) {
 			upstream := &queuedHTTPUpstreamStub{
 				responses: []*http.Response{antigravityCompatSuccessResponse()},
 				onCall: func(req *http.Request, _ *queuedHTTPUpstreamStub) {
-					forwarded, err = io.ReadAll(req.Body)
+					forwarded, err = readUpstreamRequestBody(req)
 					require.NoError(t, err)
 				},
 			}
@@ -290,7 +290,7 @@ func TestAntigravitySystemIdentityAcrossProtocols(t *testing.T) {
 						upstream := &queuedHTTPUpstreamStub{
 							responses: []*http.Response{antigravityCompatSuccessResponse()},
 							onCall: func(req *http.Request, _ *queuedHTTPUpstreamStub) {
-								forwarded, err = io.ReadAll(req.Body)
+								forwarded, err = readUpstreamRequestBody(req)
 								require.NoError(t, err)
 							},
 						}
@@ -393,7 +393,7 @@ func TestAntigravitySystemIdentityMultipleBlocksForward(test *testing.T) {
 					upstream := &queuedHTTPUpstreamStub{
 						responses: []*http.Response{antigravityCompatSuccessResponse()},
 						onCall: func(req *http.Request, _ *queuedHTTPUpstreamStub) {
-							forwarded, err = io.ReadAll(req.Body)
+							forwarded, err = readUpstreamRequestBody(req)
 							require.NoError(test, err)
 						},
 					}
@@ -1124,23 +1124,51 @@ func TestAntigravityCompatClientDisconnectDrainsUsage(t *testing.T) {
 func TestAntigravityCompatStreamErrorCommitsSingleTerminalFrame(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
-	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
-	body := []byte(`data: {"response":{"responseId":"resp_3757","candidates":[{"content":{"parts":[{"text":"partial"}]}}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}}` + "\n\n")
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body: &antigravityCompatErrorReader{
-			data: body,
-			err:  io.ErrUnexpectedEOF,
-		},
+	const body = `data: {"response":{"responseId":"resp_3757","candidates":[{"content":{"parts":[{"text":"partial"}]}}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":1}}}` + "\n\n"
+	interrupted := func() *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       &antigravityCompatErrorReader{data: []byte(body), err: io.ErrUnexpectedEOF},
+		}
+	}
+	assertInterrupted := func(c *gin.Context, wire string, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		require.True(t, IsResponseCommitted(c))
+		before, terminal, found := strings.Cut(wire, "event: error\ndata: ")
+		require.True(t, found)
+		require.Contains(t, before, "event: response.output_text.delta")
+		require.Contains(t, before, "partial")
+		require.Equal(t, 1, strings.Count(wire, "event: error"))
+		require.True(t, strings.HasSuffix(terminal, "\n\n"))
+		require.JSONEq(t, `{"type":"error","error":{"type":"upstream_error","message":"stream_read_error"}}`, terminal)
+		require.NotContains(t, wire, "event: response.completed")
+		require.NotContains(t, wire, "event: response.incomplete")
+		require.NotContains(t, wire, "event: response.failed")
+		require.NotContains(t, wire, "[DONE]")
 	}
 
-	result, err := svc.handleResponsesStreamingFromAntigravity(c, resp, time.Now(), "gemini-3.1-pro-high")
+	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+	result, err := svc.handleResponsesStreamingFromAntigravity(c, interrupted(), time.Now(), "gemini-3.1-pro-high")
+	assertInterrupted(c, recorder.Body.String(), err)
+	require.NotNil(t, result)
+	require.NotNil(t, result.usage)
+	require.Equal(t, 8, result.usage.InputTokens)
+	require.Equal(t, 1, result.usage.OutputTokens)
+	require.False(t, result.clientDisconnect)
 
-	require.Error(t, err)
-	require.Nil(t, result)
-	require.True(t, IsResponseCommitted(c))
-	require.Equal(t, 1, strings.Count(recorder.Body.String(), "event: error"))
+	// Partial stream counters must not turn an upstream read failure into a successful forward.
+	c, recorder = newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+	call := &antigravityCompatUpstreamCall{request: antigravityCompatRequest{
+		protocol:      antigravityCompatResponses,
+		clientStream:  true,
+		originalModel: "gemini-3.1-pro-high",
+		startTime:     time.Now(),
+	}}
+	forward, err := svc.consumeAntigravityCompatResponse(c.Request.Context(), c, &Account{}, call, interrupted())
+	assertInterrupted(c, recorder.Body.String(), err)
+	require.Nil(t, forward)
 }
 
 func TestAntigravityCompatKeepaliveAfterFirstEvent(t *testing.T) {

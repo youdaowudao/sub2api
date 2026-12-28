@@ -273,6 +273,29 @@ const runningFilter = ref<RunningFilter>({})
 const scoped = computed(() => !!props.groupIdFilter || !!props.platformFilter)
 const sampledAt = ref('')
 const runningAvailable = computed(() => (showByUser.value ? userConcurrency.value?.running_available : concurrency.value?.running_available) === true)
+const userSummary = computed(() => {
+  if (scoped.value) {
+    // Slot and queue counts are global even when the user list is filtered.
+    const count = runningAvailable.value
+      ? userRows.value.reduce<number | null>((sum, row) =>
+          sum === null || row.runningCount === null ? null : sum + row.runningCount, 0)
+      : null
+    return [t('admin.ops.concurrency.runningRequests', { count: count ?? '—' })]
+  }
+
+  let used = 0
+  let queued = 0
+  for (const row of userRows.value) {
+    if (row.observationOnly) continue
+    used += row.current_in_use
+    queued += row.waiting_in_queue
+  }
+  return [
+    t('admin.ops.concurrency.usedConcurrency', { count: used }),
+    t('admin.ops.concurrency.queued', { count: queued })
+  ]
+})
+
 let sequence = 0
 function openRunning(key: string) {
   const filter: RunningFilter = { platform: props.platformFilter || undefined, group_id: props.groupIdFilter || undefined }
@@ -392,8 +415,12 @@ function formatDuration(seconds: number): string {
         <span v-if="displayDimension === 'group' || displayDimension === 'account'" class="text-xs text-gray-500 dark:text-gray-400">
           {{ t(displayDimension === 'group' ? 'admin.ops.concurrency.byGroup' : 'admin.ops.concurrency.byAccount') }}
         </span>
-        <span v-if="realtimeEnabled && sampledAt" class="whitespace-nowrap text-xs tabular-nums text-gray-500 dark:text-gray-400">
-          {{ t(showByUser ? 'admin.ops.concurrency.totalUsers' : 'admin.ops.concurrency.totalRows', { count: displayRows.length }) }} · {{ sampledAt }}
+        <span v-if="realtimeEnabled && sampledAt" class="flex flex-wrap justify-end gap-x-1 text-xs tabular-nums text-gray-500 dark:text-gray-400">
+          <span>{{ t(showByUser ? 'admin.ops.concurrency.totalUsers' : 'admin.ops.concurrency.totalRows', { count: displayRows.length }) }}</span>
+          <template v-if="showByUser">
+            <span v-for="metric in userSummary" :key="metric">· {{ metric }}</span>
+          </template>
+          <span>· {{ sampledAt }}</span>
         </span>
         <button
           type="button"
@@ -433,17 +460,16 @@ function formatDuration(seconds: number): string {
       <!-- 用户视图 -->
       <div
         v-else-if="displayDimension === 'user'"
-        class="custom-scrollbar grid max-h-[7.5rem] auto-rows-[3rem] grid-cols-1 gap-2 overflow-y-auto p-2 md:grid-cols-2 xl:grid-cols-3"
-        tabindex="0"
+        class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-2 p-2"
         role="region"
         :aria-label="t('admin.ops.concurrency.userTab')"
       >
-        <div v-for="row in (displayRows as UserRow[])" :key="row.key" class="flex min-w-0 flex-col justify-center gap-1 rounded-lg bg-gray-50 px-2.5 py-2 dark:bg-dark-900">
-          <div class="flex min-w-0 items-center justify-between gap-2">
-            <span class="min-w-0 truncate text-xs font-semibold text-gray-900 dark:text-white" :title="row.username ? row.username + ' · ' + row.user_email : row.user_email">
+        <div v-for="row in userRows" :key="row.key" class="flex min-h-12 min-w-0 flex-col justify-center gap-1 rounded-lg bg-gray-50 px-2.5 py-2 dark:bg-dark-900">
+          <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span class="min-w-0 flex-1 basis-28 truncate text-xs font-semibold text-gray-900 dark:text-white" :title="row.username ? row.username + ' · ' + row.user_email : row.user_email">
               {{ row.username || row.user_email }}
             </span>
-            <div class="flex shrink-0 items-center gap-2 whitespace-nowrap text-xs tabular-nums">
+            <div class="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1 whitespace-nowrap text-xs tabular-nums">
               <template v-if="!scoped && !row.observationOnly">
                 <span class="font-semibold text-gray-900 dark:text-white">{{ row.current_in_use }}/{{ row.max_capacity }}</span>
                 <span :class="['font-semibold', getLoadTextClass(row.load_percentage)]">{{ Math.round(row.load_percentage) }}%</span>

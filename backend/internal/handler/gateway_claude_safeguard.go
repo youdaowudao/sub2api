@@ -124,6 +124,29 @@ func (h *GatewayHandler) markGatewayCyberSessionBlocked(ctx context.Context, blo
 	}
 }
 
+// beginForwardAfterAntigravityRefusal runs at dispatch, after selection and admission.
+// The client can cancel while the scheduler or the wait loop grants the next slot.
+func (h *GatewayHandler) beginForwardAfterAntigravityRefusal(c *gin.Context, account *service.Account, sessionHash string, releaseSlot func()) bool {
+	mark := service.GetOpsCyberPolicy(c)
+	if mark == nil || mark.Provider != service.PlatformAntigravity || mark.Code != "refusal" {
+		return true
+	}
+	if failoverClientGone(c) {
+		if releaseSlot != nil {
+			releaseSlot() // wrapped by wrapReleaseOnDone, shared with cancellation
+		}
+		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+		return false
+	}
+
+	// Only the attempt mark changes. Keep the audit, session block and request guard.
+	if c.GetBool(cyberPolicyRecordedKey) {
+		c.Set(opsDedicatedErrorRecordedKey, true)
+	}
+	service.ClearOpsCyberPolicy(c)
+	return true
+}
+
 // recordGatewayCyberPolicyIfMarked records Claude Safeguard / refusal (and any
 // non-delegated cyber_policy mark) with full parity to OpenAI recordCyberPolicyIfMarked:
 // session blocking, risk-control log + violation counting + notice/ban emails,

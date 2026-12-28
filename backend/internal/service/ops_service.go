@@ -200,11 +200,16 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 	s.runtimeSettingsMu.Lock()
 	defer s.runtimeSettingsMu.Unlock()
 
+	historyEpoch := gatewayForwardingHistoryEpoch.Load()
+	diagnosticsBeforeRead := streamDiagnosticsRuntime.Load()
 	values, err := s.settingRepo.GetMultiple(ctx, []string{
+		SettingKeyOpenAIResponsesHistoryFailoverEnabled,
+		SettingKeyOpenAIStreamDiagnosticsUntil,
 		SettingKeyOpsMonitoringEnabled,
 		SettingKeyOpsAdvancedSettings,
 		SettingKeyOpsRuntimeLogConfig,
 		SettingKeyWSIngressSettings,
+		SettingKeyRequestBodyFixes,
 		SettingKeyAutoUpstreamCooldown,
 		SettingKeyOpenAIKey403Policy,
 		SettingKeyGlobalAccessIPBlacklist,
@@ -219,6 +224,19 @@ func (s *OpsService) RefreshRuntimeSettings(ctx context.Context) error {
 		return err
 	}
 
+	if s.openAIGatewayService != nil {
+		publishResponsesHistoryFailover(parseResponsesHistoryFailoverEnabled(values), &historyEpoch)
+		// A concurrent administrator save takes priority over this snapshot.
+		streamDiagnosticsRuntime.CompareAndSwap(diagnosticsBeforeRead, &streamDiagnosticsConfig{
+			until:         parseStreamDiagnosticsUntil(values[SettingKeyOpenAIStreamDiagnosticsUntil]),
+			monitoringOff: !parseOpsMonitoringEnabled(values[SettingKeyOpsMonitoringEnabled]),
+		})
+	}
+	if fixes := readRequestBodyFixes(values); fixes != nil {
+		s.PublishRequestBodyFixes(*fixes)
+	} else {
+		slog.Warn("ops.invalid_request_body_fixes")
+	}
 	rawBlacklist, hasBlacklist := values[SettingKeyGlobalAccessIPBlacklist]
 	s.refreshGlobalAccessIPBlacklist(rawBlacklist, hasBlacklist)
 
