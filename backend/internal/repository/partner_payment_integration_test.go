@@ -23,6 +23,7 @@ import (
 func TestPartnerOnlinePayments(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)
+	enablePartnerCustomerRegistration(t)
 	accounts := newUserRepositoryWithSQL(client, integrationDB)
 	sites := NewPartnerRepository(client, &config.Config{})
 	owner := mustCreateUser(t, client, &service.User{})

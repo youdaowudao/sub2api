@@ -58,7 +58,7 @@ func (r *userRepository) EnterpriseAlertRecipients(ctx context.Context, company 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var recipients []service.EnterpriseAlertRecipient
 	for rows.Next() {
 		var recipient service.EnterpriseAlertRecipient

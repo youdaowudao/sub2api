@@ -323,7 +323,7 @@ func (r *partnerRepository) ReconcileSites(ctx context.Context) ([]service.Partn
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var result []service.PartnerDiscrepancy
 	for rows.Next() {
 		var d service.PartnerDiscrepancy
@@ -346,7 +346,7 @@ func (r *partnerRepository) AutoStockSites(ctx context.Context) ([]int64, error)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []int64
 	for rows.Next() {
 		var id int64
