@@ -868,7 +868,8 @@ export default {
       subscription: 'Subscription'
     },
     detail: {
-      noModels: 'No models configured for this group',
+      noModels: 'No public models in this group',
+      catalogUnavailable: 'The live model list for this group is unavailable',
       noPricing: 'Pricing not configured',
       peakNote: 'Peak hours {window}: billing rate ×{multiplier}',
       longContextDisabledNote: 'Long-context tier pricing is disabled for this group: requests above the threshold are billed at the base tier; official tiers are for reference only'
@@ -925,9 +926,19 @@ export default {
         '; prices in this row exclude the peak-hour rate — where this period overlaps the peak hours {window}, the overlapping portion is additionally multiplied by ×{multiplier}',
       timePricingWeekdays: 'Weekdays',
       timePricingRateHint: 'Effective rate {rate} × period multiplier {multiplier}',
+      endpoints: {
+        images: 'Images',
+        chat_completions: 'Chat Completions',
+        responses: 'Responses',
+        messages: 'Messages',
+        gemini: 'Gemini',
+        embeddings: 'Embeddings',
+        count_tokens: 'Token count',
+      },
+      noCharge: 'No charge',
       pricePending: 'Price pending verification',
       paidPrice: 'Your Price (Discounted)',
-      officialPrice: 'Official Price',
+      officialPrice: 'Official reference price',
       rate: 'Rate',
       unitPerMillion: '$ / 1M tokens',
       perUnitRequest: '/ request',

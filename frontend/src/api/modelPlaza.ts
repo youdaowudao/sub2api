@@ -107,6 +107,7 @@ export interface PlazaModel {
   official_contexts?: import('./videoModels').VideoOfficialContext[]
   name: string
   video?: VideoModelSpec
+  endpoint?: string
   platform: string
   /** 实收口径的展示定价：档位可提供绝对单价或相对基础价倍率；均为标准时段价。 */
   pricing: UserSupportedModelPricing | null
@@ -143,6 +144,7 @@ export interface ModelPlazaGroup {
   video_rate_multiplier: number
   /** 分组是否启用长上下文阶梯计费；false 时实付列只展示最低档，官方阶梯仅供参考。 */
   long_context_pricing_enabled: boolean
+  catalog_unavailable?: boolean
   video_catalog?: 'temporarily_unavailable'
   models: PlazaModel[]
 }

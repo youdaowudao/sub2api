@@ -360,37 +360,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		multiplier, imageMultiplier = computePeakAwareMultipliers(apiKey, baseMultiplier, pricingAt)
 		videoMultiplier = resolveVideoRateMultiplier(apiKey, baseMultiplier)
 
-		concreteBillingModel := forwardResultBillingModel(result.Model, result.UpstreamModel)
-		if result.BillingModel != "" {
-			concreteBillingModel = strings.TrimSpace(result.BillingModel)
-		}
-		// The dedicated compatible Images endpoint can forward a provider
-		// model unrelated to the request name. When upstream pricing is
-		// explicitly selected, use the final provider model in the price lookup.
-		if result.ImageEndpoint && input.BillingModelSource == BillingModelSourceUpstream && account != nil &&
-			account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
-			strings.TrimSpace(result.UpstreamModel) != "" && !isOpenAIImageGenerationModel(result.UpstreamModel) {
-			concreteBillingModel = strings.TrimSpace(result.UpstreamModel)
-		}
-		if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite &&
-			strings.TrimSpace(result.UpstreamModel) != "" &&
-			strings.EqualFold(concreteBillingModel, strings.TrimSpace(result.Model)) &&
-			!strings.EqualFold(strings.TrimSpace(result.Model), strings.TrimSpace(result.UpstreamModel)) &&
-			(s.billingService == nil || !s.billingService.HasIdentifiedPositiveTokenPricing(result.Model)) {
-			concreteBillingModel = strings.TrimSpace(result.UpstreamModel)
-		}
-		billingModel := concreteBillingModel
-		if input.BillingModelSource == BillingModelSourceChannelMapped && input.ChannelMappedModel != "" && input.ChannelMappedModel != input.OriginalModel {
-			billingModel = input.ChannelMappedModel
-		}
-		if input.BillingModelSource == BillingModelSourceRequested && input.OriginalModel != "" {
-			billingModel = input.OriginalModel
-		}
-		if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite &&
-			concreteBillingModel != "" && billingModel != concreteBillingModel &&
-			!compositeAliasHasExplicitChannelPrice(s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey), billingModel) {
-			billingModel = concreteBillingModel
-		}
+		billingModel, concreteBillingModel := openAIUsageBillingModel(input, s.billingService, func(name string) *ResolvedPricing {
+			return s.resolveOpenAIChannelPricing(ctx, name, apiKey)
+		})
 		billingModels = usageBillingModelCandidates(
 			billingModel,
 			concreteBillingModel,
@@ -705,6 +677,44 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 
 	return nil
+}
+
+// openAIUsageBillingModel is shared with the plaza. The supplied rate lookup
+// uses the caller's own group and channel snapshot.
+func openAIUsageBillingModel(input *OpenAIRecordUsageInput, billing *BillingService, configuredRate func(string) *ResolvedPricing) (string, string) {
+	result, account, apiKey := input.Result, input.Account, input.APIKey
+	concreteBillingModel := forwardResultBillingModel(result.Model, result.UpstreamModel)
+	if result.BillingModel != "" {
+		concreteBillingModel = strings.TrimSpace(result.BillingModel)
+	}
+	// The dedicated compatible Images endpoint can forward a provider
+	// model unrelated to the request name. When upstream pricing is
+	// explicitly selected, use the final provider model in the price lookup.
+	if result.ImageEndpoint && input.BillingModelSource == BillingModelSourceUpstream && account != nil &&
+		account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
+		strings.TrimSpace(result.UpstreamModel) != "" && !isOpenAIImageGenerationModel(result.UpstreamModel) {
+		concreteBillingModel = strings.TrimSpace(result.UpstreamModel)
+	}
+	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite &&
+		strings.TrimSpace(result.UpstreamModel) != "" &&
+		strings.EqualFold(concreteBillingModel, strings.TrimSpace(result.Model)) &&
+		!strings.EqualFold(strings.TrimSpace(result.Model), strings.TrimSpace(result.UpstreamModel)) &&
+		(billing == nil || !billing.HasIdentifiedPositiveTokenPricing(result.Model)) {
+		concreteBillingModel = strings.TrimSpace(result.UpstreamModel)
+	}
+	billingModel := concreteBillingModel
+	if input.BillingModelSource == BillingModelSourceChannelMapped && input.ChannelMappedModel != "" && input.ChannelMappedModel != input.OriginalModel {
+		billingModel = input.ChannelMappedModel
+	}
+	if input.BillingModelSource == BillingModelSourceRequested && input.OriginalModel != "" {
+		billingModel = input.OriginalModel
+	}
+	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite &&
+		concreteBillingModel != "" && billingModel != concreteBillingModel &&
+		!compositeAliasHasExplicitChannelPrice(configuredRate(billingModel), billingModel) {
+		billingModel = concreteBillingModel
+	}
+	return billingModel, concreteBillingModel
 }
 
 // hasIdentifiedOpenAIResponsePricing 判断上游自报的响应模型是否可以作为计费基准，
