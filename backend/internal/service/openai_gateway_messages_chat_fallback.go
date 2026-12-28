@@ -36,6 +36,17 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	defaultMappedModel string,
 ) (forwarded *OpenAIForwardResult, forwardErr error) {
 	startTime := time.Now()
+	if IsCNProvider(account.Platform) {
+		policyBody, _, policyErr := ApplyOpenAIReasoningEffortPolicyFromContext(ctx, body)
+		if policyErr != nil {
+			if IsReasoningEffortPolicyDenied(policyErr) {
+				MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+				writeAnthropicError(c, http.StatusForbidden, "forbidden_error", policyErr.Error())
+			}
+			return nil, policyErr
+		}
+		body = policyBody
+	}
 
 	// 1. Parse Anthropic request
 	var anthropicReq apicompat.AnthropicRequest
@@ -87,13 +98,23 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	if err != nil {
 		return nil, fmt.Errorf("marshal chat completions request: %w", err)
 	}
-	if normalizedBody, normalized := NormalizeGLMOpenAIReasoningEffort(chatBody, upstreamModel); normalized {
-		chatBody = normalizedBody
+	if !IsCNProvider(account.Platform) {
+		if normalizedBody, normalized := NormalizeGLMOpenAIReasoningEffort(chatBody, upstreamModel); normalized {
+			chatBody = normalizedBody
+		}
 	}
-	if account.Platform == PlatformOpenAI {
-		policyBody, changed, hit, policyErr := applyMessagesEffort(ctx, c, account, body, chatBody, upstreamModel, "reasoning_effort")
-		if hit.to != "" {
-			defer func() { hit.stamp(forwarded) }()
+	if account.Platform == PlatformOpenAI || IsCNProvider(account.Platform) {
+		var hit effortHit
+		var policyErr error
+		var policyBody []byte
+		var changed bool
+		if account.Platform == PlatformOpenAI {
+			policyBody, changed, hit, policyErr = applyMessagesEffort(ctx, c, account, body, chatBody, upstreamModel, "reasoning_effort")
+			if hit.to != "" {
+				defer func() { hit.stamp(forwarded) }()
+			}
+		} else {
+			policyBody, changed, policyErr = applyMessagesConvertedReasoningEffortPolicy(ctx, account, chatBody, upstreamModel)
 		}
 		if policyErr != nil {
 			if IsReasoningEffortPolicyDenied(policyErr) {
@@ -106,6 +127,11 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 		}
 		if changed {
 			chatBody = policyBody
+		}
+	}
+	if IsCNProvider(account.Platform) {
+		if normalizedBody, normalized := NormalizeGLMOpenAIReasoningEffort(chatBody, upstreamModel); normalized {
+			chatBody = normalizedBody
 		}
 	}
 	if err := validateGPT61CompatRequest(chatBody, upstreamModel); err != nil {
@@ -210,6 +236,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsAnthropic(
 		ServiceTier:                   resolvedOpenAIUpstreamServiceTier(c, serviceTier),
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
+		ImageCountUnmeasured:          true,
 	}, nil
 }
 
@@ -277,6 +304,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  scan.FirstTokenMs,
 			ClientDisconnect:              clientDisconnected,
+			ImageCountUnmeasured:          true,
 		}, fmt.Errorf("stream usage incomplete: %w", scan.Err)
 	}
 
@@ -317,5 +345,6 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  scan.FirstTokenMs,
 		ClientDisconnect:              clientDisconnected,
+		ImageCountUnmeasured:          true,
 	}, nil
 }

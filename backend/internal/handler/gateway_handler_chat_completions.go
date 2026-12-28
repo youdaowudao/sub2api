@@ -172,7 +172,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 			if retryAfter > 0 {
 				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
-			h.chatCompletionsErrorResponse(c, status, code, message)
+			h.chatCompletionsStreamingAwareError(c, status, code, message, streamStarted)
 			return
 		}
 
@@ -184,7 +184,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 			if retryAfter > 0 {
 				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}
-			h.chatCompletionsErrorResponse(c, status, code, message)
+			h.chatCompletionsStreamingAwareError(c, status, code, message, streamStarted)
 			return
 		}
 		defer inflightRelease()
@@ -203,7 +203,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 		parsedReq.SessionContext = &service.SessionContext{AdminProbeSession: actor.probe.session}
 		sessionHash = actor.probe.session
 		if !actor.checkProbeModel(c, reqModel, channelMapping.MappedModel) {
-			h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "The selected model is not an ordinary text model")
+			h.chatCompletionsStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", "The selected model is not an ordinary text model", streamStarted)
 			return
 		}
 	} else {
@@ -280,7 +280,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 					cls.Message = "No available accounts: " + err.Error()
 				}
 				cls = customizeCompositeNoAccountResponse(c, apiKeyGroupForPolicy(schedAPIKey), err, cls)
-				h.chatCompletionsErrorResponse(c, cls.Status, cls.ErrType, cls.Message)
+				h.chatCompletionsStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 				return
 			}
 			action := fs.HandleSelectionExhausted(c.Request.Context())
@@ -305,7 +305,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 				} else if streamStarted {
 					h.handleStreamingAwareError(c, http.StatusBadGateway, "server_error", "All available accounts exhausted", true)
 				} else {
-					h.chatCompletionsErrorResponse(c, http.StatusBadGateway, "server_error", "All available accounts exhausted")
+					h.chatCompletionsStreamingAwareError(c, http.StatusBadGateway, "server_error", "All available accounts exhausted", streamStarted)
 				}
 				return
 			}
@@ -383,7 +383,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
 				markOpsRoutingCapacityLimited(c)
-				h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
+				h.chatCompletionsStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts", streamStarted)
 				return
 			}
 			accountReleaseFunc, err = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
@@ -410,7 +410,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 			reqLog.Debug("gateway.cc.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 			if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
 				reqLog.Warn("gateway.cc.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
-				h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage)
+				h.chatCompletionsStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
 				return
 			}
 			continue
@@ -421,7 +421,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
-			h.chatCompletionsErrorResponse(c, http.StatusForbidden, "permission_error", groupProbeAuditUnavailableMessage)
+			h.chatCompletionsStreamingAwareError(c, http.StatusForbidden, "permission_error", groupProbeAuditUnavailableMessage, streamStarted)
 			return
 		}
 		if !actor.probeAccountSupported(account) {
@@ -501,9 +501,10 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 		if isPoolRequest {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
+		attemptCtx = compositePoolReasoningEffortContext(attemptCtx, c, schedAPIKey, account, body, false)
 		if account.Platform == service.PlatformGemini {
 			if h.geminiCompatService == nil {
-				h.chatCompletionsErrorResponse(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured")
+				h.chatCompletionsStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured", streamStarted)
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
@@ -512,7 +513,7 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 			result, err = h.geminiCompatService.ForwardAsChatCompletions(attemptCtx, c, account, forwardBody)
 		} else if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
-				h.chatCompletionsErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
+				h.chatCompletionsStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured", streamStarted)
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
@@ -540,13 +541,19 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 			accountReleaseFunc()
 		}
 		if actor.probe == nil && delegated {
-			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, err, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
 		} else if actor.probe == nil && service.GetOpsCyberPolicy(c) != nil {
 			quotaPlatformForCyber := service.QuotaPlatform(c.Request.Context(), apiKey)
 			if isPoolAttempt {
 				quotaPlatformForCyber = service.QuotaPlatform(attemptPolicy.AttemptCtx, apiKey)
 			}
 			h.recordGatewayCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, body, quotaPlatformForCyber, pricingAt, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+		} else if actor.probe == nil && service.GetOpsOpenAISafety(c) != nil {
+			if isUpstreamFailoverError(err) {
+				service.ClearOpsOpenAISafety(c)
+			} else {
+				h.recordGatewayOpenAISafetyIfMarked(c, apiKey, account, reqModel, body)
+			}
 		}
 
 		// 池委派 OpenAI 网关链的结果按 OpenAI 口径入账（见 submitDelegatedOpenAIUsage）。
@@ -607,7 +614,10 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 			}
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
-			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
+			stampForwardRequestedReasoningEffort(
+				result,
+				service.RequestedReasoningEffortFromContextForModels(c.Request.Context(), result.UpstreamModel, result.Model),
+			)
 			channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
 			h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
@@ -638,6 +648,16 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 
 		if err != nil {
 			var failoverErr *service.UpstreamFailoverError
+			if !delegated && service.IsReasoningEffortPolicyDenied(err) {
+				respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
+					if streamStarted {
+						h.handleStreamingAwareError(cc, status, code, message, true)
+					} else {
+						h.chatCompletionsErrorResponse(cc, status, code, message)
+					}
+				})
+				return
+			}
 			if errors.As(err, &failoverErr) {
 				if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
 					h.handleCCFailoverExhausted(c, failoverErr, true)
@@ -708,10 +728,18 @@ func (h *GatewayHandler) chatCompletionsForActor(c *gin.Context, actor gatewayTe
 	}
 }
 
+func (h *GatewayHandler) chatCompletionsStreamingAwareError(c *gin.Context, status int, errType, message string, started bool) {
+	if started && !c.Writer.Written() {
+		h.handleStreamingAwareError(c, status, errType, message, true)
+		return
+	}
+	h.chatCompletionsErrorResponse(c, status, errType, message)
+}
+
 // chatCompletionsErrorResponse writes an error in OpenAI Chat Completions format.
 func (h *GatewayHandler) chatCompletionsErrorResponse(c *gin.Context, status int, errType, message string) {
 	// 排队或上一次委派仅发过心跳，当前准入错误仍须在已提交的流内结束。
-	if c.Writer.Written() && (service.OpenAICompactKeepaliveAdjustedWrittenSize(c) < 0 || gatewayStreamHasOnlyHeartbeats(c)) {
+	if c.Writer.Written() {
 		// 通用顶层 type:error 会被 Ops 读作上游终态，绕开本地错误标记。
 		service.WriteLocalChatCompletionsError(c, status, errType, message)
 		return

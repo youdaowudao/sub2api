@@ -562,7 +562,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 			if actor.probe != nil {
 				actor.probe.trace.BeginForward(account)
 			}
-			writerSizeBeforeForward := c.Writer.Size()
+			writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 			if account.Platform == service.PlatformAntigravity {
 				result, err = h.antigravityGatewayService.ForwardGemini(
 					requestCtx,
@@ -595,9 +595,12 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
 					// 流式内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
-					if c.Writer.Size() != writerSizeBeforeForward {
+					if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 						h.handleFailoverExhausted(c, failoverErr, service.PlatformGemini, true)
 						return
+					}
+					if c.Writer.Written() {
+						streamStarted = true
 					}
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 					switch action {
@@ -961,7 +964,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 					h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 				}
-				cappedBody, changed, policyErr := applyCompositePoolAnthropicReasoningEffortPolicy(schedAPIKey, account, attemptParsedReq.Body.Bytes())
+				cappedBody, changed, policyErr := applyCompositePoolMessagesReasoningEffortPolicy(c, schedAPIKey, account, attemptParsedReq.Body.Bytes())
 				if policyErr != nil {
 					releaseCompositePoolSelection(selection)
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
@@ -1193,6 +1196,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 			if isPoolRequest {
 				requestCtx = compositePoolAttemptContext(requestCtx, account)
 			}
+			requestCtx = compositePoolReasoningEffortContext(requestCtx, c, schedAPIKey, account, body, true)
 			if attemptChannelMapping.Mapped {
 				// 选号按客户端模型，转发按渠道映射后的模型：模型级账号状态按选号模型记录。
 				requestCtx = service.WithGatewaySchedulingModel(requestCtx, reqModel)
@@ -1202,7 +1206,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 			if actor.probe != nil {
 				actor.probe.trace.BeginForward(account)
 			}
-			writerSizeBeforeForward := c.Writer.Size()
+			writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 			if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
 				result, err = h.antigravityGatewayService.Forward(requestCtx, c, account, attemptBody, hasBoundSession)
 			} else if canCrossFamilyDispatch && account.Platform == service.PlatformGemini {
@@ -1242,13 +1246,19 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				accountReleaseFunc()
 			}
 			if actor.probe == nil && delegated {
-				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && delegatedResult == nil, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && delegatedResult == nil, err, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
 			} else if actor.probe == nil && service.GetOpsCyberPolicy(c) != nil {
 				quotaPlatformForCyber := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 				if isPoolAttempt {
 					quotaPlatformForCyber = service.QuotaPlatform(attemptPolicy.AttemptCtx, currentAPIKey)
 				}
 				h.recordGatewayCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && result == nil, attemptBody, quotaPlatformForCyber, pricingAt, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			} else if actor.probe == nil && service.GetOpsOpenAISafety(c) != nil {
+				if isUpstreamFailoverError(err) {
+					service.ClearOpsOpenAISafety(c)
+				} else {
+					h.recordGatewayOpenAISafetyIfMarked(c, currentAPIKey, account, reqModel, attemptBody)
+				}
 			}
 
 			if actor.handleProbeLocalGuard(c, err) {
@@ -1302,7 +1312,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				inboundEndpoint := GetInboundEndpoint(c)
 				upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 
-				stampForwardRequestedReasoningEffort(result, service.NormalizeClaudeOutputEffort(attemptParsedReq.OutputEffort))
+				stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 				if result.ReasoningEffort == nil {
 					result.ReasoningEffort = service.NormalizeClaudeOutputEffort(attemptParsedReq.OutputEffort)
 				}
@@ -1359,10 +1369,16 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 
 			if err != nil {
 				// Beta policy block: return 400 immediately, no failover
+				if !delegated && service.IsReasoningEffortPolicyDenied(err) {
+					respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
+						h.handleStreamingAwareError(cc, status, code, message, streamStarted)
+					})
+					return
+				}
 				var betaBlockedErr *service.BetaBlockedError
 				if errors.As(err, &betaBlockedErr) {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
-					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", betaBlockedErr.Message)
+					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", betaBlockedErr.Message, streamStarted)
 					return
 				}
 
@@ -1441,9 +1457,12 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
 					// 流式内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
-					if c.Writer.Size() != writerSizeBeforeForward {
+					if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 						h.handleFailoverExhausted(c, failoverErr, account.Platform, true)
 						return
+					}
+					if c.Writer.Written() {
+						streamStarted = true
 					}
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 					switch action {
@@ -2300,7 +2319,7 @@ func (h *GatewayHandler) handleStreamingAwareError(c *gin.Context, status int, e
 }
 
 func (h *GatewayHandler) handleStreamingAwareErrorWithCode(c *gin.Context, status int, errType, code, message string, streamStarted bool) {
-	if streamStarted {
+	if streamStarted || c.Writer.Written() {
 		// 响应状态码已固化为 200（ping/部分数据已 flush），错误只能就地以 SSE 帧回传。
 		// 标记本次流内错误，供 ops_error_logger 补记——否则该中间件按 status>=400 采集，
 		// 这类挂在 200 流上的失败（如并发限流回退）不会进错误看板。
@@ -2317,13 +2336,18 @@ func (h *GatewayHandler) handleStreamingAwareErrorWithCode(c *gin.Context, statu
 		// Stream already started, send error as SSE event then close
 		flusher, ok := c.Writer.(http.Flusher)
 		if ok {
-			// SSE 错误事件固定 schema，使用 Quote 直拼可避免额外 Marshal 分配。
+			// SSE 错误事件固定 schema，使用 Quote 直拼可避免额外 Marshal 分配。message 可以是管理员填的文字，
+			// 其中的控制字符 Quote 会写成 \x1b 这类非法 JSON，所以单独编码。
+			var messageJSON strings.Builder
+			encoder := json.NewEncoder(&messageJSON)
+			encoder.SetEscapeHTML(false)
+			_ = encoder.Encode(message)
 			errorCode := ""
 			if code != "" {
 				errorCode = `,"code":` + strconv.Quote(code)
 			}
-			errorEvent := `data: {"type":"error","error":{"type":` + strconv.Quote(errType) + errorCode + `,"message":` + strconv.Quote(message) + `}}` + "\n\n"
-			if _, err := fmt.Fprint(c.Writer, errorEvent); err != nil {
+			errorData := `data: {"type":"error","error":{"type":` + strconv.Quote(errType) + errorCode + `,"message":` + strings.TrimSuffix(messageJSON.String(), "\n") + `}}` + "\n\n"
+			if err := writeErrorEvent(c.Writer, errorData); err != nil {
 				_ = c.Error(err)
 			}
 			flusher.Flush()
@@ -2354,8 +2378,9 @@ func (h *GatewayHandler) ensureForwardErrorResponse(c *gin.Context, streamStarte
 	if c.Writer.Written() {
 		streamStarted = true
 	}
+	sizeBefore := c.Writer.Size()
 	h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed", streamStarted)
-	return true
+	return c.Writer.Size() != sizeBefore
 }
 
 // gatewayForwardErrorAlreadyCommunicated reports whether a Forward implementation
@@ -2372,7 +2397,7 @@ func gatewayForwardErrorAlreadyCommunicated(c *gin.Context, writerSizeBeforeForw
 	if err == nil || c == nil || c.Writer == nil {
 		return false
 	}
-	if c.Writer.Size() == writerSizeBeforeForward {
+	if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) == writerSizeBeforeForward {
 		return false
 	}
 
@@ -2433,6 +2458,10 @@ func (h *GatewayHandler) errorResponse(c *gin.Context, status int, errType, mess
 }
 
 func (h *GatewayHandler) errorResponseWithCode(c *gin.Context, status int, errType, code, message string) {
+	if c.Writer.Written() {
+		h.handleStreamingAwareErrorWithCode(c, status, errType, code, message, true)
+		return
+	}
 	errorObject := gin.H{"type": errType, "message": message}
 	if code != "" {
 		errorObject["code"] = code

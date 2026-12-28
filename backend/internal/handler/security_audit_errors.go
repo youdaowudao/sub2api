@@ -65,6 +65,18 @@ func (h *GatewayHandler) anthropicSecurityAuditError(c *gin.Context, decision *s
 	if decision == nil {
 		return
 	}
+	if service.StopOpenAICompactSSEKeepaliveCommitted(c) || c.Writer.Written() {
+		code := securityAuditErrorCode(decision)
+		errType := code
+		if decision.Legacy == nil || !decision.Legacy.Blocked {
+			errType = "api_error"
+			if decision.Kind == securityaudit.DecisionBlock {
+				errType = "permission_error"
+			}
+		}
+		h.handleStreamingAwareErrorWithCode(c, securityAuditStatus(decision), errType, code, securityAuditMessage(decision), true)
+		return
+	}
 	if decision.Legacy != nil && decision.Legacy.Blocked {
 		h.errorResponse(c, securityAuditStatus(decision), securityAuditErrorCode(decision), securityAuditMessage(decision))
 		return

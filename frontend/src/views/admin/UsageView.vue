@@ -832,6 +832,7 @@ const applyFilters = () => {
   pagination.page = 1
   errorPage.value = 1
   if (activeTab.value === 'errors') void loadErrorRequests()
+  else resetErrorRequests()
   reloadUsageContext()
 }
 const viewSession = (row: AdminUsageLog) => {
@@ -1298,20 +1299,23 @@ watch(() => route.query, (query) => {
   }
 })
 
-async function loadErrorRequests() {
+function resetErrorRequests() {
   errorController?.abort()
+  errorLoading.value = false
   errorMembers.closeGroup(); showErrorDetail.value = false; activeErrorParams.value = null
   errorRows.value = []; errorItems.value = []; errorRecoveryNotice.value = ''; errorRecoveryOutside.value = false
   errorTotal.value = 0; errorTotalRecords.value = 0
   errorListError.value = ''
+}
 
-  if (invalidRange.value) { errorLoading.value = false; errorListError.value = t('admin.usage.recentRange.invalid'); return }
+async function loadErrorRequests() {
+  resetErrorRequests()
+  if (invalidRange.value) { errorListError.value = t('admin.usage.recentRange.invalid'); return }
   const start = new Date(startDate.value + 'T00:00:00')
   const end = new Date(endDate.value + 'T00:00:00')
   if (!preciseWindow.value && (!startDate.value || !endDate.value ||
       formatDateLocalInput(start) !== startDate.value ||
       formatDateLocalInput(end) !== endDate.value || start > end)) {
-    errorLoading.value = false
     errorListError.value = t('admin.ops.records.invalid')
     return
   }

@@ -283,3 +283,31 @@ func TestOpenAIWSHTTPBridgeReleasesIndependentHistoryBeforeForward(t *testing.T)
 		require.Greater(t, diff, -int64(extra/4))
 	})
 }
+
+func TestOpenAIWSHTTPBridgeCompactionHistory(t *testing.T) {
+	const prev = `{"type":"message","role":"user","content":"compaction_trigger"}`
+	const trigger = `{"type":"compaction_trigger"}`
+	const update = `{"type":"configuration_update","reasoning":{"effort":"high"}}`
+	const summary = `{"type":"compaction_summary","encrypted_content":"opaque"}`
+	for _, tc := range []struct {
+		name, output, want string
+	}{
+		{"no_result", "[]", "[" + prev + "]"},
+		{"missing_cipher", `[{"type":"compaction"}]`, `[` + prev + `,{"type":"compaction"}]`},
+		{"summary_and_update", "[" + summary + "," + update + "]", "[" + summary + "," + update + "]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := bridgeHistoryTestFrame("", "compaction_trigger")
+			cmd := `{"type":"response.create","model":"gpt-5.1","store":false,"previous_response_id":"resp_first","input":[` + trigger + `]}`
+			o := runBudgetedBridgeHistory(t, []string{first, cmd, bridgeHistoryTestFrame("resp_compact", "next")},
+				bridgeHistoryTestResponses(bridgeReplayCompleted("resp_first", "[]"), bridgeReplayCompleted("resp_compact", tc.output), bridgeReplayCompleted("resp_next", "[]")),
+				bridgeHistoryTestOptions{budgetBytes: 64 << 20})
+			requireBridgeHistoryCompleted(t, o, "resp_first", "resp_compact", "resp_next")
+			require.Len(t, o.bodies, 3)
+			require.Equal(t, "compaction_trigger", gjson.GetBytes(o.bodies[1], "input.1.type").String())
+			want := strings.TrimSuffix(tc.want, "]") + `,{"type":"message","role":"user","content":"next"}]`
+			require.JSONEq(t, want, gjson.GetBytes(o.bodies[2], "input").Raw)
+			requireBridgeHistoryTestReleased(t, o)
+		})
+	}
+}

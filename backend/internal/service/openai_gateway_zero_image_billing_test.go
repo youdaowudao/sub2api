@@ -54,7 +54,8 @@ func TestCalculateOpenAIRecordUsageCost_ZeroImageBilling(t *testing.T) {
 					Models: []string{model}, BillingMode: testCase.mode,
 					PerRequestPrice: f64p(3), InputPrice: f64p(3e-6), OutputPrice: f64p(15e-6),
 				}
-				cache := resolver.channelService.cache.Load().(*channelCache)
+				cache, ok := resolver.channelService.cache.Load().(*channelCache)
+				require.True(t, ok)
 				cache.pricingByGroupModel[channelModelKey{groupID: groupID, model: model}] = &pricing
 				group := &Group{
 					ID: groupID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,

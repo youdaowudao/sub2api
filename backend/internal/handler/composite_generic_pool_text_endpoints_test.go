@@ -525,17 +525,30 @@ func TestCompositeGenericRefusalGovernanceAndUsage(t *testing.T) {
 				require.NotNil(t, service.GetOpsCyberPolicy(c))
 				require.EqualValues(t, 1, userRepo.updates.Load())
 			} else {
-				require.Never(t, func() bool { return len(moderationRepo.snapshot()) != 0 }, 100*time.Millisecond, 10*time.Millisecond)
+				// Native non-Claude refusals count under the OpenAI policy, without
+				// starting a Claude safeguard session block. The empty mail configuration
+				// proves the threshold notification path without network delivery.
+				require.Eventually(t, func() bool { return mailSettings.reads.Load() > 0 }, 2*time.Second, 10*time.Millisecond)
+				records := moderationRepo.snapshot()
+				require.Len(t, records, 1)
+				risk := records[0]
+				require.Equal(t, service.ContentModerationActionOpenAISafety, risk.Action)
+				require.Equal(t, service.ContentModerationActionOpenAISafety+":refusal", risk.HighestCategory)
+				require.Equal(t, "post_upstream", risk.Mode)
+				require.True(t, risk.Flagged)
+				require.Equal(t, 1, risk.ViolationCount)
+				require.True(t, risk.AutoBanned)
+				require.False(t, risk.EmailSent)
+				require.Equal(t, &key.UserID, risk.UserID)
 				require.Nil(t, service.GetOpsCyberPolicy(c))
 				require.Empty(t, blocked)
 				moderationRepo.mu.Lock()
 				countCalls, emailUpdates := moderationRepo.countCalls, moderationRepo.emailUpdates
 				moderationRepo.mu.Unlock()
-				require.Zero(t, countCalls)
+				require.Equal(t, 1, countCalls)
 				require.Zero(t, emailUpdates)
-				require.Zero(t, userRepo.reads.Load())
-				require.Zero(t, userRepo.updates.Load())
-				require.Zero(t, mailSettings.reads.Load())
+				require.EqualValues(t, 1, userRepo.reads.Load())
+				require.EqualValues(t, 1, userRepo.updates.Load())
 			}
 			logs := h.usageRepo.snapshot()
 			require.Len(t, logs, 1)
@@ -731,9 +744,13 @@ func TestCompositePoolChatReadErrorBeforeOutputMetersOrSwitches(t *testing.T) {
 				for strings.HasPrefix(body, ":\n\n") {
 					body = strings.TrimPrefix(body, ":\n\n")
 				}
-				require.True(t, strings.HasPrefix(body, "data: "), body)
+				const prefix = "event: error\ndata: "
+				require.True(t, strings.HasPrefix(body, prefix), body)
+				require.Equal(t, 1, strings.Count(body, "event: error\n"), body)
+				require.Equal(t, 1, strings.Count(body, "data: "), body)
+				require.Equal(t, 1, strings.Count(body, "\n\n"), body)
 				require.True(t, strings.HasSuffix(body, "\n\n"), body)
-				body = strings.TrimPrefix(body, "data: ")
+				body = strings.TrimPrefix(body, prefix)
 			}
 			require.JSONEq(t, failure, body)
 			require.Equal(t, 1, strings.Count(body, `"error":{`), body)
