@@ -426,6 +426,7 @@ const baseSettingsResponse = {
   custom_menu_items: [],
   custom_endpoints: [],
   frontend_url: "",
+  frontend_url_allowlist: [],
   smtp_host: "",
   smtp_port: 587,
   smtp_username: "",
@@ -656,6 +657,15 @@ async function openUsersTab(wrapper: ReturnType<typeof mountView>) {
   expect(usersTabButton).toBeDefined();
   await usersTabButton?.trigger("click");
   await flushPromises();
+}
+
+function shopFields(wrapper: ReturnType<typeof mountView>) {
+  const fields = wrapper.get('[aria-labelledby="settings-tab-partner"]').findAll("input");
+  return {
+    radios: fields.filter(node => node.attributes("name") === "redeem-shop"),
+    addresses: fields.filter(node => node.attributes("type") === "url"),
+    rates: fields.filter(node => node.attributes("type") === "number"),
+  };
 }
 
 function toggleByLabel(wrapper: ReturnType<typeof mountView>, labelKey: string) {
@@ -1314,24 +1324,115 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
-  it("loads, disables and re-enables the redemption page using the existing settings save", async () => {
+  it("saves either partner shop alone, keeps its rate, and clears both without disabling redemption", async () => {
     const wrapper = mountView();
     await flushPromises();
-    const featuresTab = wrapper.findAll("button").find(node => node.text().includes("admin.settings.tabs.features"));
-    expect(featuresTab).toBeDefined();
-    await featuresTab!.trigger("click");
-    const toggle = toggleByLabel(wrapper, "admin.settings.features.redeemPage.enabled");
+    await wrapper.get("#settings-tab-partner").trigger("click");
+    const { radios, addresses, rates } = shopFields(wrapper);
+    const submit = async () => {
+      await wrapper.get("form").trigger("submit.prevent");
+      await flushPromises();
+      return updateSettings.mock.calls.at(-1)?.[0];
+    };
+    await addresses[0].setValue("https://shop.example.org/shop/A");
+    await rates[0].setValue("1.8");
+    expect((await submit())?.redeem_shops).toEqual({
+      active: 1,
+      first: { url: "https://shop.example.org/shop/A", fee_rate: 1.8 },
+      second: { url: "", fee_rate: 0 },
+    });
+    await addresses[1].setValue("https://shop.example.org/shop/B");
+    await rates[1].setValue("3");
+    expect((await submit())?.redeem_shops).toMatchObject({
+      active: 1, second: { url: "https://shop.example.org/shop/B", fee_rate: 3 },
+    });
+    await radios[1].setValue(true);
+    await addresses[0].setValue("");
+    expect((await submit())?.redeem_shops).toMatchObject({
+      active: 2, second: { url: "https://shop.example.org/shop/B", fee_rate: 3 },
+    });
+    await addresses[1].setValue("");
+    expect(await submit()).toMatchObject({
+      redeem_page_enabled: true,
+      redeem_shops: { first: { url: "" }, second: { url: "" } },
+    });
+  });
+
+  it("rejects invalid shop settings and brings the administrator back to the correct tab", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get("#settings-tab-partner").trigger("click");
+    const { radios, addresses, rates } = shopFields(wrapper);
+    for (const [url, fee, selected] of [
+      ["https://shop.example.org/shop/A", "1.8", 1],
+      ["https://shop.example.org/shop/A", "100", 0],
+      ["https://shop.example.org/shop/A", "-1", 0],
+      ["javascript:alert(1)", "1.8", 0],
+      ["https://person@shop.example.org/shop/A", "1.8", 0],
+    ] as const) {
+      await radios[selected].setValue(true);
+      await addresses[0].setValue(url);
+      await rates[0].setValue(fee);
+      await wrapper.get("#settings-tab-features").trigger("click");
+      await wrapper.get("form").trigger("submit.prevent");
+      await flushPromises();
+      expect(updateSettings).not.toHaveBeenCalled();
+      expect(showError).toHaveBeenLastCalledWith("admin.settings.partner.invalid");
+      expect(wrapper.get("#settings-tab-partner").attributes("aria-selected")).toBe("true");
+      expect((addresses[0].element as HTMLInputElement).value).toBe(url);
+    }
+  });
+
+  it("changes sidebar visibility independently of the selected shop and its rate", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    document.body.appendChild(wrapper.element);
+    await wrapper.get("#settings-tab-features").trigger("click");
+    await flushPromises();
+    const toggle = toggleByLabel(wrapper, "admin.settings.partner.enabled");
+    const panel = wrapper.get('[aria-labelledby="settings-tab-partner"]');
+    expect(panel.attributes("style")).toContain("display: none");
+    expect(wrapper.get('input[name="redeem-shop"]').isVisible()).toBe(false);
+    expect(toggle.isVisible()).toBe(false);
+    await wrapper.get("#settings-tab-partner").trigger("click");
+    await flushPromises();
+    expect(panel.attributes("style") ?? "").not.toContain("display: none");
+    expect(wrapper.get('input[name="redeem-shop"]').isVisible()).toBe(true);
+    expect(toggle.isVisible()).toBe(true);
+    expect(wrapper.get("#settings-tab-partner").attributes("aria-selected")).toBe("true");
+    expect(zhSettings.settings.tabs.partner).toBe("分站设置");
+    expect(zhSettings.settings.partner.shops).toBe("主站店铺");
     expect((toggle.element as HTMLInputElement).checked).toBe(true);
+    // Another tab may configure the shops after this page was loaded.
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.calls.at(-1)?.[0]).not.toHaveProperty("redeem_shops");
+    const { addresses, rates, radios } = shopFields(wrapper);
+    await addresses[0].setValue("https://shop.example.org/product/A");
+    await rates[0].setValue("1.8");
+    await addresses[1].setValue("https://shop.example.org/product/B");
+    await rates[1].setValue("3");
+    await radios[1].setValue(true);
     await toggle.setValue(false);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
-    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: false }));
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      redeem_page_enabled: false,
+      redeem_shops: {
+        active: 2,
+        first: { url: "https://shop.example.org/product/A", fee_rate: 1.8 },
+        second: { url: "https://shop.example.org/product/B", fee_rate: 3 },
+      },
+    }));
     expect(fetchPublicSettings).toHaveBeenCalledWith(true);
     expect((toggle.element as HTMLInputElement).checked).toBe(false);
     await toggle.setValue(true);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: true }));
+    expect(updateSettings.mock.calls.at(-1)?.[0]).not.toHaveProperty("redeem_shops");
+    wrapper.element.remove();
+    wrapper.unmount();
   });
 
   it.each([true, false])("keeps compact home value %s without a visible switch", async (enabled) => {
@@ -1818,6 +1919,56 @@ describe("admin SettingsView payment visible method controls", () => {
     );
   });
 
+  it("loads, validates, and saves frontend_url_allowlist under password reset settings", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      email_verify_enabled: true,
+      password_reset_enabled: true,
+      frontend_url: "https://main.example.com",
+      frontend_url_allowlist: [
+        "https://mirror.example.com",
+        "https://alt.example.com/portal",
+      ],
+    });
+    const wrapper = mountView();
+
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    const textarea = wrapper.get('[data-testid="frontend-url-allowlist-input"]');
+    expect((textarea.element as HTMLTextAreaElement).value).toBe(
+      "https://mirror.example.com\nhttps://alt.example.com/portal",
+    );
+
+    // Invalid entry blocks submit and surfaces an error
+    showError.mockClear();
+    updateSettings.mockClear();
+    await textarea.setValue("https://mirror.example.com\nhttps://user:pass@evil.example.com");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(showError).toHaveBeenCalledTimes(1);
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    // Valid entries trim trailing slashes, skip blank lines, and deduplicate
+    showError.mockClear();
+    await textarea.setValue(
+      "  https://mirror.example.com/ \n\nhttps://mirror.example.com\nhttps://new.example.com:8443/sub/\n",
+    );
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(showError).not.toHaveBeenCalled();
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        frontend_url: "https://main.example.com",
+        frontend_url_allowlist: [
+          "https://mirror.example.com",
+          "https://new.example.com:8443/sub",
+        ],
+      }),
+    );
+  });
+
   it("loads, edits, and saves recharge bonus tiers and the notice", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,
@@ -1961,12 +2112,14 @@ describe("admin SettingsView payment visible method controls", () => {
     const frontendUrl = "admin.settings.registration.frontendUrl";
     expect(wrapper.text()).toContain(smtpTitle);
     expect(wrapper.text()).toContain("admin.settings.testEmail.title");
-    expect(wrapper.text()).not.toContain(frontendUrl);
+    expect(wrapper.findAll(`input[placeholder="${frontendUrl}Placeholder"]`)).toHaveLength(1);
+    expect(wrapper.find('[data-testid="frontend-url-allowlist-input"]').exists()).toBe(false);
 
     await toggleByLabel(wrapper, "admin.settings.registration.passwordReset").setValue(true);
     expect(wrapper.text()).toContain(smtpTitle);
     expect(wrapper.text()).toContain("admin.settings.testEmail.title");
-    expect(wrapper.text()).toContain(frontendUrl);
+    expect(wrapper.findAll(`input[placeholder="${frontendUrl}Placeholder"]`)).toHaveLength(1);
+    expect(wrapper.find('[data-testid="frontend-url-allowlist-input"]').exists()).toBe(true);
 
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();

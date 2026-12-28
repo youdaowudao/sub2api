@@ -32,6 +32,12 @@ export function groupPlazaPlatform(group: GroupWithCategory): string {
   return category === 'openai' || category === 'anthropic' || category === 'gemini' ? category : group.platform
 }
 
+// 广场仅在筛选和排序时合并国产、画图分组。徽标与价格表仍使用平台配色。
+export function plazaCategory(group: GroupWithCategory): string {
+  const category = groupCategory(group)
+  return category === 'other' ? group.platform : category
+}
+
 export function supportsDSH(group?: GroupWithCategory | null): boolean {
   return group?.display_category === 'domestic' && platformUsesGateway(group.platform, 'openai')
 }

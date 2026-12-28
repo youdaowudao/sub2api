@@ -1635,6 +1635,33 @@
                 </div>
                 <Toggle v-model="form.password_reset_enabled" />
               </div>
+              <div
+                v-if="form.password_reset_enabled"
+                class="border-t border-gray-100 pt-4 dark:border-dark-700"
+              >
+                <label
+                  class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
+                >
+                  {{ t("admin.settings.registration.frontendUrlAllowlist") }}
+                </label>
+                <textarea
+                  v-model="frontendUrlAllowlistInput"
+                  rows="3"
+                  class="input font-mono text-sm"
+                  data-testid="frontend-url-allowlist-input"
+                  :placeholder="
+                    t(
+                      'admin.settings.registration.frontendUrlAllowlistPlaceholder',
+                    )
+                  "
+                />
+                <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{
+                    t("admin.settings.registration.frontendUrlAllowlistHint")
+                  }}
+                </p>
+              </div>
+
               <!-- TOTP 2FA -->
               <div
                 class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700"
@@ -7721,17 +7748,6 @@
                 />
               </div>
             </div>
-            <div class="flex items-center justify-between gap-4">
-              <div>
-                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
-                  {{ t('admin.settings.features.redeemPage.enabled') }}
-                </label>
-                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                  {{ t('admin.settings.features.redeemPage.enabledHint') }}
-                </p>
-              </div>
-              <Toggle v-model="form.redeem_page_enabled" />
-            </div>
           </div>
         </div>
 
@@ -8295,7 +8311,31 @@
           </div>
         </div>
 
-        <!-- Tab: Email -->
+        <div v-show="activeTab === 'partner'" role="tabpanel" aria-labelledby="settings-tab-partner">
+          <section class="card" aria-labelledby="main-redeem-shops">
+            <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+              <h2 id="main-redeem-shops" class="text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t('admin.settings.partner.shops') }}
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t('admin.settings.partner.hint') }}
+              </p>
+            </div>
+            <RedeemShopSettings v-model="form.redeem_shops" />
+            <div class="flex items-center justify-between gap-4 border-t border-gray-100 px-6 py-5 dark:border-dark-700">
+              <div>
+                <label id="main-redeem-menu-label" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.settings.partner.enabled') }}
+                </label>
+                <p id="main-redeem-menu-hint" class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.partner.enabledHint') }}
+                </p>
+              </div>
+              <Toggle v-model="form.redeem_page_enabled" aria-labelledby="main-redeem-menu-label" aria-describedby="main-redeem-menu-hint" />
+            </div>
+          </section>
+        </div>
+
         <!-- Tab: Payment -->
         <div v-show="activeTab === 'payment'" class="space-y-6">
           <!-- Payment System Settings -->
@@ -9320,7 +9360,7 @@
         </div>
 
         <!-- Save dock — sticky so long tabs never require scrolling to the end -->
-        <div v-show="activeTab !== 'backup'" class="settings-save-dock">
+        <div v-show="activeTab !== 'backup'" class="settings-save-dock" :class="{ 'max-md:!static': activeTab === 'partner' }">
           <button
             type="submit"
             :disabled="saving || loadFailed"
@@ -9420,6 +9460,7 @@ import {
 import type {
   AuthSourceDefaultsState,
   AuthSourceType,
+  RedeemShops,
   SystemSettings,
   WSIngressConfigView,
   BodyFixView,
@@ -9459,6 +9500,7 @@ import PaymentProviderList from "@/components/payment/PaymentProviderList.vue";
 import PaymentProviderDialog from "@/components/payment/PaymentProviderDialog.vue";
 import GroupBadge from "@/components/common/GroupBadge.vue";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
+import RedeemShopSettings from "./RedeemShopSettings.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import WSIngressSettingsCard from "@/components/admin/settings/WSIngressSettingsCard.vue";
 import RequestBodyFixesCard from "@/components/admin/settings/RequestBodyFixesCard.vue";
@@ -9561,12 +9603,17 @@ type SettingsTab =
   | "users"
   | "gateway"
   | "payment"
+  | "partner"
   | "email"
   | "backup";
 const settingsRoute = useRoute();
-const activeTab = ref<SettingsTab>(settingsRoute?.query?.tab === "security" ? "security" : "general");
+const initialTab = settingsRoute?.query?.tab;
+const activeTab = ref<SettingsTab>(
+  initialTab === "security" || initialTab === "partner" ? initialTab : "general",
+);
 const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
+  { key: "partner" as SettingsTab, icon: "globe" as const },
   { key: "agreement" as SettingsTab, icon: "document" as const },
   { key: "features" as SettingsTab, icon: "bolt" as const },
   { key: "diagnostics" as SettingsTab, icon: "search" as const },
@@ -9673,6 +9720,7 @@ const registrationEmailSuffixWhitelistTags = ref<string[]>([]);
 const registrationEmailSuffixWhitelistDraft = ref("");
 const forwardedClientIpHeaderDraft = ref("");
 const tablePageSizeOptionsInput = ref("10, 20, 50, 100");
+const frontendUrlAllowlistInput = ref("");
 
 // Admin API Key 状态
 const adminApiKeyLoading = ref(true);
@@ -10231,12 +10279,14 @@ interface DefaultSubscriptionGroupOption {
 
 type SettingsForm = Omit<
   SystemSettings,
+  | "redeem_shops"
   | "cache_hit_rate_default_range"
   | "wechat_connect_open_enabled"
   | "wechat_connect_mp_enabled"
   | "wechat_connect_mobile_enabled"
   | "openai_oauth_scheduling_rate_multiplier"
 > & {
+  redeem_shops: RedeemShops;
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
   registration_overseas_verify_enabled: boolean;
   registration_overseas_email_verify_enabled: boolean;
@@ -10411,6 +10461,7 @@ const form = reactive<SettingsForm>({
     description: string;
   }>,
   frontend_url: "",
+  frontend_url_allowlist: [],
   smtp_host: "",
   smtp_port: 587,
   smtp_username: "",
@@ -10625,6 +10676,11 @@ const form = reactive<SettingsForm>({
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
   subscription_enabled: true,
   redeem_page_enabled: true,
+  redeem_shops: {
+    active: 1,
+    first: { url: "", fee_rate: 0 },
+    second: { url: "", fee_rate: 0 },
+  },
   // Model Plaza feature switches + description
   model_plaza_enabled: false,
   model_plaza_require_auth: false,
@@ -11048,6 +11104,18 @@ async function saveWebSearchConfig(): Promise<boolean> {
 
 const savedQuickImportGPTGroupIds = ref<number[]>([]);
 const savedQuickImportTextModelId = ref("");
+// A stale tab saving an unrelated option must not switch the active shop.
+let savedRedeemShops = JSON.stringify(form.redeem_shops);
+
+function syncRedeemShops(shops?: RedeemShops) {
+  if (!shops) return;
+  form.redeem_shops = {
+    active: shops.active || 1,
+    first: { ...shops.first },
+    second: { ...shops.second },
+  };
+  savedRedeemShops = JSON.stringify(form.redeem_shops);
+}
 const savedUserAccountBlockDuration = ref(DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS);
 const autoConnectGroupFields = computed(() => [
   { key: "auto_connect_codex_group_id", label: "Codex", platform: "openai", testId: "auto-connect-codex-group" },
@@ -11353,6 +11421,67 @@ function handleForwardedClientIpHeaderPaste(event: ClipboardEvent) {
   if (error) {
     showForwardedClientIpHeaderError(error);
   }
+}
+
+function formatFrontendUrlAllowlist(urls: string[] | null | undefined): string {
+  if (!Array.isArray(urls)) {
+    return "";
+  }
+  return urls
+    .map((entry) => String(entry || "").trim())
+    .filter((entry) => entry.length > 0)
+    .join("\n");
+}
+
+function parseFrontendUrlAllowlist(
+  raw: string,
+): { urls: string[]; invalidEntry: string | null } {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      continue;
+    }
+    if (trimmed.includes("#") || trimmed.includes("?") || /\s/.test(trimmed)) {
+      return { urls: [], invalidEntry: trimmed };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return { urls: [], invalidEntry: trimmed };
+    }
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      !parsed.hostname
+    ) {
+      return { urls: [], invalidEntry: trimmed };
+    }
+    const schemeSepIdx = trimmed.indexOf("://");
+    const afterScheme =
+      schemeSepIdx >= 0 ? trimmed.slice(schemeSepIdx + 3) : "";
+    const authority = afterScheme.split(/[/?#]/)[0] || "";
+    if (
+      !authority ||
+      authority.includes("@") ||
+      authority.includes("*") ||
+      authority.includes("%") ||
+      authority.endsWith(":") ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      parsed.search !== "" ||
+      parsed.hash !== ""
+    ) {
+      return { urls: [], invalidEntry: trimmed };
+    }
+    const normalized = trimmed.replace(/\/+$/, "");
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      urls.push(normalized);
+    }
+  }
+  return { urls, invalidEntry: null };
 }
 
 // Quota notify email helpers
@@ -11746,6 +11875,7 @@ async function loadSettings() {
     }
     savedQuickImportGPTGroupIds.value = [...(settings.quick_import_gpt_group_ids ?? [])];
     form.quick_import_gpt_group_ids = [...savedQuickImportGPTGroupIds.value];
+    syncRedeemShops(settings.redeem_shops);
     savedQuickImportTextModelId.value = settings.quick_import_text_model_id ?? "";
     form.quick_import_text_model_id = savedQuickImportTextModelId.value;
     savedUserAccountBlockDuration.value = settings.user_account_block_duration_hours ?? DEFAULT_USER_ACCOUNT_BLOCK_DURATION_HOURS;
@@ -11758,6 +11888,7 @@ async function loadSettings() {
     if (form.partner_policy) form.partner_policy.settlement_hours ??= 24;
     partnerWasEnabled.value = settings.partner_policy?.enabled === true;
     for (const [key, value] of Object.entries(settings)) {
+      if (key === "redeem_shops") continue;
       if (key === "ws_ingress_config" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||
           key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled" ||
           key === "openai_stream_diagnostics_until" || key === "openai_stream_diagnostics_server_time") continue;
@@ -11836,6 +11967,12 @@ async function loadSettings() {
       settings.forwarded_client_ip_headers,
     );
     forwardedClientIpHeaderDraft.value = "";
+    form.frontend_url_allowlist = Array.isArray(settings.frontend_url_allowlist)
+      ? [...settings.frontend_url_allowlist]
+      : [];
+    frontendUrlAllowlistInput.value = formatFrontendUrlAllowlist(
+      form.frontend_url_allowlist,
+    );
     tablePageSizeOptionsInput.value = formatTablePageSizeOptions(
       Array.isArray(settings.table_page_size_options)
         ? settings.table_page_size_options
@@ -12029,10 +12166,27 @@ const siteBillingModeHint = computed(() =>
   t(`admin.settings.features.siteBillingMode.hints.${SITE_BILLING_MODE_I18N_KEYS[siteBillingMode.value]}`),
 );
 
+function isShopURL(value: string) {
+  try {
+    const url = new URL(value);
+    return /^https?:\/\//i.test(value) && !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 async function saveSettings() {
   if (loading.value || loadFailed.value || checkinToggleSaving.value) return;
   saving.value = true;
   try {
+    const { first, second, active } = form.redeem_shops;
+    if ([first, second].some(shop => !Number.isFinite(shop.fee_rate) || shop.fee_rate < 0 || shop.fee_rate >= 100 ||
+        (shop.url && !isShopURL(shop.url))) ||
+        ((first.url || second.url) && !(active === 2 ? second : first).url)) {
+      selectSettingsTab("partner");
+      appStore.showError(t("admin.settings.partner.invalid"));
+      return;
+    }
     const changedAutoConnectGroups = Object.fromEntries(autoConnectGroupFields.value.flatMap(({ key }) =>
       form[key] !== savedAutoConnectGroupIds[key] ? [[key, form[key]]] : []
     ));
@@ -12173,6 +12327,18 @@ async function saveSettings() {
     // Optional URL fields: auto-clear invalid values so they don't cause backend 400 errors
     if (!isValidHttpUrl(form.frontend_url)) form.frontend_url = "";
     if (!isValidHttpUrl(form.doc_url)) form.doc_url = "";
+    const parsedFrontendUrlAllowlist = parseFrontendUrlAllowlist(
+      frontendUrlAllowlistInput.value,
+    );
+    if (parsedFrontendUrlAllowlist.invalidEntry) {
+      appStore.showError(
+        t("admin.settings.registration.frontendUrlAllowlistInvalid", {
+          url: parsedFrontendUrlAllowlist.invalidEntry,
+        }),
+      );
+      return;
+    }
+    form.frontend_url_allowlist = parsedFrontendUrlAllowlist.urls;
     syncWeChatConnectMode();
     const wechatStoredMode = deriveWeChatConnectStoredMode(
       form.wechat_connect_open_enabled,
@@ -12262,6 +12428,7 @@ async function saveSettings() {
       custom_menu_items: form.custom_menu_items,
       custom_endpoints: form.custom_endpoints,
       frontend_url: form.frontend_url,
+      frontend_url_allowlist: form.frontend_url_allowlist,
       smtp_host: form.smtp_host,
       smtp_port: form.smtp_port,
       smtp_username: form.smtp_username,
@@ -12545,6 +12712,9 @@ async function saveSettings() {
       // Subscription feature switch
       subscription_enabled: form.subscription_enabled,
       redeem_page_enabled: form.redeem_page_enabled,
+      ...(JSON.stringify(form.redeem_shops) !== savedRedeemShops
+        ? { redeem_shops: form.redeem_shops }
+        : {}),
       // Model Plaza feature switches + description
       model_plaza_enabled: form.model_plaza_enabled,
       model_plaza_require_auth: form.model_plaza_require_auth,
@@ -12631,6 +12801,7 @@ async function saveSettings() {
       savedQuickImportGPTGroupIds.value = [...updated.quick_import_gpt_group_ids];
       form.quick_import_gpt_group_ids = [...updated.quick_import_gpt_group_ids];
     }
+    syncRedeemShops(updated.redeem_shops);
     if (updated.quick_import_text_model_id !== undefined) {
       savedQuickImportTextModelId.value = updated.quick_import_text_model_id;
       form.quick_import_text_model_id = updated.quick_import_text_model_id;
@@ -12640,6 +12811,7 @@ async function saveSettings() {
     form.partner_policy = updated.partner_policy ?? form.partner_policy;
     partnerWasEnabled.value = updated.partner_policy?.enabled === true;
     for (const [key, value] of Object.entries(updated)) {
+      if (key === "redeem_shops") continue;
       if (key === "ws_ingress_config" || key === "openai_fast_policy_settings" || key === "checkin" || key === "captcha_scene_policy" || key === "captcha_scene_policy_invalid" ||
           key === "openai_native_tpm_stream_recovery_enabled" || key === "openai_responses_history_failover_enabled" ||
           key === "openai_stream_diagnostics_until" || key === "openai_stream_diagnostics_server_time") continue;
@@ -12666,6 +12838,12 @@ async function saveSettings() {
       updated.forwarded_client_ip_headers,
     );
     forwardedClientIpHeaderDraft.value = "";
+    form.frontend_url_allowlist = Array.isArray(updated.frontend_url_allowlist)
+      ? [...updated.frontend_url_allowlist]
+      : [];
+    frontendUrlAllowlistInput.value = formatFrontendUrlAllowlist(
+      form.frontend_url_allowlist,
+    );
     tablePageSizeOptionsInput.value = formatTablePageSizeOptions(
       Array.isArray(updated.table_page_size_options)
         ? updated.table_page_size_options
@@ -14160,11 +14338,11 @@ watch(
 
 @media (min-width: 768px) {
   .settings-tabs {
-    @apply min-w-full;
+    @apply min-w-full gap-0;
   }
 
   .settings-tab {
-    @apply min-w-0 flex-1 basis-0 overflow-hidden px-2 text-[13px];
+    @apply min-w-max flex-auto gap-1 px-1 text-[13px];
   }
 
   .settings-tab-icon {

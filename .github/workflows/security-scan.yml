@@ -1,7 +1,9 @@
 name: Security Scan
 
 on:
-  # 完整验收时手动启动，另保留默认分支的每周扫描。
+  # dev 推送必须触发安全扫描，frontend-security 是主线必需检查。
+  push:
+    branches: [dev]
   workflow_dispatch:
   schedule:
     - cron: '0 3 * * 1'

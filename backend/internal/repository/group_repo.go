@@ -774,13 +774,12 @@ func (r *groupRepository) ListActiveForAssistant(ctx context.Context, customerID
 	return r.listActive(ctx, customerID)
 }
 
-func (r *groupRepository) listActive(ctx context.Context, customerID int64) ([]service.Group, error) {
+func (r *groupRepository) ListActiveForPlaza(ctx context.Context) ([]service.Group, error) {
 	groups, err := withPartnerOffer(ctx, withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.StatusEQ(service.StatusActive)).Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)))).All(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	groupIDs := make([]int64, 0, len(groups))
 	outGroups := make([]service.Group, 0, len(groups))
 	for i := range groups {
 		g, err := customerPartnerGroup(ctx, groups[i])
@@ -792,9 +791,16 @@ func (r *groupRepository) listActive(ctx context.Context, customerID int64) ([]s
 		}
 		captureVideoQuoteGroup(ctx, groups[i], g)
 		outGroups = append(outGroups, *g)
-		groupIDs = append(groupIDs, g.ID)
 	}
 
+	return outGroups, nil
+}
+
+func (r *groupRepository) listActive(ctx context.Context, customerID int64) ([]service.Group, error) {
+	outGroups, err := r.ListActiveForPlaza(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if service.PartnerSiteID(ctx) > 0 || len(outGroups) == 0 {
 		return outGroups, nil
 	}
@@ -810,6 +816,10 @@ func (r *groupRepository) listActive(ctx context.Context, customerID int64) ([]s
 			}
 		}
 		return outGroups, nil
+	}
+	groupIDs := make([]int64, 0, len(outGroups))
+	for i := range outGroups {
+		groupIDs = append(groupIDs, outGroups[i].ID)
 	}
 	counts, err := r.loadAccountCounts(ctx, groupIDs)
 	if err == nil {

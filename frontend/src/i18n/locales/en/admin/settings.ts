@@ -111,6 +111,17 @@ export default {
         email: 'Email',
         backup: 'Backup',
         payment: 'Payment',
+        partner: 'Partner sites',
+      },
+      partner: {
+        enabled: 'Show “Use a code” in the main site sidebar',
+        enabledHint: 'Hiding this link keeps /redeem, purchases, redemptions and history available.',
+        shops: 'Main site shops',
+        shop: 'Shop {n}',
+        shopURL: 'Shop URL',
+        rate: 'Collection fee (%)',
+        hint: 'Select the shop customers will see. You can leave Shop 2 empty. Each shop has its own rate. Enter 1.8 for 1.8%.',
+        invalid: 'Select a shop with a public URL and check both addresses. Rates must be at least 0% and below 100%.',
       },
       diagnostics: {
         title: 'Temporary diagnostics',
@@ -159,10 +170,6 @@ export default {
           configureLink: 'Configure model pricing in Channel Management > Channel Pricing',
           enabled: 'Enable Available Channels',
           enabledHint: 'When off, the sidebar entry is hidden and the endpoint returns an empty list.',
-        },
-        redeemPage: {
-          enabled: 'Enable redemption page',
-          enabledHint: 'When disabled, the Redeem sidebar entry is hidden and direct visits return to the dashboard. Admin code management, redemption APIs and history are unaffected.',
         },
         siteBillingMode: {
           title: 'Site Billing Mode',
@@ -391,6 +398,10 @@ export default {
         frontendUrl: 'Website URL',
         frontendUrlPlaceholder: 'https://example.com',
         frontendUrlHint: 'Website address used for reset emails and login redirects. Keep existing links working when updating this address.',
+        frontendUrlAllowlist: 'Additional Frontend URLs (Allowlist)',
+        frontendUrlAllowlistPlaceholder: 'https://mirror.example.com\nhttps://alt.example.com',
+        frontendUrlAllowlistHint: 'Optional, one http(s) URL per line. When a password reset request Origin matches an allowlisted entry, that configured URL is used instead of the default Frontend URL.',
+        frontendUrlAllowlistInvalid: 'Invalid frontend allowlist URL: {url}. Use an absolute http(s) URL without userinfo, query string, or fragment.',
         totp: 'Two-Factor Authentication (2FA)',
         totpHint: 'Allow users to use authenticator apps like Google Authenticator',
         totpKeyNotConfigured:

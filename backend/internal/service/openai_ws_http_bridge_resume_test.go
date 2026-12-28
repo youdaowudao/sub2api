@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -536,4 +538,81 @@ func TestOpenAIWSHTTPBridgeDelegatedSessionCompactionDoesNotReplayOldWindowHisto
 	require.Contains(t, string(upstream.bodies[3]), "compacted-summary")
 	require.Contains(t, string(upstream.bodies[3]), "after-compaction")
 	require.Equal(t, scopedWindow1, gjson.Get(gjson.GetBytes(upstream.bodies[3], "client_metadata.x-codex-turn-metadata").String(), "window_id").String())
+}
+
+func TestOpenAIWSHTTPBridgeCompactionContinuation(t *testing.T) {
+	for _, budgetBytes := range []int64{0, 64 << 20} {
+		t.Run(fmt.Sprintf("budget_%d", budgetBytes), func(t *testing.T) {
+			budget := pkghttputil.NewBodyMemoryBudget(budgetBytes)
+			testBridgeCompactionContinuation(t, budget)
+			require.Zero(t, budget.Snapshot().Used)
+			require.Zero(t, budget.Snapshot().WSUsed)
+		})
+	}
+}
+
+func testBridgeCompactionContinuation(t *testing.T, budget *pkghttputil.BodyMemoryBudget) {
+	const compacted = `{"type":"compaction","id":"cmp_1","encrypted_content":"opaque"}`
+	const update = `{"type":"configuration_update","reasoning":{"effort":"high"}}`
+	const next = `{"type":"message","role":"user","content":"next"}`
+	const trigger = `{"type":"compaction_trigger"}`
+	responses := bridgeHistoryTestResponses(
+		bridgeReplayCompleted("resp_first", "[]"),
+		bridgeReplayCompleted("resp_compact", "["+compacted+","+update+"]"),
+		bridgeReplayCompleted("resp_next", "[]"),
+	)
+	responses = append(responses, &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": []string{"60"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"type":"usage_limit_reached","message":"rate limited"}}`))})
+	upstream := &httpUpstreamRecorder{responses: responses}
+	cfg := newWSFailLoudTestConfig()
+	cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+	svc := &OpenAIGatewayService{
+		cfg: cfg, httpUpstream: upstream, cache: &stubGatewayCache{},
+		openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector(),
+	}
+	account := &Account{
+		ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
+		Schedulable: true, Concurrency: 1, Credentials: map[string]any{"access_token": "test-token"},
+		Extra: map[string]any{
+			"openai_oauth_responses_websockets_v2_enabled": true,
+			"openai_oauth_responses_websockets_v2_mode":    OpenAIWSIngressModeHTTPBridge,
+		},
+	}
+	server, done := startWSIngressTestServer(t, svc, account, budget)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+	defer func() { _ = client.CloseNow() }()
+
+	send := func(parent, input string) {
+		t.Helper()
+		frame := fmt.Sprintf(`{"type":"response.create","model":"gpt-5.1","store":false,"previous_response_id":%q,"input":[%s]}`, parent, input)
+		require.NoError(t, client.Write(ctx, websocket.MessageText, []byte(frame)))
+	}
+	for _, turn := range []struct{ parent, input, id string }{
+		{"", `{"type":"message","role":"user","content":"first"}`, "resp_first"},
+		{"resp_first", trigger, "resp_compact"},
+		{"resp_compact", next, "resp_next"},
+	} {
+		send(turn.parent, turn.input)
+		_, event, err := client.Read(ctx)
+		require.NoError(t, err)
+		require.Equal(t, turn.id, gjson.GetBytes(event, "response.id").String())
+	}
+	// A fresh compaction must still work, including a retry on another account.
+	send("resp_next", trigger)
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		t.Fatal("waiting for bridge failover")
+	}
+	require.Len(t, upstream.bodies, 4)
+	require.Equal(t, "compaction_trigger", gjson.GetBytes(upstream.bodies[1], "input.1.type").String())
+	require.JSONEq(t, "["+compacted+","+update+","+next+"]", gjson.GetBytes(upstream.bodies[2], "input").Raw)
+	retry, owner, ok := TakeOpenAIWSCurrentTurnRetryBody(err)
+	defer owner.Drop()
+	require.True(t, ok, "expected retry payload, got %v", err)
+	for _, body := range [][]byte{upstream.bodies[3], retry} {
+		require.JSONEq(t, "["+compacted+","+update+","+next+","+trigger+"]", gjson.GetBytes(body, "input").Raw)
+	}
 }

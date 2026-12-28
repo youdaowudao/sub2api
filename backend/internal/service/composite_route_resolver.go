@@ -57,6 +57,10 @@ func (r *CompositeRouteResolver) ListExactPublicModels(ctx context.Context, grou
 	if err != nil {
 		return nil, err
 	}
+	return exactPublicRouteModels(routes, endpoint, includeSystemOne), nil
+}
+
+func exactPublicRouteModels(routes []CompositeModelRoute, endpoint string, includeSystemOne bool) []string {
 	models := make([]string, 0, len(routes))
 	for _, route := range routes {
 		if route.Enabled && route.MatchType == CompositeRouteMatchExact &&
@@ -69,7 +73,7 @@ func (r *CompositeRouteResolver) ListExactPublicModels(ctx context.Context, grou
 	if !includeSystemOne {
 		models = filterSystemOneRouteModels(routes, models, endpoint)
 	}
-	return models, nil
+	return models
 }
 
 func (r *CompositeRouteResolver) FilterCodexModels(ctx context.Context, groupID int64, models []string) ([]string, error) {

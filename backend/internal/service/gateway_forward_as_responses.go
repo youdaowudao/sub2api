@@ -364,15 +364,29 @@ func liftResponsesAdditionalTools(requestBody map[string]any) (bool, error) {
 // ExtractResponsesReasoningEffortFromBody reads Responses API reasoning.effort
 // and normalizes it for usage logging.
 func ExtractResponsesReasoningEffortFromBody(body []byte, modelCandidates ...string) *string {
-	raw := strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
-	if raw == "" {
-		return nil
-	}
 	model := firstNonEmpty(modelCandidates...)
 	if model == "" {
 		model = strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	}
-	normalized := normalizeOpenAIReasoningEffortForModel(raw, model)
+	if _, inputEffort := latestResponsesInputEffort(body, recognizedResponsesEffort(model)); inputEffort != "" {
+		normalized := normalizeOpenAIUsageReasoningEffort(inputEffort, model)
+		if normalized == "" {
+			return nil
+		}
+		return &normalized
+	}
+	if hasGPT63ModelCandidate(model) && hasResponsesExperimentalPersistent(body) {
+		value := ReasoningEffortPersistent
+		return &value
+	}
+	raw := strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
+	if raw == "" {
+		raw = strings.TrimSpace(gjson.GetBytes(body, "reasoning_effort").String())
+	}
+	if raw == "" {
+		return nil
+	}
+	normalized := normalizeOpenAIUsageReasoningEffort(raw, model)
 	if normalized == "" {
 		return nil
 	}
@@ -894,6 +908,9 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	}
 
 	flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processEvent)
+	if stream.upstreamErrPayload != "" {
+		MarkClaudeSafeguardErrorForAccount(c, account, http.StatusOK, []byte(stream.upstreamErrPayload), &usage, genericAnthropicRiskModel(c, mappedModel, originalModel))
+	}
 	return finalizeStream()
 }
 

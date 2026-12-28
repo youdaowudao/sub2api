@@ -111,6 +111,17 @@ export default {
         email: '邮件设置',
         backup: '数据备份',
         payment: '支付设置',
+        partner: '分站设置',
+      },
+      partner: {
+        enabled: '在主站侧栏显示「使用兑换码」',
+        enabledHint: '隐藏后仍可通过 /redeem 打开页面。店铺、兑换和记录照常可用。',
+        shops: '主站店铺',
+        shop: '店铺 {n}',
+        shopURL: '店铺网址',
+        rate: '代收费率 (%)',
+        hint: '选择一家展示给客户。可只填店铺 1。代收费率按店铺保存，例如 1.8 表示 1.8%。',
+        invalid: '请填写公开店铺网址，选中有地址的店铺，并检查费率是否在 0% 到 100% 之间（不含 100%）。',
       },
       diagnostics: {
         title: '临时排查',
@@ -159,10 +170,6 @@ export default {
           configureLink: '前往 渠道管理 > 渠道定价 配置模型价格',
           enabled: '启用可用渠道',
           enabledHint: '关闭后用户端侧边栏入口隐藏，接口返回空数组。',
-        },
-        redeemPage: {
-          enabled: '启用兑换页面',
-          enabledHint: '关闭后用户侧栏隐藏「兑换」，直接访问兑换页面会返回首页。管理员兑换码管理、兑换接口及历史记录不受影响。',
         },
         siteBillingMode: {
           title: '站点类型',
@@ -391,6 +398,10 @@ export default {
         frontendUrl: '网站地址',
         frontendUrlPlaceholder: 'https://example.com',
         frontendUrlHint: '填写客户打开网站的网址。密码重置邮件和登录回跳都要用到。',
+        frontendUrlAllowlist: '允许的前端地址白名单（多域名）',
+        frontendUrlAllowlistPlaceholder: 'https://mirror.example.com\nhttps://alt.example.com',
+        frontendUrlAllowlistHint: '可选，每行填写一个 http(s) URL。忘记密码请求的 Origin 精确匹配白名单中的某一项时，将使用该项配置地址生成重置链接，否则回退到默认前端地址。',
+        frontendUrlAllowlistInvalid: '无效的前端白名单地址：{url}。请填写不含认证信息、查询参数和锚点的完整 http(s) URL。',
         totp: '双因素认证 (2FA)',
         totpHint: '允许用户使用 Google Authenticator 等应用进行二次验证',
         totpKeyNotConfigured:

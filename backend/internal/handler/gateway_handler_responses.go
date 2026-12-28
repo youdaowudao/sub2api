@@ -330,8 +330,8 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		// 续链只能由 OpenAI 兼容族归属账号服务（路由层已把这类请求收窄后交 OpenAI
 		// handler）；到达这里说明候选池无法承接，明确拒绝而不是静默丢弃上下文。
 		if strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != "" {
-			h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error",
-				"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id")
+			h.responsesStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
+				"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id", streamStarted)
 			return
 		}
 		// 委派 OpenAI 网关链创建的响应须记录下游归属，后续续链经 OpenAI handler 校验租户。
@@ -440,8 +440,8 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
 						"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id", true)
 				} else {
-					h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error",
-						"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id")
+					h.responsesStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
+						"previous_response_id is not supported for this composite model; resend the full conversation without previous_response_id", streamStarted)
 				}
 				return
 			}
@@ -484,8 +484,8 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
 					"Model is only available on Gemini accounts in this group, which do not support /v1/responses", true)
 			} else {
-				h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error",
-					"Model is only available on Gemini accounts in this group, which do not support /v1/responses")
+				h.responsesStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
+					"Model is only available on Gemini accounts in this group, which do not support /v1/responses", streamStarted)
 			}
 			return
 		}
@@ -638,7 +638,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		if actor.probe != nil {
 			actor.probe.trace.BeginForward(account)
 		}
-		writerSizeBeforeForward := c.Writer.Size()
+		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		// 渠道模型映射只作用于本次账号尝试：池请求按选中平台的渠道映射（attempt
 		// 策略产出，platform-scoped）派生，非池保持请求级映射语义不变。
 		attemptChannelMapping := schedChannelMapping
@@ -690,6 +690,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		if isPoolRequest {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
+		attemptCtx = compositePoolReasoningEffortContext(attemptCtx, c, schedAPIKey, account, body, false)
 		if account.Platform == service.PlatformGemini {
 			setActualUpstreamEndpoint(c, EndpointGeminiModels)
 			accountPrepared := *prepared
@@ -731,13 +732,19 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			return
 		}
 		if actor.probe == nil && delegated {
-			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, err, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
 		} else if actor.probe == nil && service.GetOpsCyberPolicy(c) != nil {
 			quotaPlatformForCyber := service.QuotaPlatform(c.Request.Context(), apiKey)
 			if isPoolAttempt {
 				quotaPlatformForCyber = service.QuotaPlatform(attemptPolicy.AttemptCtx, apiKey)
 			}
 			h.recordGatewayCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, body, quotaPlatformForCyber, pricingAt, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+		} else if actor.probe == nil && service.GetOpsOpenAISafety(c) != nil {
+			if isUpstreamFailoverError(err) {
+				service.ClearOpsOpenAISafety(c)
+			} else {
+				h.recordGatewayOpenAISafetyIfMarked(c, apiKey, account, reqModel, body)
+			}
 		}
 
 		// 池委派 OpenAI 网关链的结果按 OpenAI 口径入账（见 submitDelegatedOpenAIUsage）。
@@ -798,7 +805,10 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			}
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
-			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
+			stampForwardRequestedReasoningEffort(
+				result,
+				service.RequestedReasoningEffortFromContextForModels(c.Request.Context(), result.UpstreamModel, result.Model),
+			)
 			channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
 			h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
@@ -839,11 +849,24 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				return
 			}
 			var failoverErr *service.UpstreamFailoverError
+			if !delegated && service.IsReasoningEffortPolicyDenied(err) {
+				respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
+					if streamStarted {
+						h.handleStreamingAwareError(cc, status, code, message, true)
+					} else {
+						h.responsesErrorResponse(cc, status, code, message)
+					}
+				})
+				return
+			}
 			if errors.As(err, &failoverErr) {
 				// Can't failover if streaming content already sent
-				if c.Writer.Size() != writerSizeBeforeForward {
+				if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 					h.handleResponsesFailoverExhausted(c, failoverErr, true)
 					return
+				}
+				if c.Writer.Written() {
+					streamStarted = true
 				}
 				previousSwitches, previousRetries := fs.SwitchCount, fs.SameAccountRetryCount[account.ID]
 				action := fs.HandleFailoverError(requestCtx, h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
@@ -934,7 +957,19 @@ func (h *GatewayHandler) writeGeminiResponsesError(c *gin.Context, err *service.
 }
 
 // responsesErrorResponse writes an error in OpenAI Responses API format.
+func (h *GatewayHandler) responsesStreamingAwareError(c *gin.Context, status int, code, message string, started bool) {
+	if started || c.Writer.Written() {
+		h.handleStreamingAwareError(c, status, code, message, true)
+		return
+	}
+	h.responsesErrorResponse(c, status, code, message)
+}
+
 func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code, message string) {
+	if c.Writer.Written() {
+		h.handleStreamingAwareError(c, status, code, message, true)
+		return
+	}
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"code":    code,

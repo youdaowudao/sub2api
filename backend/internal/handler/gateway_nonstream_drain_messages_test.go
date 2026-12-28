@@ -47,6 +47,7 @@ func (c *releaseCountingConcurrencyCache) ReleaseAccountSlot(context.Context, in
 // blockingMessagesUpstream 收到请求后阻塞：放行时返回带用量的非流式响应（failStatus>0
 // 时改为返回该错误状态码）；请求 context 被取消时返回错误（与真实 transport 一致）。
 type blockingMessagesUpstream struct {
+	beforeResponse func()
 	service.HTTPUpstream
 	failStatus   int
 	received     chan struct{}
@@ -70,6 +71,9 @@ func (u *blockingMessagesUpstream) DoWithTLS(req *http.Request, _ string, _ int6
 	u.receivedOnce.Do(func() { close(u.received) })
 	select {
 	case <-u.release:
+		if u.beforeResponse != nil {
+			u.beforeResponse()
+		}
 		if u.failStatus > 0 {
 			return &http.Response{
 				StatusCode: u.failStatus,
@@ -309,4 +313,30 @@ func TestGatewayMessagesNonStreamClientDisconnect_DisabledKeepsOldBehavior(t *te
 	require.Empty(t, hs.usageRepo.snapshot())
 	require.Equal(t, int32(1), hs.concurrency.userReleases.Load())
 	require.Equal(t, int32(1), hs.concurrency.accountReleases.Load())
+}
+
+func TestGroupProbeSkipsUpstreamSafetyAudit(t *testing.T) {
+	hs := newDrainMessagesHarness(t, 1800)
+	repo := &captureModerationRepo{}
+	cm := service.NewContentModerationService(&staticHandlerSettingRepo{values: map[string]string{
+		service.SettingKeyRiskControlEnabled:      "true",
+		service.SettingKeyContentModerationConfig: `{"enabled":false,"mode":"off","all_groups":true}`,
+	}}, repo, nil, nil, nil, nil, nil, nil)
+	t.Cleanup(cm.Stop)
+	hs.handler.contentModerationService = cm
+	var gc *gin.Context
+	marked := false
+	hs.upstream.beforeResponse = func() {
+		marked = service.MarkOpenAIUpstreamSafetyEvent(gc, http.StatusBadRequest, []byte(`{"error":{"type":"invalid_request_error","code":"content_policy_violation","message":"Rejected by our safety system."}}`), "probe")
+	}
+	close(hs.upstream.release)
+	execute := NewGroupProbeExecutor(hs.handler, &OpenAIGatewayHandler{}, func(*service.Group, bool) gin.HandlerFunc {
+		return func(c *gin.Context) { gc = c; c.Next() }
+	})
+	result := execute(context.Background(), hs.apiKey.Group, 42, "claude-sonnet-4.5", groupProbeMessages, nil)
+	require.Equal(t, "success", result.Status, result.Error)
+	require.True(t, marked)
+	require.False(t, gc.GetBool(openAISafetyRecordedKey), "管理探测不得启动异步客户风控记录")
+	require.Empty(t, repo.snapshot())
+	require.Empty(t, hs.usageRepo.snapshot())
 }

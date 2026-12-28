@@ -34,6 +34,7 @@ type UpdateSettingsRequest struct {
 	PromoCodeEnabled                       bool                         `json:"promo_code_enabled"`
 	PasswordResetEnabled                   bool                         `json:"password_reset_enabled"`
 	FrontendURL                            string                       `json:"frontend_url"`
+	FrontendURLAllowlist                   *[]string                    `json:"frontend_url_allowlist"`
 	InvitationCodeEnabled                  bool                         `json:"invitation_code_enabled"`
 	TotpEnabled                            bool                         `json:"totp_enabled"`             // TOTP 双因素认证
 	PasskeyEnabled                         *bool                        `json:"passkey_enabled"`          // Passkey 登录（省略=保持现值）
@@ -377,8 +378,9 @@ type UpdateSettingsRequest struct {
 	AvailableChannelsEnabled *bool `json:"available_channels_enabled"`
 
 	// Subscription feature switch (user-facing subscription surface; see SettingKeySubscriptionEnabled)
-	SubscriptionEnabled *bool `json:"subscription_enabled"`
-	RedeemPageEnabled   *bool `json:"redeem_page_enabled"`
+	SubscriptionEnabled *bool                `json:"subscription_enabled"`
+	RedeemPageEnabled   *bool                `json:"redeem_page_enabled"`
+	RedeemShops         *service.RedeemShops `json:"redeem_shops"`
 
 	// Model Plaza feature switches + description
 	ModelPlazaEnabled     *bool   `json:"model_plaza_enabled"`
@@ -642,6 +644,20 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 		req.SiteBrand = brand
 	}
+	shops := previousSettings.RedeemShops
+	if req.RedeemShops == nil {
+		omitted[service.SettingKeyRedeemShops] = struct{}{}
+	} else {
+		shops = *req.RedeemShops
+		if err := shops.Normalize(); err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		if shops == previousSettings.RedeemShops {
+			omitted[service.SettingKeyRedeemShops] = struct{}{}
+		}
+	}
+
 	// Keep the effective previous default in the audit snapshot when this field is omitted.
 	passwordResetEnabled := req.PasswordResetEnabled
 	if _, skipped := omitted[service.SettingKeyPasswordResetEnabled]; skipped {
@@ -1473,6 +1489,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			return
 		}
 	}
+	frontendURLAllowlist := append([]string(nil), previousSettings.FrontendURLAllowlist...)
+	if req.FrontendURLAllowlist != nil {
+		normalizedAllowlist, err := config.NormalizeFrontendURLAllowlist(*req.FrontendURLAllowlist)
+		if err != nil {
+			response.BadRequest(c, "Frontend URL allowlist invalid: "+err.Error())
+			return
+		}
+		frontendURLAllowlist = normalizedAllowlist
+	} else {
+		omitted[service.SettingKeyFrontendURLAllowlist] = struct{}{}
+	}
 
 	// 自定义菜单项验证
 	const (
@@ -1746,6 +1773,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                       req.PromoCodeEnabled,
 		PasswordResetEnabled:                   passwordResetEnabled,
 		FrontendURL:                            req.FrontendURL,
+		FrontendURLAllowlist:                   frontendURLAllowlist,
 		InvitationCodeEnabled:                  req.InvitationCodeEnabled,
 		TotpEnabled:                            req.TotpEnabled,
 		PasskeyEnabled:                         passkeyEnabled,
@@ -2257,6 +2285,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.SubscriptionEnabled
 		}(),
+		RedeemShops: shops,
 		RedeemPageEnabled: func() bool {
 			if req.RedeemPageEnabled != nil {
 				return *req.RedeemPageEnabled
@@ -2489,6 +2518,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                                       updatedSettings.PromoCodeEnabled,
 		PasswordResetEnabled:                                   updatedSettings.PasswordResetEnabled,
 		FrontendURL:                                            updatedSettings.FrontendURL,
+		FrontendURLAllowlist:                                   updatedSettings.FrontendURLAllowlist,
 		InvitationCodeEnabled:                                  updatedSettings.InvitationCodeEnabled,
 		TotpEnabled:                                            updatedSettings.TotpEnabled,
 		TotpEncryptionKeyConfigured:                            h.settingService.IsTotpEncryptionKeyConfigured(),
@@ -2755,6 +2785,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AvailableChannelsEnabled: updatedSettings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      updatedSettings.SubscriptionEnabled,
 		RedeemPageEnabled:        updatedSettings.RedeemPageEnabled,
+		RedeemShops:              updatedSettings.RedeemShops,
 
 		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,

@@ -855,6 +855,42 @@ func (s *GroupRepoSuite) TestListWithFilters_AccountCount() {
 	s.Require().Equal(int64(1), groups[0].AccountCount, "AccountCount mismatch")
 }
 
+func (s *GroupRepoSuite) TestPlazaBatchProjection() {
+	public := &service.Group{Name: "plaza-visible", Platform: service.PlatformComposite, Status: service.StatusActive, RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard}
+	s.Require().NoError(s.repo.Create(s.ctx, public))
+	var id int64
+	s.Require().NoError(scanSingleRow(s.ctx, s.tx,
+		`INSERT INTO accounts(name,platform,type,status,schedulable,credentials,extra,rate_limit_reset_at)
+      VALUES ($1,$2,$3,'active',true,'{"model_mapping":{"shown":"target"},"unused":"unused"}','{"mixed_scheduling":true,"other":1}',NOW()+interval '1 hour') RETURNING id`,
+		[]any{"plaza-fixture", service.PlatformAnthropic, service.AccountTypeAPIKey}, &id))
+	_, err := s.tx.ExecContext(s.ctx, "INSERT INTO account_groups (account_id,group_id,priority,created_at) VALUES ($1,$2,1,NOW())", id, public.ID)
+	s.Require().NoError(err)
+	_, err = s.tx.ExecContext(s.ctx, `INSERT INTO composite_model_routes(group_id,public_model,upstream_model,target_platform,endpoint,match_type,enabled,priority,created_at,updated_at)
+    VALUES ($1,'front','shown',$2,'any','exact',true,1,NOW(),NOW()),($1,'off','disabled',$2,'any','exact',false,2,NOW(),NOW())`, public.ID, service.PlatformAnthropic)
+	s.Require().NoError(err)
+	byGroup, routes, err := s.repo.ListPlazaModels(s.ctx, []int64{public.ID})
+	s.Require().NoError(err)
+	s.Require().Len(byGroup[public.ID], 1)
+	a := &byGroup[public.ID][0]
+	s.Require().Equal("target", a.GetMappedModel("shown"))
+	s.Require().NotContains(a.Credentials, "unused")
+	s.Require().NotContains(a.Extra, "other")
+	s.Require().Len(routes[public.ID], 1)
+	s.Require().Equal("front", routes[public.ID][0].PublicModel)
+	s.Require().Equal("shown", routes[public.ID][0].UpstreamModel)
+	s.Require().False(a.Schedulable)
+	shared, _, err := s.repo.ListPlazaModelsWithSharedPool(s.ctx, []int64{public.ID}, []string{service.PlatformAnthropic})
+	s.Require().NoError(err)
+	s.Require().NotEmpty(shared[0])
+	s.Require().Len(shared[public.ID], 1)
+	s.Require().Equal(id, shared[public.ID][0].ID)
+	_, err = s.tx.ExecContext(s.ctx, "UPDATE accounts SET status='inactive' WHERE id=$1", id)
+	s.Require().NoError(err)
+	byGroup, _, err = s.repo.ListPlazaModels(s.ctx, []int64{public.ID})
+	s.Require().NoError(err)
+	s.Require().Empty(byGroup[public.ID])
+}
+
 // --- ListActive / ListActiveByPlatform ---
 
 func (s *GroupRepoSuite) TestListActive() {

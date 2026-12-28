@@ -15,7 +15,7 @@ const { list, create, getKeyById, getPublicSettings, getAvailable, showSuccess, 
   showSuccess: vi.fn(),
   showError: vi.fn(),
   copyToClipboard: vi.fn().mockResolvedValue(true),
-  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; doc_url?: string; helper_script?: string; partner_preview_only?: boolean; tool_site_id?: string; site_brand?: import('@/types').SiteBrand; redeem_page_enabled?: boolean } | null }
+  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; doc_url?: string; helper_script?: string; partner_preview_only?: boolean; partner_customer?: boolean; tool_site_id?: string; site_brand?: import('@/types').SiteBrand; redeem_page_enabled?: boolean } | null }
 }))
 
 vi.mock('@/api/keys', () => ({ keysAPI: { list, create, getById: getKeyById } }))
@@ -148,15 +148,19 @@ describe('quick start panel', () => {
     expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
   })
 
-  it('hides the recharge link only when both purchase and redemption are disabled', async () => {
-    settings.value = { ...settings.value, payment_enabled: false, redeem_page_enabled: false }
-    const w = await panel()
-    expect(w.find('[data-testid="quick-start-recharge"]').exists()).toBe(false)
-    expect(w.find('[data-testid="quick-start-reward"]').exists()).toBe(true)
+  it('keeps quick recharge available when the sidebar link is hidden', async () => {
+    settings.value = { payment_enabled: false, redeem_page_enabled: false }
+    expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
     settings.value = { payment_enabled: true, redeem_page_enabled: false }
     expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/purchase')
     settings.value = { payment_enabled: false, redeem_page_enabled: true }
     expect((await panel()).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
+  })
+
+  it('keeps the main shop shortcut out of partner customer dashboards', async () => {
+    settings.value = { payment_enabled: false, redeem_page_enabled: true, partner_customer: true }
+    const w = await panel()
+    expect(w.find('[data-testid="quick-start-recharge"]').exists()).toBe(false)
   })
 
   it('keeps top-up and connection usable when optional settings are blank', async () => {

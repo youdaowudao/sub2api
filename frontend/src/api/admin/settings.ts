@@ -491,6 +491,12 @@ export interface BodyFixView {
   effective: BodyFixSettings | null
 }
 
+export interface RedeemShops {
+  active: number;
+  first: { url: string; fee_rate: number };
+  second: { url: string; fee_rate: number };
+}
+
 export interface SystemSettings {
   request_body_fixes?: BodyFixView
   auto_upstream_cooldown?: AutoUpstreamCooldownView;
@@ -514,6 +520,7 @@ export interface SystemSettings {
   promo_code_enabled: boolean;
   password_reset_enabled: boolean;
   frontend_url: string;
+  frontend_url_allowlist: string[];
   invitation_code_enabled: boolean;
   totp_enabled: boolean; // TOTP 双因素认证
   totp_encryption_key_configured: boolean; // TOTP 加密密钥是否已配置
@@ -867,6 +874,7 @@ export interface SystemSettings {
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
   subscription_enabled: boolean;
   redeem_page_enabled: boolean;
+  redeem_shops?: RedeemShops;
 
   // Model Plaza feature switches + description
   model_plaza_enabled: boolean;
@@ -948,6 +956,7 @@ export interface UpdateSettingsRequest {
   promo_code_enabled?: boolean;
   password_reset_enabled?: boolean;
   frontend_url?: string;
+  frontend_url_allowlist?: string[];
   invitation_code_enabled?: boolean;
   totp_enabled?: boolean; // TOTP 双因素认证
   passkey_enabled?: boolean;
@@ -1254,6 +1263,7 @@ export interface UpdateSettingsRequest {
   // Subscription feature switch
   subscription_enabled?: boolean;
   redeem_page_enabled?: boolean;
+  redeem_shops?: RedeemShops;
 
   // Model Plaza feature switches + description
   model_plaza_enabled?: boolean;

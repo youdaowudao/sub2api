@@ -28,13 +28,16 @@ describe('model plaza display order', () => {
     expect(rows.map(g => g.id)).toEqual([2, 1, 3])
   })
 
-  it('按前台平台分类列出按钮、排序和筛选，国产模型保留原平台', async () => {
+  it('按前台平台分类列出按钮、排序和筛选，国产与画图分组各自独立', async () => {
     const response = {
       description: '',
       groups: [
         { id: 1, name: 'Gemini 兼容接入', platform: 'openai', display_category: 'gemini', sort_order: 1, rate_multiplier: 1, models: [] },
         { id: 2, name: 'Claude', platform: 'anthropic', sort_order: 2, rate_multiplier: 1, models: [] },
-        { id: 3, name: 'Kimi 接入', platform: 'openai', display_category: 'domestic', sort_order: 3, rate_multiplier: 1, models: [] }
+        { id: 3, name: 'Kimi 接入', platform: 'openai', display_category: 'domestic', sort_order: 3, rate_multiplier: 1, models: [] },
+        { id: 4, name: '画图', platform: 'openai', display_category: 'image', sort_order: 4, rate_multiplier: 1, models: [] },
+        { id: 5, name: 'OpenAI', platform: 'openai', sort_order: 5, rate_multiplier: 1, models: [] },
+        { id: 6, name: 'Grok', platform: 'grok', sort_order: 6, rate_multiplier: 1, models: [] }
       ]
     } as unknown as ModelPlazaResponse
     const wrapper = mount(ModelPlazaContent, {
@@ -51,9 +54,10 @@ describe('model plaza display order', () => {
     const filter = wrapper.getComponent(PlazaFilterBar)
     const ids = () => wrapper.findAll('[data-group]').map(node => Number(node.text()))
 
-    expect.soft(filter.props('platforms')).toEqual(['openai', 'anthropic', 'gemini'])
+    expect.soft(filter.props('platforms')).toEqual(['openai', 'anthropic', 'gemini', 'domestic', 'image', 'grok'])
     expect.soft(filter.props('groups').find(group => group.id === 1)?.platform).toBe('gemini')
-    expect.soft(ids()).toEqual([3, 2, 1])
+    expect.soft(filter.props('groups').find((group: { id: number }) => group.id === 3)?.accent).toBe('openai')
+    expect.soft(ids()).toEqual([5, 2, 1, 3, 4, 6])
 
     filter.vm.$emit('update:platform', 'gemini')
     await nextTick()
@@ -61,6 +65,14 @@ describe('model plaza display order', () => {
 
     filter.vm.$emit('update:platform', 'openai')
     await nextTick()
-    expect.soft(ids()).toEqual([3])
+    expect.soft(ids()).toEqual([5])
+
+    filter.vm.$emit('update:platform', 'domestic')
+    await nextTick()
+    expect(ids()).toEqual([3])
+
+    filter.vm.$emit('update:platform', 'image')
+    await nextTick()
+    expect(ids()).toEqual([4])
   })
 })

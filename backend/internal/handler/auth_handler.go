@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -644,7 +643,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	if site := service.PartnerFromContext(c.Request.Context()); site != nil {
 		frontendBaseURL = site.ResetOrigin()
 	} else {
-		frontendBaseURL = strings.TrimSpace(h.settingSvc.GetFrontendURL(c.Request.Context()))
+		frontendBaseURL = h.settingSvc.ResolvePasswordResetFrontendURL(c.Request.Context(), c.GetHeader("Origin"))
 	}
 	if frontendBaseURL == "" {
 		slog.Error("frontend_url not configured in settings or config; cannot build password reset link")

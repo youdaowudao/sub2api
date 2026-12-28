@@ -44,6 +44,7 @@ type SystemSettings struct {
 	PromoCodeEnabled                       bool                         `json:"promo_code_enabled"`
 	PasswordResetEnabled                   bool                         `json:"password_reset_enabled"`
 	FrontendURL                            string                       `json:"frontend_url"`
+	FrontendURLAllowlist                   []string                     `json:"frontend_url_allowlist"`
 	InvitationCodeEnabled                  bool                         `json:"invitation_code_enabled"`
 	TotpEnabled                            bool                         `json:"totp_enabled"`                   // TOTP 双因素认证
 	TotpEncryptionKeyConfigured            bool                         `json:"totp_encryption_key_configured"` // TOTP 加密密钥是否已配置
@@ -359,8 +360,9 @@ type SystemSettings struct {
 
 	// Subscription feature switch: gates the whole user-facing subscription surface
 	// (sidebar entries, purchase-page subscription tab, header badge, /subscriptions route).
-	SubscriptionEnabled bool `json:"subscription_enabled"`
-	RedeemPageEnabled   bool `json:"redeem_page_enabled"`
+	SubscriptionEnabled bool                `json:"subscription_enabled"`
+	RedeemPageEnabled   bool                `json:"redeem_page_enabled"`
+	RedeemShops         service.RedeemShops `json:"redeem_shops"`
 
 	// Model Plaza feature (public group/model pricing showcase)
 	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
@@ -486,8 +488,9 @@ type PublicSettings struct {
 
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
 
-	SubscriptionEnabled bool `json:"subscription_enabled"`
-	RedeemPageEnabled   bool `json:"redeem_page_enabled"`
+	SubscriptionEnabled bool   `json:"subscription_enabled"`
+	RedeemPageEnabled   bool   `json:"redeem_page_enabled"`
+	RedeemShopURL       string `json:"redeem_shop_url,omitempty"`
 
 	ModelPlazaEnabled       bool `json:"model_plaza_enabled"`
 	ModelPlazaRequireAuth   bool `json:"model_plaza_require_auth"`

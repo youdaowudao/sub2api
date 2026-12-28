@@ -215,7 +215,6 @@ import GuideBubble from '@/features/brand/components/GuideBubble.vue'
 import { hasUsedQuickImportKey, useQuickImportUsage } from '@/features/brand/useQuickImportUsage'
 import { keysAPI } from '@/api/keys'
 import { useAppStore } from '@/stores/app'
-import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { useClipboard } from '@/composables/useClipboard'
 import type { ApiKey } from '@/types'
 import chooseAppsImage from '@/assets/quick-start/choose-apps.png'
@@ -311,7 +310,7 @@ const rechargePath = computed(() => {
   const settings = appStore.cachedPublicSettings
   if (settings?.partner_customer) return null
   if (settings?.payment_enabled !== false) return '/purchase'
-  return resolveFeatureFlag(settings, FeatureFlags.redeemPage) ? '/redeem' : null
+  return '/redeem'
 })
 
 type Os = 'windows' | 'mac'

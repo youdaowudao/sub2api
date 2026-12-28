@@ -857,16 +857,17 @@ func TestWSNativeMemoryRetainsActualTransformedBody(t *testing.T) {
 	h := newNativeMemoryHarness(t, 64<<20, 48<<20, 24<<20, 32<<20, 8<<20, 15<<20, nativeMemoryHarnessOptions{moderation: true})
 	conn := h.dial(t, 1701, "transformed-source-fixture", 101)
 	previous := h.prewarm(t, conn)
-	// The compatibility function drops a large reasoning.content field before
-	// BeforeRequest. The real upstream therefore receives a substantially
-	// smaller body; its exact allocation (not the original frame) must remain
-	// charged until the terminal risk consumer has finished.
+	// The local upstream is a custom endpoint. Keep its visible reasoning,
+	// but drop a large placeholder tool before the moderation hook. The
+	// retained owner must charge only the transformed upstream frame.
 	encrypted := strings.Repeat("A", 32<<10)
-	content := strings.Repeat("x", 256<<10)
-	body := fmt.Appendf(nil, `{"type":"response.create","model":"gpt-5.1","store":false,"previous_response_id":%q,"input":[{"type":"reasoning","encrypted_content":%q,"summary":[],"content":[{"type":"reasoning_text","text":%q}]},{"type":"message","role":"user","content":"latest transformed fixture prompt"}]}`, previous, encrypted, content)
+	const content = "visible reasoning on a compatible upstream"
+	placeholder := strings.Repeat("x", 256<<10)
+	body := fmt.Appendf(nil, `{"type":"response.create","model":"gpt-5.1","store":false,"previous_response_id":%q,"tools":[{"type":"none","description":%q}],"input":[{"type":"reasoning","encrypted_content":%q,"summary":[],"content":[{"type":"reasoning_text","text":%q}]},{"type":"message","role":"user","content":"latest transformed fixture prompt"}]}`, previous, placeholder, encrypted, content)
 	require.NoError(t, conn.Write(h.ctx, coderws.MessageText, body))
 	obs := h.observe(t)
-	require.False(t, gjson.GetBytes(obs.body, "input.0.content").Exists())
+	require.Equal(t, "[]", gjson.GetBytes(obs.body, "tools").Raw)
+	require.Equal(t, content, gjson.GetBytes(obs.body, "input.0.content.0.text").String())
 	require.Equal(t, encrypted, gjson.GetBytes(obs.body, "input.0.encrypted_content").String())
 	require.Equal(t, "latest transformed fixture prompt", gjson.GetBytes(obs.body, "input.1.content").String())
 	require.Greater(t, int64(len(body)), obs.bytes*4)
