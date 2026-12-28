@@ -37,13 +37,13 @@ async function openOrders() {
 }
 
 describe('order status filtering', () => {
-  it.each([false, true])('only links to the main-site ticket form when partner_customer=%s', async partner => {
+  it.each([false, true])('links to the current site ticket form when partner_customer=%s', async partner => {
     settings.partner_customer = partner
     api.getMyOrders.mockResolvedValue({ data: { items: [{ id: 101, status: 'COMPLETED' }], total: 1 } })
     const wrapper = await openOrders()
     const link = wrapper.findComponent({ name: 'RouterLink' })
-    expect(link.exists()).toBe(!partner)
-    if (!partner) expect(link.props('to')).toEqual({ path: '/tickets', query: { order: 101 } })
+    expect(link.exists()).toBe(true)
+    expect(link.props('to')).toEqual({ path: '/tickets', query: { order: 101 } })
   })
 
   it('loads the first page with the selected status', async () => {

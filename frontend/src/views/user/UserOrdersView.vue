@@ -18,7 +18,7 @@
       <OrderTable data-tour="orders-list" :orders="orders" :loading="loading">
         <template #actions="{ row }">
           <div class="flex items-center gap-2">
-            <router-link v-if="!appStore.cachedPublicSettings?.partner_customer" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20"
+            <router-link class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20"
               :to="{ path: '/tickets', query: { order: row.id } }">
               <Icon name="chat" size="sm" />
               {{ t('tickets.orderAction') }}

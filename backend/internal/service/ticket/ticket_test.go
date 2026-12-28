@@ -151,3 +151,22 @@ func TestTicketFileRetention(t *testing.T) {
 		t.Fatal("next sweep did not clear the remaining image")
 	}
 }
+
+func TestTicketOwnerCanAnswerButOnlyMainAdminCanEdit(t *testing.T) {
+	owner := Actor{ID: 9, Owner: true}
+	cmd := Command{Action: ReplyClose, Version: 12, RequestID: "help-site", Body: "Done"}
+	if err := cmd.Prepare(owner, nil); err != nil {
+		t.Fatal(err)
+	}
+	state := State{Status: Open, VisibleEvent: 9, LastEvent: 12}
+	if next, err := state.Next(owner, cmd); err != nil || next != Closed {
+		t.Fatalf("owner response: status=%s err=%v", next, err)
+	}
+	correction := Command{Action: Edit, Version: 12, RevisionID: 9, TargetID: 9, RequestID: "correct", Body: "corrected"}
+	if err := correction.Prepare(owner, nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("site owner edit: %v", err)
+	}
+	if err := correction.Prepare(Actor{ID: 12, Admin: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -27,13 +27,11 @@ async function open() {
 }
 
 describe('user error detail requests', () => {
-  it('links the selected error to a new ticket only on the main site', async () => {
+  it('links errors to this site’s ticket form on both main and customer sites', async () => {
     getDetail.mockResolvedValue(detail('example'))
     const wrapper = await open()
     await flushPromises()
     expect(wrapper.getComponent(RouterLinkStub).props('to')).toEqual({ path: '/tickets', query: { error: 1 } })
-    await wrapper.setProps({ partnerCustomer: true })
-    expect(wrapper.findComponent(RouterLinkStub).exists()).toBe(false)
   })
   it('shows the recorded client disconnect messages in the user error list', () => {
     const messages = [

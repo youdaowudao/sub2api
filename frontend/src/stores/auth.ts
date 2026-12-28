@@ -4,7 +4,7 @@
  */
 
 import { defineStore } from 'pinia'
-import { ref, computed, readonly } from 'vue'
+import { reactive, ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import { getStoredUserID } from '@/api/tokenRefresh'
 import { requestAccessToken } from '@/api/client'
@@ -109,18 +109,22 @@ export const useAuthStore = defineStore('auth', () => {
   let appliedProfileRequest = 0
 
   const tickets = ref<Omit<TicketSummary, 'open' | 'unread'>>()
-  const openTickets = new Set<number>()
+  const openTickets = reactive(new Set<number>())
   const ticketVersions = new Map<number, number>()
   const unreadReplies = ref<Record<number, number>>({})
   const unreadTickets = computed(() => Object.keys(unreadReplies.value).length)
-  const ticketReplyVersion = ref(0)
+  // History keeps its own read receipts. Only live threads need a sidebar badge.
+  const activeUnreadTickets = computed(() => Object.keys(unreadReplies.value).filter(id => openTickets.has(Number(id))).length)
   let readThrough: Record<number, number> = {}
   let ticketRefreshAt = 0
   let ticketGeneration = 0
   let ticketChanges = 0
-  let checkOnReturn = false
+  let nextOwnerRequest = 0
+  let appliedOwnerRequest = 0
+  let personalTicketsChecked = false
 
   function resetTickets() {
+    personalTicketsChecked = false
     tickets.value = undefined
     openTickets.clear()
     ticketVersions.clear()
@@ -128,11 +132,24 @@ export const useAuthStore = defineStore('auth', () => {
     readThrough = {}
     ticketRefreshAt = 0
     ticketGeneration++
-    checkOnReturn = false
   }
 
-  function onVisibilityChange() {
-    if (!document.hidden) checkOnReturn = true
+  // A tab reload can see the old queue while a reopen is committing.
+  // Only a later successful mutation can supersede an earlier receipt.
+  function ownerQueueReceipt(source: 'list' | 'change') {
+    const session = sessionVersion
+    const previous = appliedOwnerRequest
+    const request = source === 'change' ? ++nextOwnerRequest : 0
+    return (count: number) => {
+      if (session !== sessionVersion) return
+      if (source === 'change') {
+        if (request <= appliedOwnerRequest) return
+        appliedOwnerRequest = request
+      } else if (previous !== appliedOwnerRequest) return
+
+      ticketChanges++
+      tickets.value = { managed: 0, latest_event: 0, ...tickets.value, partner_open: count }
+    }
   }
 
   function updateTickets(change: Pick<TicketSummary, 'managed'>) {
@@ -150,13 +167,13 @@ export const useAuthStore = defineStore('auth', () => {
 
   // Only a personal ticket response can confirm which reply was read.
   function syncTicket({ id, answer_id, unread, status, version }: Pick<TicketItem, 'id' | 'answer_id' | 'unread'> & Partial<Pick<TicketItem, 'status' | 'version'>>) {
-    if (status && version !== undefined) syncStatus(id, version, status === 'open')
+    if (status && version !== undefined) {
+      syncStatus(id, version, status === 'open')
+    }
     const latest = unreadReplies.value[id] ?? 0
     if (unread) {
       if (answer_id > latest && answer_id > (readThrough[id] ?? 0)) {
         unreadReplies.value[id] = answer_id
-        // Reply IDs on different tickets can commit out of order.
-        ticketReplyVersion.value++
       }
     } else if (answer_id) {
       readThrough[id] = Math.max(readThrough[id] ?? 0, answer_id)
@@ -172,7 +189,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
     // A missing ticket can only retire the version known when the request started.
     for (const [id, version] of before.open) {
-      if (!open[id] && ticketVersions.get(id) === version) openTickets.delete(id)
+      if (!open[id] && ticketVersions.get(id) === version) syncStatus(id, version, false)
     }
     // Absence only confirms a reply that was already known when this request started.
     for (const [id, reply] of Object.entries(before.unread)) {
@@ -183,14 +200,17 @@ export const useAuthStore = defineStore('auth', () => {
     for (const [id, reply] of Object.entries(unread)) {
       syncTicket({ id: Number(id), answer_id: reply, unread: true })
     }
+    // An owner list can populate its queue before the first personal profile.
+    // Merge independent counters without letting a stale response undo a local change.
     if (!tickets.value || before.changes === ticketChanges) tickets.value = counts
+    else if (!personalTicketsChecked) tickets.value = { ...counts, ...tickets.value }
+    personalTicketsChecked = true
   }
 
   function requestTicketSummary() {
     const now = Date.now()
     if (document.hidden || now < ticketRefreshAt) return false
-    if (tickets.value && !isAdmin.value && !openTickets.size && !checkOnReturn) return false
-    checkOnReturn = false
+    if (personalTicketsChecked && !isAdmin.value && !openTickets.size && !tickets.value?.partner_open) return false
     ticketRefreshAt = now + AUTO_REFRESH_INTERVAL
     return true
   }
@@ -260,7 +280,6 @@ export const useAuthStore = defineStore('auth', () => {
     // Clear existing interval if any
     stopAutoRefresh()
 
-    document.addEventListener('visibilitychange', onVisibilityChange)
     const refresh = () => {
       // A late tick can leave the next interval a few milliseconds short of the cooldown.
       const remaining = ticketRefreshAt - Date.now()
@@ -282,7 +301,6 @@ export const useAuthStore = defineStore('auth', () => {
    * Stop auto-refresh interval
    */
   function stopAutoRefresh(): void {
-    document.removeEventListener('visibilitychange', onVisibilityChange)
     if (refreshIntervalId) {
       clearTimeout(refreshIntervalId)
       refreshIntervalId = null
@@ -587,6 +605,7 @@ export const useAuthStore = defineStore('auth', () => {
       !isLoggingOut.value && (user.value?.id ?? 0) === accountID &&
       !!current && (current === startedToken || (identity !== null && sessionIdentity(current, accountID) === identity))
     const withTickets = requestTicketSummary()
+    const ticketMode = withTickets && !personalTicketsChecked && !isAdmin.value && !openTickets.size ? 'initial' : withTickets
     const ticketRequest = withTickets
       ? {
           generation: ++ticketGeneration,
@@ -596,7 +615,7 @@ export const useAuthStore = defineStore('auth', () => {
         }
       : undefined
     try {
-      const response = await authAPI.getCurrentUser(guardProfile ? { sessionGuard: isCurrent } : undefined, withTickets)
+      const response = await authAPI.getCurrentUser(guardProfile ? { sessionGuard: isCurrent } : undefined, ticketMode)
       const current = localStorage.getItem(AUTH_TOKEN_KEY)
       if (
         session !== sessionVersion ||
@@ -684,9 +703,10 @@ export const useAuthStore = defineStore('auth', () => {
     token,
     tickets: readonly(tickets),
     unreadTickets,
-    ticketReplyVersion: readonly(ticketReplyVersion),
+    activeUnreadTickets,
     syncTicket,
     updateTickets,
+    ownerQueueReceipt,
     runMode: readonly(runMode),
     pendingAuthSession: readonly(pendingAuthSession),
     logoutVersion: readonly(logoutVersion),

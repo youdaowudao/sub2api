@@ -17,7 +17,7 @@ func lockTicketQuota(ctx context.Context, tx *sql.Tx, userID int64) error {
 }
 
 const pendingTickets = `SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'title',title) ORDER BY id),'[]'::jsonb)
-    FROM support_tickets WHERE user_id=$1 AND site_id IS NULL AND status='open' AND last_answer_id=0`
+    FROM support_tickets WHERE user_id=$1 AND (($2::bigint=0 AND site_id IS NULL) OR ($2>0 AND site_id IS NOT NULL AND site_id=$2)) AND status='open' AND last_answer_id=0`
 
 func (r *ticketRepository) Create(ctx context.Context, a ticket.Actor, c ticket.Command) (ticket.Result, error) {
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -38,8 +38,8 @@ func (r *ticketRepository) Create(ctx context.Context, a ticket.Actor, c ticket.
                COALESCE(t.last_message_id,0),COALESCE(t.last_answer_id,0),
                (`+pendingTickets+`)
         FROM (SELECT 1) seed
-        LEFT JOIN support_ticket_messages m ON m.actor_id=$1 AND m.request_id=$2 AND m.action='create'
-        LEFT JOIN support_tickets t ON t.id=m.ticket_id AND t.user_id=$1 AND t.site_id IS NULL`, a.ID, c.RequestID).
+        LEFT JOIN support_ticket_messages m ON m.actor_id=$1 AND m.request_id=$3 AND m.action='create'
+        LEFT JOIN support_tickets t ON t.id=m.ticket_id AND t.user_id=$1 AND t.site_id IS NOT DISTINCT FROM NULLIF($2::bigint,0)`, a.ID, a.SiteID, c.RequestID).
 		Scan(&id, &hash, &existing.Status, &existing.LastEvent, &existing.VisibleEvent, &existing.LastMessage, &existing.LastAnswer, &pending)
 	if err != nil {
 		return ticket.Result{}, err
@@ -56,10 +56,10 @@ func (r *ticketRepository) Create(ctx context.Context, a ticket.Actor, c ticket.
 	}
 	var messageID int64
 	err = tx.QueryRowContext(ctx, `
-        INSERT INTO support_tickets(user_id,title,order_id,error_id,last_event_id,visible_event_id,last_message_id,visible_actor_id)
-        SELECT $1,$2,NULLIF($3::bigint,0),NULLIF($4::bigint,0),seq.id,seq.id,seq.id,$1
+        INSERT INTO support_tickets(site_id,user_id,title,order_id,error_id,last_event_id,visible_event_id,last_message_id,visible_actor_id)
+        SELECT NULLIF($5::bigint,0),$1,$2,NULLIF($3::bigint,0),NULLIF($4::bigint,0),seq.id,seq.id,seq.id,$1
         FROM (SELECT nextval(pg_get_serial_sequence('support_ticket_messages','id')) AS id) seq
-        RETURNING id,last_message_id`, a.ID, c.Title, c.OrderID, c.ErrorID).Scan(&id, &messageID)
+        RETURNING id,last_message_id`, a.ID, c.Title, c.OrderID, c.ErrorID, a.SiteID).Scan(&id, &messageID)
 	if err != nil {
 		return ticket.Result{}, err
 	}
@@ -80,8 +80,8 @@ func insertTicketEvent(ctx context.Context, tx *sql.Tx, a ticket.Actor, id, mess
 		}
 		images = string(encoded)
 	}
-	event := ticket.Message{Staff: a.Admin, Body: c.Body, Images: c.Images, Action: c.Action}
-	if a.Admin {
+	event := ticket.Message{Staff: a.Staff(), Body: c.Body, Images: c.Images, Action: c.Action}
+	if a.Staff() {
 		event.ActorID = a.ID
 	}
 	err := tx.QueryRowContext(ctx, `
@@ -89,8 +89,8 @@ func insertTicketEvent(ctx context.Context, tx *sql.Tx, a ticket.Actor, id, mess
         VALUES(COALESCE(NULLIF($1::bigint,0),nextval(pg_get_serial_sequence('support_ticket_messages','id'))),
             $2,$3,$4,$5,NULLIF($6::bigint,0),$7,$8::jsonb,$9,$10)
         ON CONFLICT (ticket_id,actor_id,staff,request_id) DO NOTHING RETURNING id,created_at`,
-		messageID, id, a.ID, a.Admin, c.Action, c.TargetID, c.Body, images, c.RequestID, c.Hash).Scan(&event.ID, &event.Time)
-	if a.Admin && (c.Action == ticket.Reply || c.Action == ticket.ReplyClose) {
+		messageID, id, a.ID, a.Staff(), c.Action, c.TargetID, c.Body, images, c.RequestID, c.Hash).Scan(&event.ID, &event.Time)
+	if a.Staff() && (c.Action == ticket.Reply || c.Action == ticket.ReplyClose) {
 		event.RevisionID = event.ID
 	}
 	return event, err
@@ -119,7 +119,7 @@ func (r *ticketRepository) Change(ctx context.Context, a ticket.Actor, id int64,
         SELECT t.user_id,COALESCE(t.site_id,0),t.status,t.last_event_id,t.visible_event_id,
                t.last_message_id,t.last_answer_id,t.visible_actor_id,t.visible_staff
         FROM support_tickets t
-        WHERE `+ticketScope+` AND t.id=$3 FOR UPDATE OF t`, a.ID, a.Admin, id).
+        WHERE `+ticketScope+` AND t.id=$5 FOR UPDATE OF t`, a.ID, a.Staff(), a.SiteID, a.Admin, id).
 		Scan(&userID, &siteID, &state.Status, &state.LastEvent, &state.VisibleEvent, &state.LastMessage, &state.LastAnswer, &lastActor, &lastStaff)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ticket.Result{}, ticket.ErrNotFound
@@ -127,13 +127,13 @@ func (r *ticketRepository) Change(ctx context.Context, a ticket.Actor, id int64,
 	if err != nil {
 		return ticket.Result{}, err
 	}
-	current := state.Result(id, a.Admin)
+	current := state.Result(id, a.Staff())
 	next, err := state.Next(a, c)
 	if err != nil {
-		return replayTicket(ctx, tx, a, c, current, err)
+		return replayTicket(ctx, tx, a, siteID, c, current, err)
 	}
-	if c.Action == ticket.Undo && (lastActor != a.ID || lastStaff != a.Admin) {
-		return replayTicket(ctx, tx, a, c, current, ticket.ErrChanged)
+	if c.Action == ticket.Undo && (lastActor != a.ID || lastStaff != a.Staff()) {
+		return replayTicket(ctx, tx, a, siteID, c, current, ticket.ErrChanged)
 	}
 	if c.Action == ticket.Edit {
 		var revision int64
@@ -150,7 +150,7 @@ func (r *ticketRepository) Change(ctx context.Context, a ticket.Actor, id int64,
 			return ticket.Result{}, err
 		}
 		if revision != c.RevisionID {
-			return replayTicket(ctx, tx, a, c, current, ticket.ErrEdited)
+			return replayTicket(ctx, tx, a, siteID, c, current, ticket.ErrEdited)
 		}
 	}
 	if state.NeedsSlot(next) {
@@ -158,43 +158,54 @@ func (r *ticketRepository) Change(ctx context.Context, a ticket.Actor, id int64,
 			return ticket.Result{}, err
 		}
 		var pending []byte
-		if err := tx.QueryRowContext(ctx, pendingTickets, userID).Scan(&pending); err != nil {
+		if err := tx.QueryRowContext(ctx, pendingTickets, userID, siteID).Scan(&pending); err != nil {
 			return ticket.Result{}, err
 		}
 		var limit ticket.Result
 		if err := json.Unmarshal(pending, &limit.Limit); err != nil {
 			return ticket.Result{}, err
 		}
-		if siteID == 0 && limit.Full() {
+		if limit.Full() {
 			return limit, nil
 		}
 	}
 	event, err := insertTicketEvent(ctx, tx, a, id, 0, c)
 	if errors.Is(err, sql.ErrNoRows) {
-		return replayTicket(ctx, tx, a, c, current, ticket.ErrDuplicate)
+		return replayTicket(ctx, tx, a, siteID, c, current, ticket.ErrDuplicate)
 	}
 	if err != nil {
 		return ticket.Result{}, err
 	}
-	state.Apply(event.ID, c.Action, next, a.Admin)
+	state.Apply(event.ID, c.Action, next, a.Staff())
 	if c.Action != ticket.Edit {
-		lastActor, lastStaff = a.ID, a.Admin
+		lastActor, lastStaff = a.ID, a.Staff()
 	}
-	_, err = tx.ExecContext(ctx, `
+	// Derive the owner queue from the mutation snapshot. A stale sidebar
+	// count of one cannot hide a second conversation opened before this close.
+	result := state.Result(id, a.Staff())
+	err = tx.QueryRowContext(ctx, `
         UPDATE support_tickets SET status=$2,last_event_id=$3,visible_event_id=$4,
-            last_message_id=$5,last_answer_id=$6,visible_actor_id=$7,visible_staff=$8,updated_at=now() WHERE id=$1`,
-		id, state.Status, state.LastEvent, state.VisibleEvent, state.LastMessage, state.LastAnswer, lastActor, lastStaff)
+            last_message_id=$5,last_answer_id=$6,visible_actor_id=$7,visible_staff=$8,updated_at=now() WHERE id=$1
+        RETURNING CASE WHEN $9::boolean THEN
+            (SELECT count(*) FROM support_tickets other
+             WHERE other.site_id=$10 AND other.status='open' AND other.id<>$1)
+            + CASE WHEN status='open' THEN 1 ELSE 0 END
+        END`,
+		id, state.Status, state.LastEvent, state.VisibleEvent, state.LastMessage, state.LastAnswer, lastActor, lastStaff, a.Owner, siteID).Scan(&result.PartnerOpen)
 	if err != nil {
 		return ticket.Result{}, err
 	}
-	return commitTicket(tx, state.Result(id, a.Admin), event)
+	return commitTicket(tx, result, event)
 }
 
-func replayTicket(ctx context.Context, tx *sql.Tx, a ticket.Actor, c ticket.Command, current ticket.Result, conflict error) (ticket.Result, error) {
+func replayTicket(ctx context.Context, tx *sql.Tx, a ticket.Actor, siteID int64, c ticket.Command, current ticket.Result, conflict error) (ticket.Result, error) {
 	var hash string
 	err := tx.QueryRowContext(ctx, `
-        SELECT request_hash FROM support_ticket_messages
-        WHERE ticket_id=$1 AND actor_id=$2 AND staff=$3 AND request_id=$4`, current.ID, a.ID, a.Admin, c.RequestID).Scan(&hash)
+        SELECT request_hash, CASE WHEN $5::boolean THEN
+            (SELECT count(*) FROM support_tickets WHERE site_id=$6 AND status='open')
+        END
+        FROM support_ticket_messages
+        WHERE ticket_id=$1 AND actor_id=$2 AND staff=$3 AND request_id=$4`, current.ID, a.ID, a.Staff(), c.RequestID, a.Owner, siteID).Scan(&hash, &current.PartnerOpen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ticket.Result{}, conflict
 	}

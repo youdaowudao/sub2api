@@ -434,7 +434,13 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		return
 	}
 
-	user, err := h.userService.GetByID(c.Request.Context(), subject.UserID)
+	profileCtx := c.Request.Context()
+	initialTickets := c.Query("tickets") == "initial"
+	checkTickets := (initialTickets || c.Query("tickets") == "1") && h.tickets != nil
+	if checkTickets && initialTickets {
+		profileCtx = service.WithTicketProfile(profileCtx)
+	}
+	user, err := h.userService.GetByID(profileCtx, subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -458,8 +464,12 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 	}
 
 	var summary *ticket.Summary
-	if c.Query("tickets") == "1" && h.tickets != nil && service.PartnerSiteID(c.Request.Context()) == 0 {
-		if data, err := h.tickets.Summary(c.Request.Context(), ticket.Actor{ID: subject.UserID, Admin: user.IsAdmin()}); err == nil {
+	if checkTickets {
+		siteID := service.PartnerSiteID(c.Request.Context())
+		actor := ticket.Actor{ID: subject.UserID, Admin: siteID == 0 && user.IsAdmin(), SiteID: siteID, IncludeOwned: siteID == 0 && (!initialTickets || user.TicketOwnerSiteID != 0)}
+		if initialTickets && !actor.Admin && !user.HasOpenTickets && !actor.IncludeOwned {
+			summary = &ticket.Summary{Open: map[int64]int64{}, Unread: map[int64]int64{}}
+		} else if data, err := h.tickets.Summary(c.Request.Context(), actor); err == nil {
 			summary = &data
 		} else {
 			slog.Warn("ticket summary unavailable")

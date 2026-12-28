@@ -13,7 +13,7 @@ import { ticketsAPI } from '@/api/tickets'
 import { getAuthToken } from '@/api/auth'
 
 const props = defineProps<{
-  admin: boolean
+  admin: boolean | 'owner'
   ticketId: number
   messageId: number
   imageId: string

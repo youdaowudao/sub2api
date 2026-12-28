@@ -33,7 +33,7 @@
       <template v-else>
         <nav class="flex flex-nowrap gap-2 overflow-x-auto pb-1 sm:flex-wrap" :aria-label="t('partner.title')">
           <button v-for="tab in visibleTabs" :key="tab" type="button" class="btn shrink-0 whitespace-nowrap" :class="tab === current ? 'btn-primary' : 'btn-secondary'"
-            :aria-pressed="tab === current" @click="current = tab">{{ tab === 'home' || tab === 'settings' || tab === 'wallet' || tab === 'guide' ? t('partner.' + tab) : t('partner.admin.' + tab) }}</button>
+            :aria-pressed="tab === current" @click="current = tab">{{ tab === 'tickets' ? t('tickets.management') : tab === 'home' || tab === 'settings' || tab === 'wallet' || tab === 'guide' ? t('partner.' + tab) : t('partner.admin.' + tab) }}<span v-if="tab === 'tickets' && auth.tickets?.partner_open" class="ml-1 rounded-full bg-amber-700 px-2 text-xs text-white">{{ auth.tickets.partner_open }}</span></button>
         </nav>
         <div v-show="current === 'home'" class="card space-y-4 p-6">
           <h2 class="break-words text-xl font-semibold">{{ workspace.site.name || (workspace.site.temporary ? t('partner.home') : workspace.site.host) }}</h2>
@@ -71,6 +71,7 @@
             <button type="button" class="btn btn-secondary" @click="current = 'guide'">{{ t('partner.guide') }}</button>
           </div>
         </div>
+        <TicketsView v-if="current === 'tickets'" owner />
         <PartnerGuide v-if="current === 'guide'" :site="workspace.site" :tools="workspace.policy.tools" :origin="shareURL"
           @wallet="current = 'wallet'" />
         <PartnerWallet v-if="current === 'wallet'" :site="workspace.site" @balance="workspace.site.wallet_balance = $event" />
@@ -135,10 +136,11 @@ import PartnerRegistrationEditor from '@/features/partner/components/PartnerRegi
 import PartnerGroups from '@/features/partner/components/PartnerGroups.vue'
 import PartnerFinance from '@/features/partner/components/PartnerFinance.vue'
 import PartnerRecords from '@/features/partner/components/PartnerRecords.vue'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ImageUpload from '@/components/common/ImageUpload.vue'
+import { useAuthStore } from '@/stores/auth'
 import PartnerGuide from '@/features/partner/components/PartnerGuide.vue'
 import SiteAddressFields from '@/features/brand/components/SiteAddressFields.vue'
 import SiteBrandEditor from '@/features/brand/components/SiteBrandEditor.vue'
@@ -151,7 +153,9 @@ const appStore = useAppStore()
 const workspace = ref<PartnerWorkspace>()
 const busy = ref(false)
 const failure = ref('')
-const tabs = ['home', 'settings', 'wallet', 'finance', 'codes', 'groups', 'registration', 'invitations', 'customers', 'events', 'guide'] as const
+const TicketsView = defineAsyncComponent(() => import('./TicketsView.vue'))
+const auth = useAuthStore()
+const tabs = ['home', 'settings', 'wallet', 'finance', 'codes', 'groups', 'registration', 'invitations', 'customers', 'events', 'tickets', 'guide'] as const
 const operating = computed(() => !!workspace.value?.policy.enabled && workspace.value.site?.state === 'active')
 const visibleTabs = computed(() => tabs.filter(tab => tab !== 'groups' || operating.value))
 const current = ref<typeof tabs[number]>('home')

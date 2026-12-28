@@ -258,6 +258,7 @@ export default {
     remove: '移除图片',
     attach: '添加图片',
     search: '搜索工单号或标题',
+    siteNumber: '分站编号',
     adminSearch: '搜索工单号、标题、用户或站点',
     all: '全部状态',
     status: '工单状态',

@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  <component :is="owner ? 'section' : AppLayout">
     <div class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <nav class="flex gap-2" :aria-label="t(admin ? 'tickets.management' : 'tickets.personal')">
@@ -15,6 +15,8 @@
       <form class="card flex flex-wrap items-center gap-3 p-4" @submit.prevent="loadList(1)">
         <input v-model="search" type="search" class="input min-w-40 flex-1"
           :aria-label="t('common.search')" :placeholder="t(admin ? 'tickets.adminSearch' : 'tickets.search')" />
+        <input v-if="props.admin" v-model.trim="siteFilter" class="input w-32" type="text" inputmode="numeric"
+          pattern="[1-9][0-9]*" :aria-label="t('tickets.siteNumber')" :placeholder="t('tickets.siteNumber')" />
         <select v-model="filter" class="input w-auto" :aria-label="t('tickets.status')" @change="loadList(1)">
           <option value="">{{ t('tickets.all') }}</option>
           <option v-for="state in filters" :key="state" :value="state">{{ t('tickets.' + state) }}</option>
@@ -43,7 +45,7 @@
           <button type="button" class="min-w-0 flex-1 space-y-1 text-left" :disabled="busy" @click="open(item.id)">
             <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500">
               <span>#{{ item.id }}</span>
-              <span v-if="admin">{{ item.site_name || t('tickets.main') }} · {{ item.email || '#' + item.user_id }}</span>
+              <span v-if="admin">{{ siteLabel(item) }} · {{ item.email || '#' + item.user_id }}</span>
               <span class="badge" :class="item.pending ? 'badge-warning' : 'badge-primary'">{{ status(item) }}</span>
               <span v-if="item.unread" class="badge badge-danger">{{ t('tickets.unread') }}</span>
             </div>
@@ -103,12 +105,12 @@
             <span class="font-medium">{{ author(message) }}</span>
             <span>{{ formatDateTime(message.time) }}</span>
             <span v-if="admin && message.revisions?.length">{{ t('tickets.edited') }}</span>
-            <button v-if="admin && message.revision_id" class="ml-auto text-primary-600 dark:text-primary-400"
+            <button v-if="props.admin && message.revision_id" class="ml-auto text-primary-600 dark:text-primary-400"
               :disabled="busy" @click="edit(message)">{{ t('tickets.edit') }}</button>
           </header>
           <p v-if="message.body" class="whitespace-pre-wrap break-words text-sm">{{ message.body }}</p>
           <div v-if="message.images?.length" class="flex flex-wrap gap-2">
-            <TicketPhoto v-for="image in message.images" :key="image.id" :admin="admin"
+            <TicketPhoto v-for="image in message.images" :key="image.id" :admin="scope"
               :session-guard="identity.isCurrent" :ticket-id="detail.item.id" :message-id="message.id" :image-id="image.id" />
           </div>
           <p v-if="message.action !== 'create' && message.action !== 'reply'" class="text-sm">{{ t('tickets.' + message.action) }}</p>
@@ -143,7 +145,7 @@
         <p v-if="error" role="alert" class="text-sm text-red-600">{{ error }}</p>
       </div>
     </BaseDialog>
-  </AppLayout>
+  </component>
 </template>
 
 <script setup lang="ts">
@@ -162,8 +164,9 @@ import TicketPhoto from '@/components/user/TicketPhoto.vue'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 
-const props = defineProps<{ admin?: boolean }>()
-const admin = computed(() => !!props.admin)
+const props = defineProps<{ admin?: boolean; owner?: boolean }>()
+const admin = computed(() => !!props.admin || !!props.owner)
+const scope = computed(() => props.owner ? 'owner' as const : admin.value)
 const auth = useAuthStore()
 let identity = captureCanvasIdentity(auth)
 const route = useRoute()
@@ -172,6 +175,7 @@ const { t } = useI18n()
 const items = ref<TicketItem[]>([])
 const section = ref('open')
 const filter = ref('')
+const siteFilter = ref('')
 const search = ref('')
 const page = ref(1)
 const more = ref(false)
@@ -204,10 +208,17 @@ function status(item: TicketItem) {
   return t('tickets.' + (item.status === 'open' ? item.pending ? 'pending' : 'answered' : item.status))
 }
 
+function siteLabel(item: TicketItem) {
+  if (!item.site_id) return t('tickets.main')
+  return [item.site_name, '#' + item.site_id].filter(Boolean).join(' ')
+}
+
 function author(message: TicketMessage) {
   if (admin.value) return (message.staff ? t('tickets.staff') : t('tickets.customer')) + ' #' + message.actor_id
   if (!message.staff) return t('tickets.me')
-  return t('tickets.staff') + (message.number ? ' ' + message.number : '')
+  const item = detail.value?.item
+  const site = item?.site_id ? siteLabel(item) : ''
+  return (site ? site + ' ' : '') + t('tickets.staff') + (message.number ? ' ' + message.number : '')
 }
 
 function clearLink() {
@@ -251,12 +262,24 @@ async function loadList(next: number) {
   loading.value = true
   listError.value = ''
   try {
-    const response = await ticketsAPI.list(admin.value, {
+    const site = props.admin && siteFilter.value ? Number(siteFilter.value) : 0
+    if (props.admin && siteFilter.value && (!Number.isSafeInteger(site) || site <= 0)) {
+      listError.value = t('tickets.siteNumber')
+      return
+    }
+    const params = {
+      ...(site ? { site_id: site } : {}),
       page: next, archive: section.value === 'archive' ? 1 : 0, search: search.value.trim(), status: filter.value
-    }, { sessionGuard: identity.isCurrent })
+    }
+    const applyQueue = props.owner && !params.archive ? auth.ownerQueueReceipt('list') : undefined
+    const response = await ticketsAPI.list(scope.value, params, { sessionGuard: identity.isCurrent })
     if (token !== request || !checkSession()) return
     if (!admin.value) {
       for (const item of response.items) item.unread = auth.syncTicket(item)
+    } else if (applyQueue) {
+      const complete = !params.status && !params.search && next === 1 && !response.more
+      const seen = response.items.length + Number(response.more)
+      if (complete || seen > (auth.tickets?.partner_open ?? 0)) applyQueue(seen)
     }
     page.value = next
     items.value = response.items
@@ -276,7 +299,7 @@ async function open(id: number, before?: number) {
   listError.value = ''
   limit.value = []
   try {
-    const data = await ticketsAPI.detail(admin.value, id, before, { sessionGuard: identity.isCurrent })
+    const data = await ticketsAPI.detail(scope.value, id, before, { sessionGuard: identity.isCurrent })
     if (token !== request || !checkSession()) return
     if (!admin.value) data.item.unread = auth.syncTicket(data.item)
     const index = items.value.findIndex(item => item.id === id)
@@ -335,7 +358,9 @@ function updateItem(item: TicketItem, result: TicketResult, action: TicketComman
     if (action === 'reply' || action === 'reply_close') item.preview = event.body || t('tickets.image')
   }
   const delta = Number(isOpen) - Number(wasOpen)
-  if (delta && !result.replayed && (admin.value || auth.isAdmin)) auth.updateTickets({ managed: delta })
+  if (delta && !result.replayed) {
+    if (props.admin || auth.isAdmin) auth.updateTickets({ managed: delta })
+  }
   if (delta) {
     items.value = items.value.filter(row => row.id !== item.id)
     undo.value = isOpen ? undefined : { ...item }
@@ -356,12 +381,14 @@ async function submit(id: number, command: Omit<TicketCommand, 'request_id'>, fi
   listError.value = ''
   limit.value = []
   try {
-    const staff = admin.value
+    const staff = scope.value
+    const applyQueue = staff === 'owner' ? auth.ownerQueueReceipt('change') : undefined
     const current = identity.isCurrent
     const result = await ticketsAPI.submit(staff, id, { ...command, request_id: retry.id }, files, { sessionGuard: current })
     // The ticket has been saved even if the original page was closed before the response.
-    if (!staff && !result.limit?.length && current(getAuthToken())) {
-      auth.syncTicket({ ...result, answer_id: 0, unread: false })
+    if (!result.limit?.length && current(getAuthToken())) {
+      if (result.partner_open !== undefined) applyQueue?.(result.partner_open)
+      if (!staff) auth.syncTicket({ ...result, answer_id: 0, unread: false })
     }
     if (token !== request || !checkSession()) return
     retry = undefined
@@ -495,6 +522,7 @@ function resetPage(clearDraft: boolean) {
   section.value = 'open'
   filter.value = ''
   search.value = ''
+  siteFilter.value = ''
   undo.value = undefined
   items.value = []
   listError.value = ''

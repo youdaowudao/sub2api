@@ -29,6 +29,14 @@ func NewTicketHandler(repo ticket.Repository, files *ticket.Files, payments *ser
 }
 
 func (h *TicketHandler) Register(group *gin.RouterGroup, admin bool) {
+	h.register(group, admin, false)
+}
+
+func (h *TicketHandler) RegisterOwner(group *gin.RouterGroup) {
+	h.register(group.Group("/partner"), false, true)
+}
+
+func (h *TicketHandler) register(group *gin.RouterGroup, admin, owner bool) {
 	routes := group.Group("/tickets", func(c *gin.Context) {
 		subject, ok := middleware.GetAuthSubjectFromContext(c)
 		_, machine := middleware.MachineCredentialReason(c)
@@ -37,18 +45,19 @@ func (h *TicketHandler) Register(group *gin.RouterGroup, admin bool) {
 			response.Forbidden(c, "请使用网页登录工单")
 			return
 		}
-		if service.PartnerSiteID(c.Request.Context()) != 0 {
+		siteID := service.PartnerSiteID(c.Request.Context())
+		if (admin || owner) && siteID != 0 {
 			c.AbortWithStatus(http.StatusNotFound)
 			return
 		}
 		c.Header("Cache-Control", "private, no-store")
-		c.Set("ticket_actor", ticket.Actor{ID: subject.UserID, Admin: admin})
+		c.Set("ticket_actor", ticket.Actor{ID: subject.UserID, Admin: admin, Owner: owner, SiteID: siteID})
 	})
 	routes.GET("", h.List)
 	routes.GET("/:id", h.Detail)
 	routes.GET("/:id/messages/:messageID/images/:imageID", h.Image)
 	routes.POST("/:id/actions", h.Change)
-	if !admin {
+	if !admin && !owner {
 		routes.POST("", h.Create)
 		routes.POST("/:id/read", h.Read)
 	}
@@ -117,7 +126,7 @@ func (h *TicketHandler) Read(c *gin.Context) {
 		response.ErrorFrom(c, ticket.ErrInvalid)
 		return
 	}
-	result, err := h.repo.Read(c.Request.Context(), ticketActor(c).ID, id, data.Through)
+	result, err := h.repo.Read(c.Request.Context(), ticketActor(c), id, data.Through)
 	if !response.ErrorFrom(c, err) {
 		response.Success(c, result)
 	}

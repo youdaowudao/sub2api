@@ -198,12 +198,43 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 }
 
 func (r *userRepository) GetByID(ctx context.Context, id int64) (*service.User, error) {
-	m, err := r.client.User.Query().Where(dbuser.IDEQ(id), userSiteScope(ctx)).Only(ctx)
+	q := r.client.User.Query().Where(dbuser.IDEQ(id), userSiteScope(ctx))
+	// One indexed eligibility check on session restore. No periodic lookup
+	// for idle customers. Scope comes from the user row, not URL parameters.
+	withTickets := service.WantsTicketProfile(ctx) && r.client.Driver().Dialect() == "postgres"
+	if withTickets {
+		q.Where(func(s *entsql.Selector) {
+			s.AppendSelectExprAs(entsql.Expr(`EXISTS (SELECT 1 FROM support_tickets st
+				WHERE st.user_id=users.id AND st.site_id IS NOT DISTINCT FROM users.partner_site_id
+				AND st.status='open')`), "has_open_tickets")
+			if service.PartnerSiteID(ctx) == 0 {
+				s.AppendSelectExprAs(entsql.Expr(`COALESCE((
+					SELECT p.id FROM partner_sites p WHERE p.owner_id=users.id
+					AND EXISTS (SELECT 1 FROM support_tickets st WHERE st.site_id=p.id AND st.status='open')
+				),0)`), "ticket_owner_site_id")
+			}
+		})
+	}
+	m, err := q.Only(ctx)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
 
 	out := userEntityToService(m)
+	if withTickets {
+		open, err := m.Value("has_open_tickets")
+		if err != nil {
+			return nil, err
+		}
+		out.HasOpenTickets, _ = open.(bool)
+		if service.PartnerSiteID(ctx) == 0 {
+			owned, err := m.Value("ticket_owner_site_id")
+			if err != nil {
+				return nil, err
+			}
+			out.TicketOwnerSiteID, _ = owned.(int64)
+		}
+	}
 	groups, err := r.loadAllowedGroups(ctx, []int64{id})
 	if err != nil {
 		return nil, err

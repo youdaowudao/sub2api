@@ -185,6 +185,9 @@ func (h *UserHandler) ResolvePartner(c *gin.Context) {
 		"/api/v1/payment/orders/verify", "/api/v1/payment/orders/:id/cancel", "/api/v1/payment/orders/:id/refund-request",
 		"/api/v1/payment/orders/refund-eligible-providers", "/api/v1/payment/public/orders/verify", "/api/v1/payment/public/orders/resolve":
 		return
+	case "/api/v1/user/tickets", "/api/v1/user/tickets/:id", "/api/v1/user/tickets/:id/read",
+		"/api/v1/user/tickets/:id/messages/:messageID/images/:imageID", "/api/v1/user/tickets/:id/actions":
+		return
 	case "/api/v1/settings/public", "/api/v1/settings/email-unsubscribe", "/api/v1/auth/me",
 		"/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/refresh", "/api/v1/auth/login/2fa",
 		"/api/v1/auth/send-verify-code", "/api/v1/auth/validate-invitation-code",

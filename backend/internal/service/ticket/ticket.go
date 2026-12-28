@@ -39,13 +39,19 @@ var (
 )
 
 type Actor struct {
-	ID    int64
-	Admin bool
+	ID           int64
+	Admin        bool
+	Owner        bool
+	IncludeOwned bool  // Include the signed-in owner’s queue in profile counts.
+	SiteID       int64 // Trusted request host for personal tickets. Zero means main site.
 }
+
+func (a Actor) Staff() bool { return a.Admin || a.Owner }
 
 type Summary struct {
 	Open        map[int64]int64 `json:"open"`
 	Unread      map[int64]int64 `json:"unread"`
+	PartnerOpen int64           `json:"partner_open,omitempty"`
 	Managed     int64           `json:"managed"`
 	LatestEvent int64           `json:"latest_event"`
 }
@@ -142,15 +148,16 @@ type Reference struct {
 }
 
 type Result struct {
-	Event     *Message    `json:"event,omitempty"`
-	KeepFiles bool        `json:"-"`
-	ID        int64       `json:"id"`
-	Status    string      `json:"status"`
-	Version   int64       `json:"version"`
-	Pending   bool        `json:"pending"`
-	Answered  bool        `json:"answered"`
-	Replayed  bool        `json:"replayed,omitempty"`
-	Limit     []Reference `json:"limit,omitempty"`
+	Event       *Message    `json:"event,omitempty"`
+	KeepFiles   bool        `json:"-"`
+	ID          int64       `json:"id"`
+	Status      string      `json:"status"`
+	Version     int64       `json:"version"`
+	Pending     bool        `json:"pending"`
+	Answered    bool        `json:"answered"`
+	PartnerOpen *int64      `json:"partner_open,omitempty"`
+	Replayed    bool        `json:"replayed,omitempty"`
+	Limit       []Reference `json:"limit,omitempty"`
 }
 
 type Repository interface {
@@ -158,7 +165,7 @@ type Repository interface {
 	List(context.Context, Actor, Query) (Page, error)
 	Detail(context.Context, Actor, int64, int64, int) (Detail, error)
 	Image(context.Context, Actor, int64, int64, string) (Image, error)
-	Read(context.Context, int64, int64, int64) (ReadResult, error)
+	Read(context.Context, Actor, int64, int64) (ReadResult, error)
 	Create(context.Context, Actor, Command) (Result, error)
 	Change(context.Context, Actor, int64, Command) (Result, error)
 }
@@ -180,7 +187,7 @@ func (c *Command) Prepare(actor Actor, uploads [][]byte) error {
 		if !hasText && len(uploads) == 0 {
 			return infraerrors.BadRequest("TICKET_EMPTY", "请填写内容或添加图片")
 		}
-		if c.Action == Create && (actor.Admin || c.Title == "") || c.Action == ReplyClose && !actor.Admin {
+		if c.Action == Create && (actor.Staff() || c.Title == "") || c.Action == ReplyClose && !actor.Staff() {
 			return ErrInvalid
 		}
 	case Edit:
@@ -188,7 +195,7 @@ func (c *Command) Prepare(actor Actor, uploads [][]byte) error {
 			return ErrInvalid
 		}
 	case Resolve, Close, Reopen, Undo:
-		if hasText || len(uploads) != 0 || actor.Admin && c.Action == Resolve {
+		if hasText || len(uploads) != 0 || actor.Staff() && c.Action == Resolve {
 			return ErrInvalid
 		}
 	default:
@@ -233,8 +240,11 @@ func (s State) Next(actor Actor, c Command) (string, error) {
 	if (c.Action == Reply || c.Action == ReplyClose) && s.Status != Open {
 		return "", ErrClosed
 	}
-	if c.Version != s.Result(0, actor.Admin).Version {
+	if c.Version != s.Result(0, actor.Staff()).Version {
 		return "", ErrChanged
+	}
+	if c.Action == Edit && !actor.Admin {
+		return "", ErrInvalid
 	}
 	if c.Action == Edit {
 		return s.Status, nil

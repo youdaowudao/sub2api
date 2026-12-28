@@ -126,7 +126,7 @@
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
-            <span v-if="item.count" :key="item.latest" class="ticket-count" :class="{ 'ticket-dot': sidebarCollapsed, 'ticket-flash': item.flash }">
+            <span v-if="item.count" class="ticket-count" :class="{ 'ticket-dot': sidebarCollapsed }">
               {{ sidebarCollapsed ? '' : item.count }}
             </span>
           </router-link>
@@ -149,7 +149,7 @@
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
-            <span v-if="item.count" :key="item.latest" class="ticket-count" :class="{ 'ticket-dot': sidebarCollapsed, 'ticket-flash': item.flash }">
+            <span v-if="item.count" class="ticket-count" :class="{ 'ticket-dot': sidebarCollapsed }">
               {{ sidebarCollapsed ? '' : item.count }}
             </span>
           </router-link>
@@ -209,7 +209,7 @@
 <script lang="ts">
 // Page navigation replaces AppSidebar. Keep the visible notification history
 // only for the current login in this tab, independent of the component.
-let flashed = { userId: 0, session: 0, personal: 0, managed: 0 }
+let flashed = { userId: 0, session: 0, managed: 0 }
 </script>
 
 <script setup lang="ts">
@@ -781,6 +781,7 @@ function buildSelfNavItems(): NavItem[] {
         { path: '/purchase', label: t('partner.online.customer'), icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagPayment },
       ] : []),
       { path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
+      { path: '/tickets', label: t('tickets.personal'), icon: SupportIcon, count: authStore.activeUnreadTickets },
       { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon },
       { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
       { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
@@ -797,10 +798,10 @@ function buildSelfNavItems(): NavItem[] {
     ...channelNavItems(),
     { path: '/subscriptions', label: t('nav.mySubscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/purchase', label: purchaseNavLabel.value, icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagPayment },
-    { path: '/tickets', label: t('tickets.personal'), icon: SupportIcon, count: authStore.unreadTickets, latest: ticketFlash.value.personal, flash: ticketFlash.value.flashPersonal },
+    { path: '/tickets', label: t('tickets.personal'), icon: SupportIcon, count: authStore.activeUnreadTickets },
     { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true, featureFlag: flagPayment },
     { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true, featureFlag: flagRedeemPage },
-    { path: '/partner', label: t('partner.title'), icon: GlobeIcon, featureFlag: flagPartner },
+    { path: '/partner', label: t('partner.title'), icon: GlobeIcon, featureFlag: flagPartner, count: authStore.tickets?.partner_open },
     { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },
     { path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon, featureFlag: flagMCP },
@@ -840,21 +841,18 @@ const customMenuItemsForAdmin = computed(() => {
     .sort((a, b) => a.sort_order - b.sort_order)
 })
 
-const ticketFlash = ref({ personal: 0, managed: 0, flashPersonal: false, flashManaged: false })
+const ticketFlash = ref({ managed: 0, flashManaged: false })
 watch(() => [
   authStore.user?.id ?? 0,
   authStore.logoutVersion ?? 0,
-  authStore.ticketReplyVersion ?? 0,
   authStore.tickets?.latest_event ?? 0
-] as const, ([userId, session, reply, event]) => {
+] as const, ([userId, session, event]) => {
   if (flashed.userId !== userId || flashed.session !== session) {
-    flashed = { userId, session, personal: 0, managed: 0 }
+    flashed = { userId, session, managed: 0 }
   }
-  const flashPersonal = reply > flashed.personal
   const flashManaged = event > flashed.managed
-  if (flashPersonal) flashed.personal = reply
   if (flashManaged) flashed.managed = event
-  ticketFlash.value = { personal: flashed.personal, managed: flashed.managed, flashPersonal, flashManaged }
+  ticketFlash.value = { managed: flashed.managed, flashManaged }
 }, { immediate: true })
 
 // Admin navigation items

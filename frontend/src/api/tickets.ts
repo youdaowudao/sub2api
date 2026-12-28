@@ -5,6 +5,7 @@ export interface TicketSummary {
   unread: Record<number, number>
   managed: number
   latest_event: number
+  partner_open?: number
 }
 
 export interface TicketItem {
@@ -76,22 +77,26 @@ export interface TicketResult {
   version: number
   pending: boolean
   answered: boolean
+  partner_open?: number
   replayed?: boolean
   limit?: Pick<TicketItem, 'id' | 'title'>[]
 }
 
-function path(admin: boolean) {
+export type TicketScope = boolean | 'owner'
+
+function path(admin: TicketScope) {
+  if (admin === 'owner') return '/user/partner/tickets'
   return admin ? '/admin/tickets' : '/user/tickets'
 }
 
 export const ticketsAPI = {
-  async list(admin: boolean, params: { archive: number; page: number; status: string; search: string; site_id?: number }, options: SessionRequestOptions) {
+  async list(admin: TicketScope, params: { archive: number; page: number; status: string; search: string; site_id?: number }, options: SessionRequestOptions) {
     return (await apiClient.get<TicketPage>(path(admin), { ...options, params })).data
   },
-  async detail(admin: boolean, id: number, before: number | undefined, options: SessionRequestOptions) {
+  async detail(admin: TicketScope, id: number, before: number | undefined, options: SessionRequestOptions) {
     return (await apiClient.get<TicketDetail>(`${path(admin)}/${id}`, { ...options, params: { before } })).data
   },
-  async submit(admin: boolean, id: number, command: TicketCommand, files: File[], options: SessionRequestOptions) {
+  async submit(admin: TicketScope, id: number, command: TicketCommand, files: File[], options: SessionRequestOptions) {
     const url = id ? `${path(admin)}/${id}/actions` : path(admin)
     if (!files.length) return (await apiClient.post<TicketResult>(url, command, options)).data
     const form = new FormData()
@@ -102,7 +107,7 @@ export const ticketsAPI = {
   async read(id: number, through: number, options: SessionRequestOptions) {
     return (await apiClient.post<{ changed: boolean; unread: boolean }>(`/user/tickets/${id}/read`, { through }, options)).data
   },
-  async image(admin: boolean, id: number, messageID: number, key: string, options: SessionRequestOptions) {
+  async image(admin: TicketScope, id: number, messageID: number, key: string, options: SessionRequestOptions) {
     const url = `${path(admin)}/${id}/messages/${messageID}/images/${encodeURIComponent(key)}`
     const response = await apiClient.get<Blob>(url, {
       ...options, responseType: 'blob', validateStatus: status => status === 200 || status === 404

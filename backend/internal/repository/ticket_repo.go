@@ -18,9 +18,12 @@ func NewTicketRepository(db *sql.DB) ticket.Repository {
 	return &ticketRepository{db: db}
 }
 
-// A personal request always includes both the owner and the main-site scope.
-// Only the authenticated admin route can select the cross-site management view.
-const ticketScope = `($2::boolean OR (t.user_id = $1 AND t.site_id IS NULL))`
+// $1 and $3 identify the signed-in customer and host. Staff scope comes
+// from the route. An owner cannot select a site with a query parameter.
+const ticketScope = `(
+    (NOT $2::boolean AND t.user_id=$1 AND (($3::bigint=0 AND t.site_id IS NULL) OR ($3>0 AND t.site_id IS NOT NULL AND t.site_id=$3)))
+    OR ($2 AND ($4::boolean OR t.site_id=(SELECT id FROM partner_sites WHERE owner_id=$1)))
+)`
 
 func (r *ticketRepository) Summary(ctx context.Context, a ticket.Actor) (ticket.Summary, error) {
 	var s ticket.Summary
@@ -30,13 +33,16 @@ func (r *ticketRepository) Summary(ctx context.Context, a ticket.Actor) (ticket.
                COALESCE(jsonb_object_agg(id,last_answer_id)
                    FILTER (WHERE mine AND last_answer_id>read_message_id),'{}'::jsonb),
                count(*) FILTER (WHERE $2 AND status='open'),
-               COALESCE(max(last_event_id) FILTER (WHERE $2 AND status='open'),0)
+               COALESCE(max(last_event_id) FILTER (WHERE $2 AND status='open'),0),
+               count(*) FILTER (WHERE owned AND status='open')
         FROM (
             SELECT id, status, visible_event_id, last_answer_id, read_message_id, last_event_id,
-                   user_id=$1 AND site_id IS NULL AS mine
+                   user_id=$1 AND (($3::bigint=0 AND site_id IS NULL) OR ($3>0 AND site_id IS NOT NULL AND site_id=$3)) AS mine,
+                   site_id, (site_id=mine_site) AS owned
             FROM support_tickets
-            WHERE (user_id=$1 AND site_id IS NULL) OR ($2::boolean AND status='open')
-        ) scope`, a.ID, a.Admin).Scan(&open, &unread, &s.Managed, &s.LatestEvent)
+            CROSS JOIN (SELECT CASE WHEN $4::boolean THEN (SELECT id FROM partner_sites WHERE owner_id=$1) END AS mine_site) owner_scope
+            WHERE (user_id=$1 AND (($3::bigint=0 AND site_id IS NULL) OR ($3>0 AND site_id IS NOT NULL AND site_id=$3))) OR (status='open' AND ($2::boolean OR site_id=mine_site))
+        ) scope`, a.ID, a.Admin, a.SiteID, a.IncludeOwned).Scan(&open, &unread, &s.Managed, &s.LatestEvent, &s.PartnerOpen)
 	if err != nil {
 		return s, err
 	}
@@ -63,7 +69,7 @@ const ticketColumns = `
         ORDER BY id DESC LIMIT 1
     ) revision ON true
     LEFT JOIN users u ON $2 AND u.id=t.user_id AND u.partner_site_id IS NOT DISTINCT FROM t.site_id
-    LEFT JOIN partner_sites site ON $2 AND site.id=t.site_id
+    LEFT JOIN partner_sites site ON site.id=t.site_id
     WHERE ` + ticketScope
 
 type ticketScanner interface {
@@ -84,15 +90,15 @@ func scanTicket(row ticketScanner) (ticket.Item, error) {
 func (r *ticketRepository) List(ctx context.Context, a ticket.Actor, q ticket.Query) (ticket.Page, error) {
 	page := ticket.Page{Items: []ticket.Item{}}
 	rows, err := r.db.QueryContext(ctx, `SELECT `+ticketColumns+`
-        AND (t.status<>'open')=$3
-        AND ($4::text='' OR t.status=$4 OR ($4='pending' AND t.status='open' AND t.last_message_id<>t.last_answer_id)
-            OR ($4='answered' AND t.status='open' AND t.last_message_id=t.last_answer_id))
-        AND ($5::bigint=0 OR t.site_id=$5)
-        AND ($6::text='' OR t.id::text=$6 OR strpos(lower(t.title),lower($6))>0
-            OR ($2 AND (t.user_id::text=$6 OR strpos(lower(u.email),lower($6))>0 OR strpos(lower(site.name),lower($6))>0)))
+        AND (t.status<>'open')=$5
+        AND ($6::text='' OR t.status=$6 OR ($6='pending' AND t.status='open' AND t.last_message_id<>t.last_answer_id)
+            OR ($6='answered' AND t.status='open' AND t.last_message_id=t.last_answer_id))
+        AND ($7::bigint=0 OR t.site_id=$7)
+        AND ($8::text='' OR t.id::text=$8 OR strpos(lower(t.title),lower($8))>0
+            OR ($2 AND (t.user_id::text=$8 OR strpos(lower(u.email),lower($8))>0 OR strpos(lower(site.name),lower($8))>0)))
         ORDER BY (t.status='open' AND t.last_message_id<>t.last_answer_id) DESC,
             CASE WHEN $2 THEN t.last_event_id ELSE t.visible_event_id END DESC
-        LIMIT $7 OFFSET $8`, a.ID, a.Admin, q.Archived, q.Status, q.SiteID, strings.TrimSpace(q.Search), q.Size+1, (q.Page-1)*q.Size)
+        LIMIT $9 OFFSET $10`, a.ID, a.Staff(), a.SiteID, a.Admin, q.Archived, q.Status, q.SiteID, strings.TrimSpace(q.Search), q.Size+1, (q.Page-1)*q.Size)
 	if err != nil {
 		return page, err
 	}
@@ -113,7 +119,7 @@ func (r *ticketRepository) List(ctx context.Context, a ticket.Actor, q ticket.Qu
 
 func (r *ticketRepository) Detail(ctx context.Context, a ticket.Actor, id, before int64, size int) (ticket.Detail, error) {
 	detail := ticket.Detail{Messages: []ticket.Message{}}
-	item, err := scanTicket(r.db.QueryRowContext(ctx, `SELECT `+ticketColumns+` AND t.id=$3`, a.ID, a.Admin, id))
+	item, err := scanTicket(r.db.QueryRowContext(ctx, `SELECT `+ticketColumns+` AND t.id=$5`, a.ID, a.Staff(), a.SiteID, a.Admin, id))
 	if err != nil {
 		return detail, err
 	}
@@ -134,7 +140,7 @@ func (r *ticketRepository) Detail(ctx context.Context, a ticket.Actor, id, befor
         SELECT m.id,m.action,m.staff,COALESCE(s.number,0),
                COALESCE(ed.current_body,m.body),m.images,m.created_at,
                CASE WHEN $5 THEN m.actor_id ELSE 0 END,
-               CASE WHEN $5 AND m.staff AND m.action IN ('reply','reply_close') THEN COALESCE(ed.last_id,m.id) ELSE 0 END,
+               CASE WHEN $6 AND m.staff AND m.action IN ('reply','reply_close') THEN COALESCE(ed.last_id,m.id) ELSE 0 END,
                CASE WHEN $5 AND ed.last_id IS NOT NULL THEN m.body ELSE '' END,
                CASE WHEN $5 THEN COALESCE(ed.history,'[]'::jsonb) ELSE '[]'::jsonb END
         FROM messages m
@@ -145,7 +151,7 @@ func (r *ticketRepository) Detail(ctx context.Context, a ticket.Actor, id, befor
             FROM support_ticket_messages
             WHERE ticket_id=m.ticket_id AND action='edit' AND target_id=m.id
         ) ed ON true
-        ORDER BY m.id DESC`, id, item.Version, before, size+1, a.Admin)
+        ORDER BY m.id DESC`, id, item.Version, before, size+1, a.Staff(), a.Admin)
 	if err != nil {
 		return detail, err
 	}
@@ -167,7 +173,7 @@ func (r *ticketRepository) Detail(ctx context.Context, a ticket.Actor, id, befor
 		if err := json.Unmarshal(history, &msg.Revisions); err != nil {
 			return detail, err
 		}
-		if !a.Admin && item.Unread && msg.ID > item.ReadMessageID && detail.ReadThrough == 0 && msg.Staff && (msg.Action == ticket.Reply || msg.Action == ticket.ReplyClose) {
+		if !a.Staff() && item.Unread && msg.ID > item.ReadMessageID && detail.ReadThrough == 0 && msg.Staff && (msg.Action == ticket.Reply || msg.Action == ticket.ReplyClose) {
 			detail.ReadThrough = msg.ID
 		}
 		detail.Messages = append(detail.Messages, msg)
@@ -175,15 +181,18 @@ func (r *ticketRepository) Detail(ctx context.Context, a ticket.Actor, id, befor
 	return detail, rows.Err()
 }
 
-func (r *ticketRepository) Read(ctx context.Context, userID, id, through int64) (ticket.ReadResult, error) {
+func (r *ticketRepository) Read(ctx context.Context, a ticket.Actor, id, through int64) (ticket.ReadResult, error) {
 	var result ticket.ReadResult
+	if a.Staff() {
+		return result, ticket.ErrNotFound
+	}
 	err := r.db.QueryRowContext(ctx, `
         UPDATE support_tickets t SET read_message_id=$3
-        WHERE t.user_id=$1 AND t.site_id IS NULL AND t.id=$2
+        WHERE t.user_id=$1 AND t.site_id IS NOT DISTINCT FROM NULLIF($4::bigint,0) AND t.id=$2
           AND t.read_message_id<$3 AND $3<=t.last_answer_id
           AND EXISTS (SELECT 1 FROM support_ticket_messages m
                 WHERE m.ticket_id=t.id AND m.id=$3 AND m.staff AND m.action IN ('reply','reply_close'))
-        RETURNING t.last_answer_id>t.read_message_id`, userID, id, through).Scan(&result.Unread)
+        RETURNING t.last_answer_id>t.read_message_id`, a.ID, id, through, a.SiteID).Scan(&result.Unread)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
 	}
@@ -198,7 +207,7 @@ func (r *ticketRepository) Image(ctx context.Context, a ticket.Actor, id, messag
         FROM support_tickets t
         JOIN support_ticket_messages m ON m.ticket_id=t.id
         CROSS JOIN LATERAL jsonb_array_elements(m.images) AS image
-        WHERE `+ticketScope+` AND t.id=$3 AND m.id=$4 AND image->>'id'=$5`, a.ID, a.Admin, id, messageID, key).Scan(&img.ID, &img.MIME)
+        WHERE `+ticketScope+` AND t.id=$5 AND m.id=$6 AND image->>'id'=$7`, a.ID, a.Staff(), a.SiteID, a.Admin, id, messageID, key).Scan(&img.ID, &img.MIME)
 	if errors.Is(err, sql.ErrNoRows) {
 		return img, ticket.ErrNotFound
 	}

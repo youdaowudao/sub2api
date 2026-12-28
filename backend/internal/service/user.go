@@ -1,28 +1,43 @@
 package service
 
 import (
+	"context"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
+// Only initial profile restoration needs to discover open tickets on another device.
+type ticketProfileKey struct{}
+
+func WithTicketProfile(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ticketProfileKey{}, true)
+}
+
+func WantsTicketProfile(ctx context.Context) bool {
+	enabled, _ := ctx.Value(ticketProfileKey{}).(bool)
+	return enabled
+}
+
 type User struct {
-	ID             int64
-	Email          string
-	Username       string
-	Notes          string
-	AvatarURL      string
-	AvatarSource   string
-	AvatarMIME     string
-	AvatarByteSize int
-	AvatarSHA256   string
-	PasswordHash   string
-	Role           string
-	Balance        float64
-	FrozenBalance  float64
-	Concurrency    int
-	Status         string
-	AllowedGroups  []int64
+	HasOpenTickets    bool  `json:"-"`
+	TicketOwnerSiteID int64 `json:"-"`
+	ID                int64
+	Email             string
+	Username          string
+	Notes             string
+	AvatarURL         string
+	AvatarSource      string
+	AvatarMIME        string
+	AvatarByteSize    int
+	AvatarSHA256      string
+	PasswordHash      string
+	Role              string
+	Balance           float64
+	FrozenBalance     float64
+	Concurrency       int
+	Status            string
+	AllowedGroups     []int64
 	// RestrictPublicGroups narrows the public groups this user may bind to the
 	// ones listed in AllowedGroups. False keeps the default, where every public
 	// group is bindable.

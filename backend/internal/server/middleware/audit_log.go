@@ -153,6 +153,7 @@ var auditActionOverrides = map[string]string{
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/user/tickets":                                 {},
+	"POST /api/v1/user/partner/tickets/:id/actions":             {},
 	"POST /api/v1/user/tickets/:id/actions":                     {},
 	"POST /api/v1/admin/tickets/:id/actions":                    {},
 	"POST /api/v1/user/partner/finance":                         {},

@@ -38,7 +38,7 @@ ent	internal/repository/user_repo.go	userRepository.DisableTotp	45cc67800252	两
 ent	internal/repository/user_repo.go	userRepository.EnableTotp	9b4b8029261a	两边	两步验证，按编号；调用前先核对站号
 ent	internal/repository/user_repo.go	userRepository.ExistsByEmail	658eb38bf359	两边	先按请求上下文限定本站，主站只查站号为空的账户，按站查重和登录
 ent	internal/repository/user_repo.go	userRepository.GetByEmail	2d8a2814447a	两边	先按请求上下文限定本站，主站只查站号为空的账户，按站查重和登录
-ent	internal/repository/user_repo.go	userRepository.GetByID	6bc58b5ac485	两边	先按请求上下文限定本站，主站只查站号为空的账户，按站查重和登录
+ent+sql	internal/repository/user_repo.go	userRepository.GetByID	dfa1a2dc56e3	两边	先按请求上下文限定本站，主站只查站号为空的账户，按站查重和登录
 ent	internal/repository/user_repo.go	userRepository.GetByIDIncludeDeleted	15211261a2d4	两边	先按请求上下文限定本站，主站只查站号为空的账户，按站查重和登录
 ent	internal/repository/user_repo.go	userRepository.GetFirstAdmin	c903377b708e	系统	只处理管理员账号
 ent	internal/repository/user_repo.go	userRepository.ListWithFilters	7e5bcf8e7bd4	只主站	主站用户列表，必须排除分站客户；分站客户另有自己的列表
@@ -125,8 +125,8 @@ ref	internal/repository/audit_ip_related_users.go	buildIPRelatedUsersQuery	16a94
 ref	internal/repository/partner_finance.go	partnerRepository.ReadFinance	bbc3f47d1ba8	只主站	阶段 3，只读取主站站长个人余额核对归属和欠款，由用户登录身份或主站管理员授权限定站号
 ref	internal/repository/partner_finance.go	partnerRepository.ReconcileSites	030a33173c89	只主站	阶段 3，只读取主站站长个人余额核对归属和欠款，由用户登录身份或主站管理员授权限定站号
 ref	internal/repository/partner_owner_transfer.go	partnerRepository.OwnerTransfer	87bdeae13369	只主站	阶段 3，登录主站站长只能从本人个人余额向自己分站一次转入；成功按账号唯一
-ref	internal/repository/ticket_repo.go	ticketRepository.Detail	d850c4b26ed3	两边	登录人只读本人主站工单，管理员按工单用户和站号关联提问人
-ref	internal/repository/ticket_repo.go	ticketRepository.List	b4288aed481a	两边	登录人只读本人主站工单，管理员按工单用户和站号关联提问人
+ref	internal/repository/ticket_repo.go	ticketRepository.Detail	8d5f7313701e	两边	客户限本人本站，经营人限本人经营站，管理员可查各站，按客户号和站号关联
+ref	internal/repository/ticket_repo.go	ticketRepository.List	cb540db1b240	两边	客户限本人本站，经营人限本人经营站，管理员可查各站，按客户号和站号关联
 ref	internal/repository/user_repo_email_blacklist.go	userRepository.ListActiveUsersByEmailAliasProbeKeys	5e6826df6054	只主站	主站防垃圾邮箱，不能停用分站客户
 ref	internal/repository/video_relay_queue.go	(常量或变量) videoRelayPrepareInlineSourcesSQL	184856ecae75	两边	按任务、客户和站号核对分组与报价，主站沿用原权限
 ref	internal/repository/video_relay_queue.go	(常量或变量) videoRelayQueueSourcesSQL	1937b3c32000	两边	视频任务扣费和退款；任务里要写明站号和价格
@@ -177,7 +177,7 @@ sql	internal/repository/partner_user.go	createPartnerCustomer	63a7551ea902	只�
 sql	internal/repository/partner_wallet.go	redeemCodeRepository.ApplyPartnerCode	a2f0dfde09f9	只分站	进货核对站长，客户码核对发行站、客户和站点营业状态，到账先还欠款
 sql	internal/repository/plugin_user_creation_repo.go	pluginUserCreationRepository.List	330a3a5d2093	只主站	插件只能看到主站新用户
 sql	internal/repository/plugin_user_creation_repo.go	pluginUserCreationRepository.RecordCompleted	7b2f4864c2c0	只主站	插件只能看到主站新用户
-sql	internal/repository/ticket_repo.go	(常量或变量) ticketColumns	a57e404897f8	两边	登录人只读本人主站工单，管理员按工单用户和站号关联提问人
+sql	internal/repository/ticket_repo.go	(常量或变量) ticketColumns	f6df244d8e59	两边	客户限本人本站，经营人限本人经营站，管理员可查各站，按客户号和站号关联
 sql	internal/repository/usage_billing_batch_repo.go	applyUsageBillingBatchBalance	2470b923a2f7	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
 sql	internal/repository/usage_billing_repo.go	captureUsageBillingHeldBalance	17462384d6f3	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益
 sql	internal/repository/usage_billing_repo.go	deductUsageBillingBalance	2f55025bd91f	两边	扣费，按编号扣这个人的余额；阶段 2 在同一事务里加站长收益

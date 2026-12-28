@@ -364,14 +364,17 @@ http	GET	/api/v1/user/partner/finance	handler.(*UserHandler).PartnerFinance-fm	�
 http	GET	/api/v1/user/partner/invitations	handler.(*UserHandler).PartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	GET	/api/v1/user/partner/registration	handler.(*UserHandler).PartnerRegistration-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
 http	GET	/api/v1/user/partner/groups	handler.(*UserHandler).PartnerGroups-fm	主站	阶段2，主站站长只管理名下分站，不能选其他站
+http	GET	/api/v1/user/partner/tickets	handler.(*TicketHandler).List-fm	主站	站长处理本人经营站的客户工单，按登录账号查归属
+http	GET	/api/v1/user/partner/tickets/:id	handler.(*TicketHandler).Detail-fm	主站	站长处理本人经营站的客户工单，按登录账号查归属
+http	GET	/api/v1/user/partner/tickets/:id/messages/:messageID/images/:imageID	handler.(*TicketHandler).Image-fm	主站	站长处理本人经营站的客户工单，按登录账号查归属
 http	GET	/api/v1/user/partner/wallet/history	handler.(*UserHandler).ListWalletEntries-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	GET	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).PartnerOwnerTransfer-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	全站只认一个域名，分站先不开
 http	GET	/api/v1/user/platform-quotas	handler.(*UserHandler).GetMyPlatformQuotas-fm	都能用	阶段2。只看自己的，金额是本站售价
 http	GET	/api/v1/user/profile	handler.(*UserHandler).GetProfile-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
-http	GET	/api/v1/user/tickets	handler.(*TicketHandler).List-fm	主站	仅本人主站工单，按账号和站号核对
-http	GET	/api/v1/user/tickets/:id	handler.(*TicketHandler).Detail-fm	主站	仅本人主站工单，按账号和站号核对
-http	GET	/api/v1/user/tickets/:id/messages/:messageID/images/:imageID	handler.(*TicketHandler).Image-fm	主站	仅本人主站工单，按账号和站号核对
+http	GET	/api/v1/user/tickets	handler.(*TicketHandler).List-fm	都能用	仅本人本站工单，按账号和站号核对
+http	GET	/api/v1/user/tickets/:id	handler.(*TicketHandler).Detail-fm	都能用	仅本人本站工单，按账号和站号核对
+http	GET	/api/v1/user/tickets/:id/messages/:messageID/images/:imageID	handler.(*TicketHandler).Image-fm	都能用	仅本人本站工单，按账号和站号核对
 http	GET	/api/v1/user/totp/status	handler.(*TotpHandler).GetStatus-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 http	GET	/api/v1/user/totp/verification-method	handler.(*TotpHandler).GetVerificationMethod-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 http	GET	/api/v1/user/video-models	handler.(*ModelPlazaHandler).GetUserVideoCatalog-fm	都能用	阶段6。要登录；只列这个客户能用、本站又开放的分组，换成本站售价。接好以前分站打不开
@@ -731,13 +734,14 @@ http	POST	/api/v1/user/partner/finance	handler.(*UserHandler).ChangePartnerFinan
 http	POST	/api/v1/user/partner/invitations	handler.(*UserHandler).IssuePartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
 http	POST	/api/v1/user/partner/registration/test-email	handler.(*UserHandler).CheckPartnerSender-fm	主站	阶段4，站长在主站测试自己的发信设置
 http	POST	/api/v1/user/partner/invitations/void	handler.(*UserHandler).VoidPartnerInvitations-fm	主站	阶段1，站长只操作本站注册邀请码
+http	POST	/api/v1/user/partner/tickets/:id/actions	handler.(*TicketHandler).Change-fm	主站	站长处理本人经营站的客户工单，按登录账号查归属
 http	POST	/api/v1/user/partner/wallet/redeem	handler.(*RedeemHandler).RedeemPartnerStock-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	POST	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).TransferToPartnerWallet-fm	主站	阶段 3，登录站长的经营钱包及本站余额码
 http	POST	/api/v1/user/passkeys/register/begin	handler.(*PasskeyHandler).BeginRegistration-fm	主站	全站只认一个域名，分站先不开
 http	POST	/api/v1/user/passkeys/register/finish	handler.(*PasskeyHandler).FinishRegistration-fm	主站	全站只认一个域名，分站先不开
-http	POST	/api/v1/user/tickets	handler.(*TicketHandler).Create-fm	主站	仅本人主站工单，按账号和站号核对
-http	POST	/api/v1/user/tickets/:id/actions	handler.(*TicketHandler).Change-fm	主站	仅本人主站工单，按账号和站号核对
-http	POST	/api/v1/user/tickets/:id/read	handler.(*TicketHandler).Read-fm	主站	仅本人主站工单，按账号和站号核对
+http	POST	/api/v1/user/tickets	handler.(*TicketHandler).Create-fm	都能用	仅本人本站工单，按账号和站号核对
+http	POST	/api/v1/user/tickets/:id/actions	handler.(*TicketHandler).Change-fm	都能用	仅本人本站工单，按账号和站号核对
+http	POST	/api/v1/user/tickets/:id/read	handler.(*TicketHandler).Read-fm	都能用	仅本人本站工单，按账号和站号核对
 http	POST	/api/v1/user/totp/disable	handler.(*TotpHandler).Disable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 http	POST	/api/v1/user/totp/enable	handler.(*TotpHandler).Enable-fm	都能用	阶段 1，按本站身份验证，分站沿用密码确认和原有动态验证码流程
 http	POST	/api/v1/user/totp/send-code	handler.(*TotpHandler).SendVerifyCode-fm	都能用	阶段4。用站长邮箱发验证码
@@ -1190,6 +1194,9 @@ mcp	GET	/api/v1/user/partner/finance	handler.(*UserHandler).PartnerFinance-fm	�
 mcp	GET	/api/v1/user/partner/invitations	handler.(*UserHandler).PartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/registration	handler.(*UserHandler).PartnerRegistration-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/groups	handler.(*UserHandler).PartnerGroups-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/partner/tickets	handler.(*TicketHandler).List-fm	主站	仅限网页登录，MCP 调用被拒绝
+mcp	GET	/api/v1/user/partner/tickets/:id	handler.(*TicketHandler).Detail-fm	主站	仅限网页登录，MCP 调用被拒绝
+mcp	GET	/api/v1/user/partner/tickets/:id/messages/:messageID/images/:imageID	handler.(*TicketHandler).Image-fm	主站	仅限网页登录，MCP 调用被拒绝
 mcp	GET	/api/v1/user/partner/wallet/history	handler.(*UserHandler).ListWalletEntries-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).PartnerOwnerTransfer-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	GET	/api/v1/user/passkeys	handler.(*PasskeyHandler).List-fm	主站	分站不开 MCP；和网页同一个接口
@@ -1399,6 +1406,7 @@ mcp	POST	/api/v1/user/partner/finance	handler.(*UserHandler).ChangePartnerFinanc
 mcp	POST	/api/v1/user/partner/invitations	handler.(*UserHandler).IssuePartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/invitations/void	handler.(*UserHandler).VoidPartnerInvitations-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/registration/test-email	handler.(*UserHandler).CheckPartnerSender-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	POST	/api/v1/user/partner/tickets/:id/actions	handler.(*TicketHandler).Change-fm	主站	仅限网页登录，MCP 调用被拒绝
 mcp	POST	/api/v1/user/partner/wallet/redeem	handler.(*RedeemHandler).RedeemPartnerStock-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/partner/wallet/transfer	handler.(*UserHandler).TransferToPartnerWallet-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	POST	/api/v1/user/passkeys/register/begin	handler.(*PasskeyHandler).BeginRegistration-fm	主站	分站不开 MCP；和网页同一个接口

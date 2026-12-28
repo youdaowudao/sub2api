@@ -50,13 +50,18 @@ func TestTicketWebRoutes(t *testing.T) {
 	files := ticket.NewFiles(dir)
 	handler := NewTicketHandler(repo, files, nil, nil, nil)
 	router := gin.New()
+	var site *service.PartnerHost
 	var actorID int64 = 1
 	method := ""
 	router.Use(func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: actorID})
+		if site != nil {
+			c.Request = c.Request.WithContext(service.WithPartnerHost(c.Request.Context(), site))
+		}
 		c.Set("auth_method", method)
 	})
 	handler.Register(router.Group("/user"), false)
+	handler.RegisterOwner(router.Group("/user"))
 	handler.Register(router.Group("/admin"), true)
 	body := bytes.Buffer{}
 	form := multipart.NewWriter(&body)
@@ -108,4 +113,15 @@ func TestTicketWebRoutes(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, read("/admin").Code)
 	method = service.AuditAuthMethodJWT
 	require.Equal(t, screenshot.Bytes(), read("/admin").Body.Bytes())
+
+	site = &service.PartnerHost{ID: 73}
+	require.Equal(t, http.StatusNotFound, read("/admin").Code)
+	require.Equal(t, http.StatusNotFound, read("/user/partner").Code)
+	actorID = 1
+	require.Equal(t, http.StatusOK, post().Code)
+	require.EqualValues(t, 73, repo.actor.SiteID)
+	require.False(t, repo.actor.Staff())
+	site = nil
+	method = service.AuditAuthMethodMCPOAuth
+	require.Equal(t, http.StatusForbidden, read("/user/partner").Code)
 }

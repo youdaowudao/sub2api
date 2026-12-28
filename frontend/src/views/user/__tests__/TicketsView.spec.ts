@@ -54,9 +54,9 @@ async function start(unread: Record<number, number>, open: Record<number, number
   await flushPromises()
 }
 
-async function page(admin = false) {
+async function page(admin = false, owner = false) {
   const wrapper = mount(TicketsView, {
-    props: { admin },
+    props: { admin, owner },
     global: { stubs: {
       BaseDialog: { props: ['show'], emits: ['close'], template: `<div v-if="show"><button class="test-close" @click="$emit('close')">close</button><slot /></div>` } } }
   })
@@ -689,6 +689,149 @@ describe('tickets', () => {
     await wrapper.get('[aria-label="tickets.resolve #8"]').trigger('click')
     await flushPromises()
     expect(auth.updateTickets).toHaveBeenCalledWith({ managed: -1 })
+  })
+
+  it('shows station IDs for unnamed stations and uses an exact staff site filter', async () => {
+    api.list.mockResolvedValue({ items: [{ ...ticket, site_id: 45 }], more: false })
+    const { wrapper } = await page(true)
+    expect(wrapper.text()).toContain('#45')
+    expect(wrapper.text()).not.toContain('tickets.main')
+    await wrapper.get('input[aria-label="tickets.siteNumber"]').setValue('45')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.list).toHaveBeenLastCalledWith(true, expect.objectContaining({ site_id: 45 }), expect.anything())
+  })
+
+  it('a partial owner list restores activity, and closing a ticket keeps the server queue total', async () => {
+    auth.ownerQueueReceipt('list')(0)
+    api.list.mockResolvedValue({ items: [{ ...ticket, site_id: 45 }], more: true })
+    api.submit.mockResolvedValueOnce({ ...ticket, ...closed, partner_open: 1 })
+    const { wrapper } = await page(false, true)
+    expect(auth.tickets?.partner_open).toBe(2)
+    expect(wrapper.find('input[aria-label="tickets.siteNumber"]').exists()).toBe(false)
+    await wrapper.get('[aria-label="tickets.close #8"]').trigger('click')
+    await flushPromises()
+    expect(auth.tickets?.partner_open).toBe(1)
+  })
+
+  it('checks personal activity once even when the owner opens an empty queue before the first refresh', async () => {
+    api.list.mockResolvedValueOnce({ items: [], more: false })
+    await page(false, true)
+    vi.mocked(authAPI.getCurrentUser).mockResolvedValue({ data: { ...auth.user, tickets: {
+      open: { 8: 12 }, unread: { 8: 12 }, managed: 0, latest_event: 0
+    } } } as never)
+    await auth.refreshUser()
+    expect(vi.mocked(authAPI.getCurrentUser).mock.calls.at(-1)?.[1]).toBe('initial')
+    expect(auth.activeUnreadTickets).toBe(1)
+  })
+
+  it('does not use a pending search result as a full owner queue when the search is erased', async () => {
+    await start({}, {})
+    const { wrapper } = await page(false, true)
+    expect(auth.tickets?.partner_open).toBe(1)
+    let finish!: (result: unknown) => void
+    api.list.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const search = wrapper.get('input[type="search"]')
+    await search.setValue('no such question')
+    await wrapper.get('form').trigger('submit')
+    await search.setValue('')
+    finish({ items: [], more: false })
+    await flushPromises()
+    expect(auth.tickets?.partner_open).toBe(1)
+  })
+
+  it('does not let an empty tab reload cancel the owner reopen still being saved', async () => {
+    await start({}, {})
+    let finish!: (response: unknown) => void
+    api.submit.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    api.list.mockResolvedValueOnce({ items: [], more: false })
+    const first = await page(false, true)
+    api.list.mockResolvedValueOnce({ items: [{ ...ticket, ...closed }], more: false })
+    await first.button('tickets.archive').trigger('click')
+    await flushPromises()
+    await first.button('tickets.reopen').trigger('click')
+    await flushPromises()
+    expect(api.submit).toHaveBeenCalledOnce()
+    first.wrapper.unmount()
+    api.list.mockResolvedValueOnce({ items: [], more: false })
+    await page(false, true)
+    expect(auth.tickets?.partner_open).toBe(0)
+    finish({ ...ticket, version: 14, partner_open: 1 })
+    await flushPromises()
+    expect(auth.tickets?.partner_open).toBe(1)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60000)
+    try {
+      await auth.refreshUser()
+      expect(authAPI.getCurrentUser).toHaveBeenLastCalledWith(undefined, true)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it.each([true, false])('ignores an older owner receipt after a later action, close first=%s', async closeFirst => {
+    await start({}, {})
+    const firstItem = closeFirst ? { ...ticket } : { ...ticket, ...closed }
+    const secondItem = closeFirst ? { ...ticket, ...closed } : { ...ticket, version: 14 }
+    let finish!: (response: unknown) => void
+    api.submit.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    async function submit(item: typeof ticket, close: boolean) {
+      api.list.mockResolvedValueOnce({ items: close ? [item] : [], more: false })
+      const { wrapper, button } = await page(false, true)
+      if (close) {
+        await wrapper.get('[aria-label="tickets.close #8"]').trigger('click')
+      } else {
+        api.list.mockResolvedValueOnce({ items: [item], more: false })
+        await button('tickets.archive').trigger('click')
+        await flushPromises()
+        await button('tickets.reopen').trigger('click')
+      }
+      await flushPromises()
+      return wrapper
+    }
+    const first = await submit(firstItem, closeFirst)
+    first.unmount()
+    api.submit.mockResolvedValueOnce(closeFirst
+      ? { ...ticket, version: 14, partner_open: 1 }
+      : { ...closed, version: 15, partner_open: 0 })
+    await submit(secondItem, !closeFirst)
+    expect(api.submit).toHaveBeenCalledTimes(2)
+    expect(auth.tickets?.partner_open).toBe(Number(closeFirst))
+    finish({ ...firstItem, partner_open: Number(!closeFirst) })
+    await flushPromises()
+    expect(auth.tickets?.partner_open).toBe(Number(closeFirst))
+  })
+
+  it.each([true, false])('updates owner counts on the same session after tab change, reopen=%s', async reopen => {
+    await start({}, {})
+    api.list.mockResolvedValueOnce({ items: reopen ? [] : [{ ...ticket }], more: false })
+    const { wrapper, button } = await page(false, true)
+    let finish!: (result: unknown) => void
+    api.submit.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    if (reopen) {
+      api.list.mockResolvedValueOnce({ items: [{ ...ticket, ...closed }], more: false })
+      await button('tickets.archive').trigger('click')
+      await flushPromises()
+      await button('tickets.reopen').trigger('click')
+    } else {
+      await wrapper.get('[aria-label="tickets.close #8"]').trigger('click')
+    }
+    expect(api.submit).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+    finish({ ...ticket, ...closed, status: reopen ? 'open' : 'closed', partner_open: Number(reopen) })
+    await flushPromises()
+    expect(auth.tickets?.partner_open).toBe(Number(reopen))
+  })
+
+  it('uses the owner inbox for site conversations without reading as a customer or editing as an admin', async () => {
+    const { wrapper } = await page(false, true)
+    expect(api.list).toHaveBeenCalledWith('owner', expect.anything(), expect.anything())
+    expect(wrapper.text()).not.toContain('tickets.create')
+    await wrapper.get('button.min-w-0').trigger('click')
+    await flushPromises()
+    expect(api.detail).toHaveBeenCalledWith('owner', ticket.id, undefined, expect.anything())
+    expect(wrapper.text()).not.toContain('tickets.edit')
+    expect(wrapper.text()).toContain('tickets.reply_close')
+    expect(api.read).not.toHaveBeenCalled()
   })
 
   it('edits a staff reply in place and shows the original only to the admin', async () => {

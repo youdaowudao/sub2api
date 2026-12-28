@@ -10,7 +10,7 @@ import { useAuthStore } from '@/stores/auth'
 import { authAPI } from '@/api'
 
 const mocks = vi.hoisted(() => ({ rate: vi.fn(), warning: vi.fn(), refreshBatchImageAccess: vi.fn() }))
-const auth = reactive({ unreadTickets: 0, ticketReplyVersion: 0, tickets: { managed: 0, latest_event: 0 }, isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active' } })
+const auth = reactive({ activeUnreadTickets: 0, tickets: { managed: 0, latest_event: 0 }, isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active' } })
 const app = reactive({ sidebarCollapsed: false, mobileOpen: false, sidebarScrollTop: 0, backendModeEnabled: false, publicSettingsLoaded: true,
   siteName: 'Test', siteLogo: '', siteVersion: '', cachedPublicSettings: { affiliate_enabled: true, redeem_page_enabled: true, custom_menu_items: [] },
   toggleSidebar() { app.sidebarCollapsed = !app.sidebarCollapsed }, setMobileOpen(open: boolean) { app.mobileOpen = open }, showWarning: mocks.warning,
@@ -30,7 +30,7 @@ beforeEach(() => {
   setActivePinia(createPinia()); localStorage.clear(); vi.clearAllMocks()
   auth.isAuthenticated = true; auth.isAdmin = false; auth.isSimpleMode = false; auth.user.id = 1; auth.user.role = 'user'
   auth.tickets.managed = 0; auth.tickets.latest_event = 0
-  auth.unreadTickets = 0; auth.ticketReplyVersion = 0
+  auth.activeUnreadTickets = 0
   app.sidebarCollapsed = false; app.mobileOpen = false; app.backendModeEnabled = false
   app.cachedPublicSettings.affiliate_enabled = true
   app.cachedPublicSettings.redeem_page_enabled = true
@@ -143,7 +143,7 @@ describe('personal home navigation', () => {
   })
 
   it.each(['second ticket', 'same unread count', 'list before summary', 'already read'])(
-    'flashes only for new unread replies with %s', async scenario => {
+    'keeps a static personal unread bubble with %s', async scenario => {
       const store = useAuthStore()
       realAuth = store
       const user = { id: 32, role: 'user', status: 'active' }
@@ -153,18 +153,21 @@ describe('personal home navigation', () => {
       const first = await create()
       const badge = () => first.wrapper.get('a[href="/tickets"] .ticket-count')
       expect(badge().text()).toBe('1')
-      expect(badge().classes()).toContain('ticket-flash')
+      expect(badge().classes()).not.toContain('ticket-flash')
       const initial = badge().element
       const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60000)
-      if (scenario === 'same unread count') store.syncTicket({ id: 9, answer_id: 13, unread: false })
+      if (scenario === 'same unread count') {
+        store.syncTicket({ id: 9, answer_id: 13, unread: false })
+        await flushPromises()
+        expect(first.wrapper.find('a[href="/tickets"] .ticket-count').exists()).toBe(false)
+      }
       if (scenario === 'list before summary') {
         store.syncTicket({ id: 8, answer_id: 15, unread: true })
         await flushPromises()
         expect(badge().text()).toBe('2')
-        expect(badge().element).not.toBe(initial)
+        expect(badge().element).toBe(initial)
       }
       if (scenario === 'already read') store.syncTicket({ id: 8, answer_id: 15, unread: false })
-      const beforeRefresh = badge().element
       const unread = scenario === 'same unread count' ? { 8: 12 }
         : scenario === 'already read' ? { 9: 13 }
         : { 8: scenario === 'list before summary' ? 15 : 12, 9: 13 }
@@ -172,12 +175,8 @@ describe('personal home navigation', () => {
       await store.refreshUser()
       await flushPromises()
       expect(badge().text()).toBe(String(Object.keys(unread).length))
-      if (scenario === 'already read' || scenario === 'list before summary') {
-        expect(badge().element).toBe(beforeRefresh)
-      } else {
-        expect(badge().element).not.toBe(initial)
-        expect(badge().classes()).toContain('ticket-flash')
-      }
+      if (scenario !== 'same unread count') expect(badge().element).toBe(initial)
+      expect(badge().classes()).not.toContain('ticket-flash')
 
       const next = badge().element
       clock.mockReturnValue(Date.now() + 60000)
@@ -196,7 +195,7 @@ describe('personal home navigation', () => {
         store.syncTicket({ id: 9, answer_id: 15, unread: true })
         await flushPromises()
         expect(restored().text()).toBe('1')
-        expect(restored().classes()).toContain('ticket-flash')
+        expect(restored().classes()).not.toContain('ticket-flash')
       }
     }
   )
@@ -207,10 +206,9 @@ describe('personal home navigation', () => {
     auth.tickets.managed = 2
     auth.tickets.latest_event = 12
     auth.user.id = 21
-    auth.unreadTickets = 1
-    auth.ticketReplyVersion = 9
+    auth.activeUnreadTickets = 1
     const first = await create('/admin/dashboard')
-    expect(first.wrapper.findAll('.ticket-flash')).toHaveLength(2)
+    expect(first.wrapper.findAll('.ticket-flash')).toHaveLength(1)
     first.wrapper.unmount()
     const { wrapper } = await create('/admin/tickets')
     expect(wrapper.findAll('.ticket-count')).toHaveLength(2)
@@ -224,11 +222,10 @@ describe('personal home navigation', () => {
     expect(wrapper.get('a[href="/tickets"] .ticket-count').classes()).not.toContain('ticket-flash')
     auth.user.id = 2
     auth.tickets.latest_event = 3
-    auth.ticketReplyVersion = 2
     await flushPromises()
-    expect(wrapper.findAll('.ticket-flash')).toHaveLength(2)
+    expect(wrapper.findAll('.ticket-flash')).toHaveLength(1)
     auth.tickets.managed = 0
-    auth.unreadTickets = 0
+    auth.activeUnreadTickets = 0
     await flushPromises()
   })
 
@@ -236,7 +233,7 @@ describe('personal home navigation', () => {
     auth.isAdmin = true
     auth.user.role = 'admin'
     auth.tickets.managed = 4
-    auth.unreadTickets = 1
+    auth.activeUnreadTickets = 1
     const { wrapper } = await create()
     expect(wrapper.get('a[href="/admin/tickets"] .ticket-count').text()).toBe('4')
     expect(wrapper.get('a[href="/tickets"] .ticket-count').text()).toBe('1')
@@ -244,7 +241,7 @@ describe('personal home navigation', () => {
     await flushPromises()
     expect(wrapper.findAll('.ticket-dot')).toHaveLength(2)
     auth.tickets.managed = 0
-    auth.unreadTickets = 0
+    auth.activeUnreadTickets = 0
     await flushPromises()
     expect(wrapper.findAll('.ticket-count')).toHaveLength(0)
   })

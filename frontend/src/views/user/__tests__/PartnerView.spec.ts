@@ -166,7 +166,7 @@ describe('partner workspace', () => {
     finish({ ...progress, site })
     await flushPromises()
     expect(wrapper.get('a[target="_blank"]').attributes('href')).toContain('partner-3.localhost')
-    expect(wrapper.findAll('nav button').map(b => b.text())).toEqual(['partner.home', 'partner.settings', 'partner.wallet', 'partner.admin.finance', 'partner.admin.codes', 'partner.admin.groups', 'partner.admin.registration', 'partner.admin.invitations', 'partner.admin.customers', 'partner.admin.events', 'partner.guide'])
+    expect(wrapper.findAll('nav button').map(b => b.text())).toEqual(['partner.home', 'partner.settings', 'partner.wallet', 'partner.admin.finance', 'partner.admin.codes', 'partner.admin.groups', 'partner.admin.registration', 'partner.admin.invitations', 'partner.admin.customers', 'partner.admin.events', 'tickets.management', 'partner.guide'])
     expect(wrapper.find('a[href="/purchase"]').exists()).toBe(false)
     wrapper.unmount()
   })

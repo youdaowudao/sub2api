@@ -68,7 +68,7 @@
       </div>
     </div>
     <template #footer>
-      <router-link v-if="detail && errorId && !partnerCustomer" class="btn btn-primary"
+      <router-link v-if="detail && errorId" class="btn btn-primary"
         :to="{ path: '/tickets', query: { error: errorId } }" @click="emit('update:show', false)">
         {{ t('tickets.errorAction') }}
       </router-link>
@@ -87,7 +87,6 @@ import type { UserErrorRequestDetail } from '@/types'
 const props = defineProps<{
   show: boolean
   errorId: number | null
-  partnerCustomer?: boolean
 }>()
 
 const emit = defineEmits<{

@@ -258,6 +258,7 @@ export default {
     remove: 'Remove image',
     attach: 'Add images',
     search: 'Search by ticket number or title',
+    siteNumber: 'Site ID',
     adminSearch: 'Search by ticket, title, user or site',
     all: 'All statuses',
     status: 'Ticket status',
