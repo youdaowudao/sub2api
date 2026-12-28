@@ -847,6 +847,7 @@ http	PUT	/api/v1/admin/ops/runtime/alert	admin.(*OpsHandler).UpdateAlertRuntimeS
 http	PUT	/api/v1/admin/ops/runtime/logging	admin.(*OpsHandler).UpdateRuntimeLogConfig-fm	主站	管理后台
 http	PUT	/api/v1/admin/ops/settings/metric-thresholds	admin.(*OpsHandler).UpdateMetricThresholds-fm	主站	管理后台
 http	PUT	/api/v1/admin/ops/upstream-errors/:id/resolve	admin.(*OpsHandler).ResolveUpstreamError-fm	主站	管理后台
+http	GET	/api/v1/admin/partners/:siteID/customers/:customerID/records/:book	handler.(*UserHandler).AdminPartnerCustomerRecords-fm	主站	阶段5B，主站管理员按指定站号查原始记录
 http	PUT	/api/v1/admin/partners/:siteID/customers/:customerID/state	handler.(*UserHandler).SetAdminPartnerCustomerState-fm	主站	阶段1，主站管理员通过分站管理操作指定站
 http	PUT	/api/v1/admin/partners/:siteID/state	handler.(*UserHandler).SetPartnerState-fm	主站	阶段1，主站管理员通过分站管理操作指定站
 http	PUT	/api/v1/admin/payment/config	admin.(*PaymentHandler).UpdateConfig-fm	主站	管理后台
@@ -889,6 +890,7 @@ http	PUT	/api/v1/keys/:id	handler.(*APIKeyHandler).Update-fm	都能用	阶段2�
 http	PUT	/api/v1/user	handler.(*UserHandler).UpdateProfile-fm	都能用	阶段1。只能看、改自己；改资料时跳过全站唯一的登录身份
 http	PUT	/api/v1/user/notify-email/toggle	handler.(*UserHandler).ToggleNotifyEmail-fm	都能用	阶段4。用站长邮箱发，凭证写明站号
 http	PUT	/api/v1/user/partner/brand	handler.(*UserHandler).SavePartnerBrand-fm	主站	阶段1，站长用主站登录身份管理自己的分站
+http	GET	/api/v1/user/partner/customers/:customerID/records/:book	handler.(*UserHandler).PartnerCustomerRecords-fm	主站	阶段5B，按登录站长及客户查本站原始记录
 http	PUT	/api/v1/user/partner/customers/:customerID/state	handler.(*UserHandler).SetPartnerCustomerState-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
 http	PUT	/api/v1/user/partner/registration	handler.(*UserHandler).UpdatePartnerRegistration-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
 http	PUT	/api/v1/user/partner/state	handler.(*UserHandler).SetOwnedPartnerState-fm	主站	阶段1，主站站长只管理名下分站，不能选其他站
@@ -1460,6 +1462,7 @@ mcp	PUT	/api/v1/admin/ops/runtime/alert	admin.(*OpsHandler).UpdateAlertRuntimeSe
 mcp	PUT	/api/v1/admin/ops/runtime/logging	admin.(*OpsHandler).UpdateRuntimeLogConfig-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/ops/settings/metric-thresholds	admin.(*OpsHandler).UpdateMetricThresholds-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/ops/upstream-errors/:id/resolve	admin.(*OpsHandler).ResolveUpstreamError-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/admin/partners/:siteID/customers/:customerID/records/:book	handler.(*UserHandler).AdminPartnerCustomerRecords-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/partners/:siteID/customers/:customerID/state	handler.(*UserHandler).SetAdminPartnerCustomerState-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/partners/:siteID/state	handler.(*UserHandler).SetPartnerState-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/admin/plugins/:id/config	admin.(*PluginHandler).SaveConfig-fm	主站	分站不开 MCP；和网页同一个接口
@@ -1499,6 +1502,7 @@ mcp	PUT	/api/v1/keys/:id	handler.(*APIKeyHandler).Update-fm	主站	分站不开 
 mcp	PUT	/api/v1/user	handler.(*UserHandler).UpdateProfile-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/user/notify-email/toggle	handler.(*UserHandler).ToggleNotifyEmail-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/user/partner/brand	handler.(*UserHandler).SavePartnerBrand-fm	主站	分站不开 MCP；和网页同一个接口
+mcp	GET	/api/v1/user/partner/customers/:customerID/records/:book	handler.(*UserHandler).PartnerCustomerRecords-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/user/partner/customers/:customerID/state	handler.(*UserHandler).SetPartnerCustomerState-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/user/partner/registration	handler.(*UserHandler).UpdatePartnerRegistration-fm	主站	分站不开 MCP；和网页同一个接口
 mcp	PUT	/api/v1/user/partner/state	handler.(*UserHandler).SetOwnedPartnerState-fm	主站	分站不开 MCP；和网页同一个接口

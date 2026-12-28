@@ -12,6 +12,9 @@
         <template v-if="'email' in row">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="break-words font-medium">#{{ row.id }} · {{ row.email }}</p>
+            <RouterLink class="btn btn-sm btn-secondary mr-auto" :to="customerPath(row.id, adminSiteId)">
+              {{ t('partner.books.title') }}
+            </RouterLink>
             <button v-if="!adminSiteId" type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="editing = row">
               {{ t('partner.transfer.manage') }}
             </button>
@@ -51,6 +54,7 @@
 </template>
 
 <script setup lang="ts">
+import { customerPath } from '@/features/partner/customerRecords'
 import PartnerCustomerFunds from './PartnerCustomerFunds.vue'
 import { ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'

@@ -1,4 +1,4 @@
-import { apiClient } from './client'
+import { apiClient, type SessionRequestOptions } from './client'
 import type { PartnerPolicy, SiteBrand, SiteOrigins } from '@/types'
 
 interface SiteStatus {
@@ -142,6 +142,50 @@ export async function setPartnerState(id: number, active: boolean, reason: strin
 
 function managementPath(adminSiteId?: number) {
   return adminSiteId ? '/admin/partners/' + adminSiteId : '/user/partner'
+}
+
+
+export type CustomerBook = 'usage' | 'orders' | 'balance' | 'errors' | 'keys'
+
+export interface CustomerRecord {
+  id: number
+  at: string
+  kind?: string
+  status?: string
+  model?: string
+  key_id?: number
+  request_id?: string
+  mask?: string
+  input?: number
+  output?: number
+  cache_write?: number
+  cache_read?: number
+  images?: number
+  duration?: number
+  original?: string
+  currency?: string | null
+  amount?: string
+  refunded?: string
+  balance?: string
+  code_id?: number
+  source_id?: number
+  order_id?: number
+  http?: number
+  category?: string
+}
+
+export interface CustomerPage {
+  customer: PartnerCustomer
+  items: CustomerRecord[]
+  more: boolean
+}
+
+export async function readCustomerRecords(
+  id: number, book: CustomerBook, params: { page: number; record?: number; order?: number },
+  adminSiteId: number | undefined, opts: SessionRequestOptions
+) {
+  const uri = managementPath(adminSiteId) + '/customers/' + id + '/records/' + book
+  return (await apiClient.get<CustomerPage>(uri, { ...opts, params })).data
 }
 
 export async function partnerList(mode: 'customers' | 'events', page: number, search: string, adminSiteId?: number) {

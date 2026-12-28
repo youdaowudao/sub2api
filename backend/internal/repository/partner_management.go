@@ -85,11 +85,13 @@ func (r *partnerRepository) readPartnerList(ctx context.Context, stmt string, pa
 	return total, json.Unmarshal(raw, dest)
 }
 
-func (r *partnerRepository) ListCustomers(ctx context.Context, scope service.PartnerScope, search string, offset, limit int) ([]service.PartnerCustomer, int64, error) {
-	const stmt = `WITH visible AS (
+const partnerVisibleCustomers = `WITH visible AS (
  SELECT c.id,s.id AS site_id,c.email,c.username,c.status,c.balance,c.concurrency,c.rpm_limit AS rpm,c.created_at,COALESCE(c.partner_disabled_reason,'') AS reason
  FROM users c JOIN partner_sites s ON s.id=c.partner_site_id
- WHERE c.deleted_at IS NULL AND ($1::boolean OR s.owner_id=$2) AND ($3::bigint=0 OR s.id=$3)
+ WHERE c.deleted_at IS NULL AND ($1::boolean OR s.owner_id=$2) AND ($3::bigint=0 OR s.id=$3)`
+
+func (r *partnerRepository) ListCustomers(ctx context.Context, scope service.PartnerScope, search string, offset, limit int) ([]service.PartnerCustomer, int64, error) {
+	const stmt = partnerVisibleCustomers + `
  AND ($4='' OR strpos(lower(c.email),lower($4))>0 OR strpos(lower(coalesce(c.username,'')),lower($4))>0 OR c.id::text=$4)
  ), page AS (SELECT * FROM visible ORDER BY id DESC LIMIT $5 OFFSET $6)
  SELECT COALESCE((SELECT jsonb_agg(to_jsonb(page) ORDER BY id DESC) FROM page),'[]'::jsonb),count(*) FROM visible`

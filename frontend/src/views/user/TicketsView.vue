@@ -92,8 +92,23 @@
       <div v-if="detail" class="space-y-4">
         <div class="flex flex-wrap items-center gap-2 text-sm text-gray-500">
           <span>#{{ detail.item.id }} · {{ status(detail.item) }}</span>
-          <span v-if="detail.item.order_id">{{ t('tickets.order') }} #{{ detail.item.order_id }}</span>
-          <span v-if="detail.item.error_id">{{ t('tickets.error') }} #{{ detail.item.error_id }}</span>
+          <template v-if="admin && detail.item.site_id && detail.item.user_id">
+            <RouterLink class="text-primary-600 hover:underline" :to="customerURL(detail.item)">
+              {{ t('partner.books.title') }} · #{{ detail.item.user_id }}
+            </RouterLink>
+            <RouterLink v-if="detail.item.order_id" class="text-primary-600 hover:underline"
+              :to="customerURL(detail.item, 'orders', detail.item.order_id)">
+              {{ t('tickets.order') }} #{{ detail.item.order_id }}
+            </RouterLink>
+            <RouterLink v-if="detail.item.error_id" class="text-primary-600 hover:underline"
+              :to="customerURL(detail.item, 'errors', detail.item.error_id)">
+              {{ t('tickets.error') }} #{{ detail.item.error_id }}
+            </RouterLink>
+          </template>
+          <template v-else>
+            <span v-if="detail.item.order_id">{{ t('tickets.order') }} #{{ detail.item.order_id }}</span>
+            <span v-if="detail.item.error_id">{{ t('tickets.error') }} #{{ detail.item.error_id }}</span>
+          </template>
           <button class="btn btn-secondary ml-auto" :disabled="busy" @click="open(detail.item.id)">{{ t('common.refresh') }}</button>
         </div>
         <button v-if="detail.more" class="btn btn-secondary" :disabled="busy" @click="open(detail.item.id, detail.messages[detail.messages.length - 1]?.id)">
@@ -155,6 +170,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores'
 import { getAuthToken } from '@/api/auth'
 import { captureCanvasIdentity } from '@/features/canvas/session'
+import { customerPath } from '@/features/partner/customerRecords'
 import { ticketsAPI, type TicketCommand, type TicketDetail, type TicketItem, type TicketMessage, type TicketResult } from '@/api/tickets'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -206,6 +222,11 @@ let retry: { signature: string; files: File[]; id: string } | undefined
 
 function status(item: TicketItem) {
   return t('tickets.' + (item.status === 'open' ? item.pending ? 'pending' : 'answered' : item.status))
+}
+
+function customerURL(item: TicketItem, book?: 'orders' | 'errors', record?: number) {
+  const url = customerPath(item.user_id!, props.admin ? item.site_id : undefined)
+  return book && record ? url + '?book=' + book + '&record=' + record : url
 }
 
 function siteLabel(item: TicketItem) {

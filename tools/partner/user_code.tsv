@@ -166,7 +166,9 @@ sql	internal/repository/partner_finance.go	(常量或变量) incomeParts	dd5d8cf
 sql	internal/repository/partner_finance.go	partnerRepository.PostFinance	72be03fabd01	只主站	阶段 3，只核对主站站长余额和身份，站长按本人、主站管理员按站号
 sql	internal/repository/partner_hourly.go	deductPartnerBalance	17b805578e53	只分站	原子扣款同时核对客户编号和站号，返回可用及冻结余额
 sql	internal/repository/partner_management.go	partnerRepository.Directory	13e8d4d52f81	两边	主站管理员看主站站长及各站客户数
-sql	internal/repository/partner_management.go	partnerRepository.ListCustomers	e40bd2053cb2	只分站	按站号和站长归属查询客户，主管理员可指定站号
+ref	internal/repository/partner_customer_records.go	partnerRepository.CustomerRecords	a7dc2f12c335	只分站	复用经营客户归属；站长按登录号，主站管理员按指定站号查看，客户编号只在本站内匹配
+sql	internal/repository/partner_management.go	(常量或变量) partnerVisibleCustomers	5940c7ecf096	只分站	复用经营客户归属；站长按登录号，主站管理员按指定站号查看，客户编号只在本站内匹配
+ref	internal/repository/partner_management.go	partnerRepository.ListCustomers	2beb4b7ca627	只分站	按站号和站长归属查询客户，主管理员可指定站号
 sql	internal/repository/partner_management.go	partnerRepository.SetCustomerState	5c254c352c10	只分站	仅按授权站点和客户编号改变状态
 sql	internal/repository/partner_owner_transfer.go	(常量或变量) partnerOwnerFunds	941b2e887fdc	只主站	阶段 3，登录主站站长只能从本人个人余额向自己分站一次转入；成功按账号唯一
 sql	internal/repository/partner_owner_transfer.go	partnerRepository.TransferToWallet	ab111babebd8	只主站	阶段 3，只给站长本人从主站划转，行锁兼容流水引用

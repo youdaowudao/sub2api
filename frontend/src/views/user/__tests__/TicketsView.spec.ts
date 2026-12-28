@@ -8,6 +8,7 @@ import TicketsView from '../TicketsView.vue'
 
 const api = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn(), submit: vi.fn(), read: vi.fn(), image: vi.fn() }))
 let auth: ReturnType<typeof useAuthStore>
+const link = { props: ['to'], template: '<a :href="to"><slot /></a>' }
 vi.mock('@/api', () => ({ authAPI: { getCurrentUser: vi.fn(), logout: vi.fn() } }))
 vi.mock('@/stores/app', () => ({ useAppStore: vi.fn() }))
 vi.mock('@/api/tickets', () => ({ ticketsAPI: api }))
@@ -58,12 +59,43 @@ async function page(admin = false, owner = false) {
   const wrapper = mount(TicketsView, {
     props: { admin, owner },
     global: { stubs: {
+      RouterLink: link,
       BaseDialog: { props: ['show'], emits: ['close'], template: `<div v-if="show"><button class="test-close" @click="$emit('close')">close</button><slot /></div>` } } }
   })
   await flushPromises()
   const button = (label: string) => wrapper.findAll('button').find(btn => btn.text() === label)!
   return { wrapper, button }
 }
+
+describe('staff links to customer records', () => {
+  it.each([
+    [false, true, '/partner/customers/47'],
+    [true, false, '/admin/partners/9/customers/47'],
+    [false, false, '']
+  ] as const)('restricts original records to staff (admin %s, owner %s)', async (admin, owner, target) => {
+    api.detail.mockResolvedValueOnce({
+      item: { ...ticket, user_id: 47, site_id: 9, order_id: 82 }, messages: []
+    })
+    const { wrapper } = await page(admin, owner)
+    await wrapper.get('button.min-w-0').trigger('click')
+    await flushPromises()
+    const links = wrapper.findAll('a').map(el => el.attributes('href')).filter(href => href?.includes('customers/'))
+    expect(links).toEqual(target ? [target, target + '?book=orders&record=82'] : [])
+  })
+
+  it('opens an exact error link for the owner and leaves main-site tickets on their own page', async () => {
+    for (const site of [9, undefined]) {
+      api.detail.mockResolvedValueOnce({
+        item: { ...ticket, user_id: 47, site_id: site, error_id: 87 }, messages: []
+      })
+      const { wrapper } = await page(!site, !!site)
+      await wrapper.get('button.min-w-0').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('a[href="/partner/customers/47?book=errors&record=87"]').exists()).toBe(!!site)
+      wrapper.unmount()
+    }
+  })
+})
 
 describe('tickets', () => {
   it('clears open conversations and drafts when another account becomes current', async () => {

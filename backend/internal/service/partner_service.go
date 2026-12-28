@@ -175,6 +175,7 @@ type PartnerRepository interface {
 	Directory(ctx context.Context, query PartnerDirectoryQuery) (*PartnerDirectory, error)
 	SetState(ctx context.Context, scope PartnerScope, active bool, reason string) (PartnerOperation, error)
 	ReadEvents(ctx context.Context, scope PartnerScope, offset, limit int) ([]PartnerEvent, int64, error)
+	CustomerRecords(context.Context, PartnerScope, PartnerRecordQuery) (*PartnerCustomerRecords, error)
 	ListCustomers(ctx context.Context, scope PartnerScope, search string, offset, limit int) ([]PartnerCustomer, int64, error)
 	SetCustomerState(ctx context.Context, scope PartnerScope, userID int64, active bool, reason string) error
 	ReadRegistration(ctx context.Context, ownerID int64) (map[string]string, error)

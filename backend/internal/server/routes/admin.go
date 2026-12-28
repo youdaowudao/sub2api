@@ -321,6 +321,7 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	partners.POST("/:siteID/finance", h.User.ChangeAdminPartnerFinance)
 	partners.GET("/:siteID/events", h.User.AdminPartnerEvents)
 	partners.GET("/:siteID/customers", h.User.AdminPartnerCustomers)
+	partners.GET("/:siteID/customers/:customerID/records/:book", h.User.AdminPartnerCustomerRecords)
 	partners.PUT("/:siteID/customers/:customerID/state", h.User.SetAdminPartnerCustomerState)
 
 	users := admin.Group("/users")

@@ -293,6 +293,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/partner/customers/:customerId',
+    name: 'PartnerCustomer',
+    component: () => import('@/views/user/PartnerCustomerView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Customer records', titleKey: 'partner.books.title' }
+  },
+  {
     path: '/partner',
     name: 'Partner',
     component: () => import('@/views/user/PartnerView.vue'),
@@ -512,6 +518,12 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'admin.audit.title',
       descriptionKey: 'admin.audit.description'
     }
+  },
+  {
+    path: '/admin/partners/:siteId/customers/:customerId',
+    name: 'AdminPartnersCustomer',
+    component: () => import('@/views/user/PartnerCustomerView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Customer records', titleKey: 'partner.books.title' }
   },
   {
     path: '/admin/partners',
