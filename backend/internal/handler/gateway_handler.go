@@ -1242,13 +1242,19 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				accountReleaseFunc()
 			}
 			if actor.probe == nil && delegated {
-				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && delegatedResult == nil, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && delegatedResult == nil, err, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
 			} else if actor.probe == nil && service.GetOpsCyberPolicy(c) != nil {
 				quotaPlatformForCyber := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 				if isPoolAttempt {
 					quotaPlatformForCyber = service.QuotaPlatform(attemptPolicy.AttemptCtx, currentAPIKey)
 				}
 				h.recordGatewayCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && result == nil, attemptBody, quotaPlatformForCyber, pricingAt, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			} else if actor.probe == nil && service.GetOpsOpenAISafety(c) != nil {
+				if isUpstreamFailoverError(err) {
+					service.ClearOpsOpenAISafety(c)
+				} else {
+					h.recordGatewayOpenAISafetyIfMarked(c, currentAPIKey, account, reqModel, attemptBody)
+				}
 			}
 
 			if actor.handleProbeLocalGuard(c, err) {

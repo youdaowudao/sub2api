@@ -181,3 +181,52 @@ func TestFinishAnthropicCompatStreamFailure_SafeguardKeepsObservedUsage(t *testi
 	require.Same(t, result, actual)
 	require.Equal(t, 25, actual.Usage.CacheReadInputTokens)
 }
+
+func TestPolicyErrorAndSafetyExclusions_AvoidFalsePositives(t *testing.T) {
+	t.Run("non_content_policy_errors_do_not_trigger_openai_or_claude_safety", func(t *testing.T) {
+		nonSafetyPayloads := []struct {
+			name    string
+			status  int
+			payload string
+		}{
+			{
+				name:    "ip_access_policy_403",
+				status:  http.StatusForbidden,
+				payload: `{"error":{"type":"policy_error","message":"IP address is blocked by organization access policy."}}`,
+			},
+			{
+				name:    "data_retention_policy_400",
+				status:  http.StatusBadRequest,
+				payload: `{"error":{"type":"policy_error","message":"Request rejected by data retention policy."}}`,
+			},
+			{
+				name:    "policy_error_with_param",
+				status:  http.StatusBadRequest,
+				payload: `{"error":{"type":"policy_error","param":"model","message":"Model access restricted by usage policy."}}`,
+			},
+			{
+				name:    "org_disabled_policy_error",
+				status:  http.StatusForbidden,
+				payload: `{"error":{"type":"policy_error","message":"Your organization has been disabled."}}`,
+			},
+		}
+		for _, tc := range nonSafetyPayloads {
+			t.Run(tc.name, func(t *testing.T) {
+				hitOpenAI, _, _, _, _ := DetectOpenAIUpstreamSafetyRefusal(tc.status, []byte(tc.payload))
+				require.False(t, hitOpenAI, "OpenAI detector must not classify %s as content safety", tc.name)
+				hitClaude, _, _ := DetectClaudeSafeguardError(tc.status, []byte(tc.payload))
+				require.False(t, hitClaude, "Claude detector must not classify %s as safeguard", tc.name)
+			})
+		}
+	})
+
+	t.Run("content_safety_policy_error_still_matches", func(t *testing.T) {
+		payload := []byte(`{"error":{"type":"policy_error","message":"Request blocked by content policy for harmful content."}}`)
+		hitOpenAI, _, _, catOpenAI, _ := DetectOpenAIUpstreamSafetyRefusal(http.StatusBadRequest, payload)
+		require.True(t, hitOpenAI)
+		require.Equal(t, "openai_safety:content_policy", catOpenAI)
+
+		hitClaude, _, _ := DetectClaudeSafeguardError(http.StatusBadRequest, payload)
+		require.True(t, hitClaude)
+	})
+}

@@ -406,7 +406,11 @@ func (h *OpenAIGatewayHandler) chatCompletionsForActor(c *gin.Context, actor gat
 			}
 			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, cyberBlockBodyChat, clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, ""), service.HashUsageRequestPayload(body))
 			if service.GetOpsCyberPolicy(c) == nil && service.GetOpsOpenAISafety(c) != nil {
-				h.recordOpenAISafetyIfMarked(c, apiKey, account, reqModel, body)
+				if isUpstreamFailoverError(err) {
+					service.ClearOpsOpenAISafety(c)
+				} else {
+					h.recordOpenAISafetyIfMarked(c, apiKey, account, reqModel, body)
+				}
 			}
 		}
 

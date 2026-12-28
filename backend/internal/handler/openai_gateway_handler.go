@@ -1200,7 +1200,11 @@ func (h *OpenAIGatewayHandler) responsesForActor(c *gin.Context, actor gatewayTe
 		} else if service.GetOpsCyberPolicy(c) != nil {
 			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, sessionHashBody, clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, ""), getRequestPayloadHash())
 		} else if service.GetOpsOpenAISafety(c) != nil {
-			h.recordOpenAISafetyIfMarked(c, apiKey, account, reqModel, sessionHashBody)
+			if isUpstreamFailoverError(err) {
+				service.ClearOpsOpenAISafety(c)
+			} else {
+				h.recordOpenAISafetyIfMarked(c, apiKey, account, reqModel, sessionHashBody)
+			}
 		}
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
@@ -1991,7 +1995,11 @@ func (h *OpenAIGatewayHandler) messagesForActor(c *gin.Context, actor gatewayTex
 			}
 			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, cyberBlockBodyMsg, clientRequestedUsageFields(c, attemptPolicyMsg.Mapping, reqModel, ""), service.HashUsageRequestPayload(body))
 			if service.GetOpsCyberPolicy(c) == nil && service.GetOpsOpenAISafety(c) != nil {
-				h.recordOpenAISafetyIfMarked(c, apiKey, account, reqModel, body)
+				if isUpstreamFailoverError(err) {
+					service.ClearOpsOpenAISafety(c)
+				} else {
+					h.recordOpenAISafetyIfMarked(c, apiKey, account, reqModel, body)
+				}
 			}
 		}
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
@@ -3935,7 +3943,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				safetyMarked := service.GetOpsOpenAISafety(c) != nil
 				if !isTurnFailover {
 					if !cyberMarked && safetyMarked {
-						recordOpenAISafetyIfMarkedWithOwner(h.contentModerationService, c, turnKey, account, turnRequestedModel, cyberBlockBody, cyberBody.owner)
+						h.recordOpenAISafetyIfMarkedWithOwner(c, turnKey, account, turnRequestedModel, cyberBlockBody, cyberBody.owner)
 					}
 					if turnErr != nil && (cyberMarked || safetyMarked) {
 						// The attempt marker is cleared before the outer proxy error is handled.
@@ -5735,14 +5743,11 @@ func (h *OpenAIGatewayHandler) recordOpenAISafetyIfMarked(c *gin.Context, apiKey
 	if h == nil {
 		return
 	}
-	recordOpenAISafetyIfMarked(h.contentModerationService, c, apiKey, account, model, requestBody)
+	h.recordOpenAISafetyIfMarkedWithOwner(c, apiKey, account, model, requestBody, nil)
 }
 
-func recordOpenAISafetyIfMarked(cmSvc *service.ContentModerationService, c *gin.Context, apiKey *service.APIKey, account *service.Account, model string, requestBody []byte) {
-	recordOpenAISafetyIfMarkedWithOwner(cmSvc, c, apiKey, account, model, requestBody, nil)
-}
-
-func recordOpenAISafetyIfMarkedWithOwner(cmSvc *service.ContentModerationService, c *gin.Context, apiKey *service.APIKey, account *service.Account, model string, requestBody []byte, sourceOwner *pkghttputil.WSBodyMemoryOwner) {
+func (h *OpenAIGatewayHandler) recordOpenAISafetyIfMarkedWithOwner(c *gin.Context, apiKey *service.APIKey, account *service.Account, model string, requestBody []byte, sourceOwner *pkghttputil.WSBodyMemoryOwner) {
+	cmSvc := h.contentModerationService
 	if cmSvc == nil || c == nil || service.GetOpsCyberPolicy(c) != nil {
 		return
 	}
@@ -5763,11 +5768,15 @@ func recordOpenAISafetyIfMarkedWithOwner(cmSvc *service.ContentModerationService
 		requestID = c.Writer.Header().Get("X-Request-Id")
 	}
 	inboundEndpoint := GetInboundEndpoint(c)
+	upstreamModel := strings.TrimSpace(c.GetString(service.OpsUpstreamModelKey))
 	promptExcerpt := service.ExtractPostModerationAuditText(
 		service.InferContentModerationProtocol(inboundEndpoint, requestBody),
 		requestBody,
 	)
 	in := service.OpenAISafetyRecordInput{
+		LogOnly:           h.cyberPolicyLogOnly(c, apiKey),
+		IsImageModel:      service.IsImageGenerationSafetyModel(model) || service.IsImageGenerationSafetyModel(upstreamModel),
+		IsImageGeneration: service.IsExplicitImageGenerationIntent(inboundEndpoint, model, requestBody),
 		RequestID:         requestID,
 		Endpoint:          inboundEndpoint,
 		Model:             model,

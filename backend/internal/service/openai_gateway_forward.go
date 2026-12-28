@@ -1393,7 +1393,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			cyberHit, _, _ := detectOpenAICyberPolicy(respBody)
 			safeguardHit := isClaudeSafeguardForAccount(account, resp.StatusCode, respBody, originalModel, billingModel, upstreamModel)
-			policyHit := cyberHit || safeguardHit
+			policyHit := cyberHit || safeguardHit || isOpenAIUpstreamSafetyRefusal(resp.StatusCode, respBody)
 			balancePaused := !policyHit && s.rateLimitService != nil && s.rateLimitService.TryPauseUpstreamBalance(ctx, account, resp.StatusCode, respBody, completeErrorBody)
 			if !policyHit && (balancePaused || s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) ||
 				s.shouldFailoverOpenAIRouteCapability400(resp.StatusCode, upstreamMsg, respBody)) {

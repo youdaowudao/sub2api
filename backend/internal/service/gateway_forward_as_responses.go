@@ -894,6 +894,9 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	}
 
 	flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processEvent)
+	if stream.upstreamErrPayload != "" {
+		MarkClaudeSafeguardErrorForAccount(c, account, http.StatusOK, []byte(stream.upstreamErrPayload), &usage, genericAnthropicRiskModel(c, mappedModel, originalModel))
+	}
 	return finalizeStream()
 }
 
