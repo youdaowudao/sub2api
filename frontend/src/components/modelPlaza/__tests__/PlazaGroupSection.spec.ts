@@ -110,12 +110,16 @@ describe('PlazaGroupSection 前台图标与分类', () => {
     expect.soft(wrapper.classes()).not.toContain('border-green-500/35')
   })
 
-  it('国产模型分组保持 OpenAI 配色并展示 Kimi 图标', () => {
+  it('国产企业分组保留不含税提示、OpenAI 配色和 Kimi 图标', async () => {
     const wrapper = mountSection(group({
       platform: 'openai',
       display_icon: 'kimi',
       display_category: 'domestic'
     }))
+    await wrapper.setProps({ enterprise: true })
+    expect(wrapper.getComponent(PlazaModelPricingTable).props('enterprise')).toBe(true)
+    expect(wrapper.text()).toContain('enterprise.rateExcludingTax')
+    expect(wrapper.getComponent(PlazaModelPricingTable).props('domestic')).toBe(true)
     const badge = wrapper.getComponent(GroupBadge)
     const table = wrapper.getComponent(PlazaModelPricingTable)
 

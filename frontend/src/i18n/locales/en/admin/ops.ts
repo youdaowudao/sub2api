@@ -1066,6 +1066,8 @@ export default {
         showByUserTooltip: 'Switch to user view to see concurrency usage per user',
         totalRows: '{count} rows',
         totalUsers: '{count} users',
+        usedConcurrency: 'Concurrency in use {count}',
+        runningRequests: 'Running requests {count}',
         sharedCapacityHint: 'Running requests / shared account concurrency capacity',
         disabledHint: 'Realtime monitoring is disabled in settings.',
         empty: 'No data',

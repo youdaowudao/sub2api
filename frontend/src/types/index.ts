@@ -302,6 +302,7 @@ export interface PublicSettings {
   /** When false, the whole user-facing subscription surface is hidden. Default true. */
   subscription_enabled: boolean
   redeem_page_enabled: boolean
+  redeem_shop_url?: string
   /** Mirrors payment config BALANCE_PAYMENT_DISABLED; true = balance top-up closed (subscription-only site). */
   payment_balance_disabled: boolean
   model_plaza_enabled: boolean
@@ -515,6 +516,7 @@ export interface ApiError {
 export interface PaginatedResponse<T> {
   items: T[]
   total: number
+  total_is_lower_bound?: boolean
   page: number
   page_size: number
   pages: number

@@ -519,6 +519,26 @@ func alignStoreDisabledPreviousResponseID(
 	return updated, true, nil
 }
 
+// openAIWSBridgeHistoryWindow selects the input prefix and output suffix to retain.
+// The HTTP bridge uses one history for both continuation and account failover.
+func openAIWSBridgeHistoryWindow(platform string, input, output []json.RawMessage) (keep, start int) {
+	n := len(input)
+	if platform != PlatformOpenAI || n == 0 || gjson.Get(openAIWSPayloadStringView(input[n-1]), "type").Str != openAICompactionTriggerItemType {
+		return n, 0
+	}
+	for i := len(output) - 1; i >= 0; i-- {
+		if !isResponsesCompactionItemType(gjson.Get(openAIWSPayloadStringView(output[i]), "type").Str) {
+			continue
+		}
+		encrypted, _ := openAIWSRawFieldViewValid(output[i], "encrypted_content", false)
+		if len(encrypted) > 2 && encrypted[0] == '"' {
+			return 0, i
+		}
+	}
+	// No usable result: consume only the command, retaining the previous context.
+	return n - 1, 0
+}
+
 // Replay 状态所有权不变式：replay 序列中的 json.RawMessage 正文一经放入即视为
 // 不可变，所有持有者共享同一份字节，任何修改都必须整体替换元素或重建 payload。
 // 序列头数组在跨持有者保存时必须新建（combineOpenAIWSReplayItems），禁止通过

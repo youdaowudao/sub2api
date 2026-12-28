@@ -61,10 +61,14 @@
       >
         {{ t('modelPlaza.video.temporarilyUnavailable') }}
       </p>
+      <p v-if="group.catalog_unavailable" class="px-5 py-4 text-center text-sm text-gray-500 dark:text-dark-300">
+        {{ t('modelPlaza.detail.catalogUnavailable') }}
+      </p>
       <PlazaModelPricingTable
         v-if="group.models.length > 0"
         :models="group.models"
         :enterprise="enterprise"
+        :domestic="groupCategory(group) === 'domestic'"
         :platform="group.platform"
         :accent-platform="groupPlazaPlatform(group)"
         :rate-multiplier="group.rate_multiplier"
@@ -76,7 +80,7 @@
         :peak-window="peakWindow"
         :peak-rate-multiplier="group.peak_rate_multiplier"
       />
-      <p v-else-if="!group.video_catalog" class="px-5 py-4 text-center text-sm text-gray-400 dark:text-dark-500">
+      <p v-else-if="!group.video_catalog && !group.catalog_unavailable" class="px-5 py-4 text-center text-sm text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.detail.noModels') }}
       </p>
     </div>
@@ -91,7 +95,7 @@ import GroupBadge from '@/components/common/GroupBadge.vue'
 import PlazaModelPricingTable from './PlazaModelPricingTable.vue'
 import type { ModelPlazaGroup } from '@/api/modelPlaza'
 import type { GroupPlatform, SubscriptionType } from '@/types'
-import { groupIconPlatform, groupPlazaPlatform } from '@/utils/groupDisplay'
+import { groupIconPlatform, groupPlazaPlatform, groupCategory } from '@/utils/groupDisplay'
 import { platformBorderStrongClass } from '@/utils/platformColors'
 import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
 import { useAppStore } from '@/stores/app'

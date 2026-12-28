@@ -1,7 +1,9 @@
 name: CI
 
 on:
-  # 只在准备合并、发版或明确需要完整验收时手动启动。
+  # dev 推送必须触发完整 CI，手动运行的结果无法满足主线的必需检查。
+  push:
+    branches: [dev]
   workflow_dispatch:
 
 permissions:

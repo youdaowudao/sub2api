@@ -306,6 +306,21 @@ func parseForwardedClientIPHeadersSetting(value string) ([]string, error) {
 	return normalized, nil
 }
 
+func parseFrontendURLAllowlistSetting(value string) ([]string, error) {
+	var urls []string
+	if err := json.Unmarshal([]byte(value), &urls); err != nil {
+		return nil, fmt.Errorf("parse frontend_url_allowlist: %w", err)
+	}
+	if urls == nil {
+		return nil, fmt.Errorf("parse frontend_url_allowlist: value must be a JSON array")
+	}
+	normalized, err := config.NormalizeFrontendURLAllowlist(urls)
+	if err != nil {
+		return nil, fmt.Errorf("parse frontend_url_allowlist: %w", err)
+	}
+	return normalized, nil
+}
+
 // parseSettings 解析设置到结构体
 func (s *SettingService) parseSettings(settings map[string]string) *SystemSettings {
 	autoCooldown, _ := decodeAutoCooldownPolicy(settings[SettingKeyAutoUpstreamCooldown])
@@ -338,8 +353,22 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	blockSettings := parseUserAccountBlockSettings(settings[SettingKeyUserAccountBlockSettings])
 	checkin := checkinConfigResultFromSettings(settings)
 	policy, policyInvalid := captchaScenePolicyFromSettings(settings)
+	frontendURLAllowlist := []string{}
+	if value, ok := settings[SettingKeyFrontendURLAllowlist]; ok && strings.TrimSpace(value) != "" {
+		parsed, err := parseFrontendURLAllowlistSetting(value)
+		if err != nil {
+			slog.Warn("invalid persisted frontend_url_allowlist; ignoring persisted value", "error", err)
+		} else {
+			frontendURLAllowlist = parsed
+		}
+	} else if s != nil && s.cfg != nil && len(s.cfg.Server.FrontendURLAllowlist) > 0 {
+		if parsed, err := config.NormalizeFrontendURLAllowlist(s.cfg.Server.FrontendURLAllowlist); err == nil {
+			frontendURLAllowlist = parsed
+		}
+	}
 	result := &SystemSettings{
 		AutoUpstreamCooldown: autoCooldown,
+		RequestBodyFixes:     readRequestBodyFixes(settings),
 		UpstreamFailureRules: newUpstreamFailureRules(settings, s.cfg),
 		Checkin:              &checkin,
 		CaptchaScenePolicy:   policy, CaptchaScenePolicyInvalid: policyInvalid,
@@ -355,6 +384,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		PromoCodeEnabled:                       settings[SettingKeyPromoCodeEnabled] != "false", // 默认启用
 		PasswordResetEnabled:                   passwordResetSettingEnabled(settings),
 		FrontendURL:                            settings[SettingKeyFrontendURL],
+		FrontendURLAllowlist:                   frontendURLAllowlist,
 		InvitationCodeEnabled:                  settings[SettingKeyInvitationCodeEnabled] == "true",
 		TotpEnabled:                            settings[SettingKeyTotpEnabled] == "true",
 		PasskeyEnabled:                         s.passkeySettingEnabled(settings),
@@ -403,6 +433,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		AutoConnectCodexGroupID:                parseQuickImportGroupID(settings[SettingKeyAutoConnectCodexGroupID]),
 		AutoConnectClaudeGroupID:               parseQuickImportGroupID(settings[SettingKeyAutoConnectClaudeGroupID]),
 		AutoConnectAntigravityGroupID:          parseQuickImportGroupID(settings[SettingKeyAutoConnectAntigravityGroupID]),
+		AutoConnectDSHGroupID:                  parseQuickImportGroupID(settings[SettingKeyAutoConnectDSHGroupID]),
 		PurchaseSubscriptionEnabled:            settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
 		PurchaseSubscriptionURL:                strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
 		CustomMenuItems:                        settings[SettingKeyCustomMenuItems],
@@ -878,6 +909,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	// Subscription feature (default: enabled; only an explicit false disables)
 	result.SubscriptionEnabled = !isFalseSettingValue(settings[SettingKeySubscriptionEnabled])
 	result.RedeemPageEnabled = !isFalseSettingValue(settings[SettingKeyRedeemPageEnabled])
+	result.RedeemShops = parseRedeemShops(settings[SettingKeyRedeemShops])
 
 	// Model plaza feature (default: disabled; strict true)
 	result.ModelPlazaEnabled = settings[SettingKeyModelPlazaEnabled] == "true"
@@ -913,6 +945,8 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.OpenAIWSNewAccountDefaultMode, _ = parseOpenAIWSNewAccountDefaultMode(settings[SettingKeyOpenAIWSNewAccountDefaultMode])
 	result.GeminiImageResponseReadMaxMiB = parseGeminiImageResponseReadMaxMiB(settings)
 	result.OpenAINativeTPMStreamRecoveryEnabled = parseOpenAINativeTPMStreamRecoveryEnabled(settings)
+	result.OpenAIResponsesHistoryFailoverEnabled = parseResponsesHistoryFailoverEnabled(settings)
+	result.OpenAIStreamDiagnosticsUntil = parseStreamDiagnosticsUntil(settings[SettingKeyOpenAIStreamDiagnosticsUntil])
 	if v, ok := settings[SettingKeyEnableFingerprintUnification]; ok && v != "" {
 		result.EnableFingerprintUnification = v == "true"
 	} else {

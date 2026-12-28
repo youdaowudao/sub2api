@@ -222,3 +222,25 @@ func (s *SettingRepoSuite) TestSetMultiple_UpdateToEmpty() {
 	s.Require().NoError(err)
 	s.Require().Equal("", got, "value should be updated to empty string")
 }
+
+func (s *SettingRepoSuite) TestRequestBodyFixRevision() {
+	const key = service.SettingKeyRequestBodyFixes
+	s.Require().NoError(s.repo.Delete(s.ctx, key))
+	first, err := s.repo.CompareAndSetRequestBodyFixes(s.ctx, 0, "ws_bridge_tool_detection", true)
+	s.Require().NoError(err)
+	s.Require().Equal(service.RequestBodyFixes{WSBridge: true, Revision: 1}, first)
+	for _, stale := range []int64{0, 2} {
+		_, err = s.repo.CompareAndSetRequestBodyFixes(s.ctx, stale, "ws_bridge_tool_detection", false)
+		s.Require().ErrorIs(err, service.ErrRequestBodyFixConflict)
+	}
+	next, err := s.repo.CompareAndSetRequestBodyFixes(s.ctx, 1, "http_tool_rewrite", true)
+	s.Require().NoError(err)
+	s.Require().Equal(service.RequestBodyFixes{WSBridge: true, HTTPTools: true, Revision: 2}, next)
+	_, err = s.repo.CompareAndSetRequestBodyFixes(s.ctx, 1, "http_tool_rewrite", false)
+	s.Require().ErrorIs(err, service.ErrRequestBodyFixConflict)
+	_, err = s.repo.CompareAndSetRequestBodyFixes(s.ctx, 2, "ws_bridge_tool_detection", false)
+	s.Require().NoError(err)
+	stored, err := s.repo.GetValue(s.ctx, key)
+	s.Require().NoError(err)
+	s.Require().JSONEq(`{"revision":3,"http_tool_rewrite":true,"ws_bridge_tool_detection":false}`, stored)
+}

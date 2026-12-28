@@ -54,8 +54,7 @@ func adaptResponsesClientToolsForFunctionUpstreamWithMapping(
 	return rebuilt, mapping, nil
 }
 
-// The original HTTP adapter remains unchanged. WS supplies an explicit
-// materializer to each existing tool conversion allocation.
+// Both transports can borrow raw input and explicitly charge tool conversions.
 func adaptResponsesClientToolsForFunctionUpstreamWithMemory(body []byte, upstream string, inherited apicompat.ResponsesClientToolMapping, mem *wsMaterializer, inheritedLoweredTools ...[]any) ([]byte, apicompat.ResponsesClientToolMapping, error) {
 	if mem == nil {
 		return adaptResponsesClientToolsForFunctionUpstreamWithMapping(body, upstream, inherited, inheritedLoweredTools...)
@@ -63,11 +62,11 @@ func adaptResponsesClientToolsForFunctionUpstreamWithMemory(body []byte, upstrea
 	if mem.err != nil {
 		return body, apicompat.ResponsesClientToolMapping{}, mem.err
 	}
-	work := newWSMaterializer(mem.ctx)
+	work := &wsMaterializer{ctx: mem.ctx, preciseTools: mem.preciseTools}
 	out, mapping, err := adaptWSResponsesClientTools(body, upstream, inherited, work, true, inheritedLoweredTools...)
 	if errors.Is(err, errWSRawToolOutputChanged) {
 		work.close()
-		work = newWSMaterializer(mem.ctx)
+		work = &wsMaterializer{ctx: mem.ctx, preciseTools: mem.preciseTools}
 		out, mapping, err = adaptWSResponsesClientTools(body, upstream, inherited, work, false, inheritedLoweredTools...)
 	}
 	if err != nil {
@@ -100,7 +99,7 @@ func adaptWSResponsesClientTools(body []byte, upstream string, inherited apicomp
 		}
 		items := make([]any, len(replay.items))
 		for i, raw := range replay.items {
-			if apicompat.ResponsesRawItemRequiresToolDecode(raw) || wsRawItemNeedsNormalization(raw) {
+			if rawInputNeedsNormalization(raw, mem.preciseTools) || rawInputHasTool(raw, mem.preciseTools) {
 				if preserveToolOutput {
 					item, view, ok, err := wsDecodeRawToolOutput(raw, mem)
 					if err != nil {
@@ -137,7 +136,7 @@ func adaptWSResponsesClientTools(body []byte, upstream string, inherited apicomp
 		},
 		Validate: func(value any) error { _, owner, err := marshalWSJSON(mem.ctx, value, true); owner.Drop(); return err },
 		ReserveText: func(n int64) (func(), error) {
-			owner, err := pkghttputil.ReserveWSBodyMemoryOwner(mem.ctx, n)
+			owner, err := pkghttputil.ReserveRequestBodyMemoryOwner(mem.ctx, n)
 			if err != nil {
 				return nil, err
 			}

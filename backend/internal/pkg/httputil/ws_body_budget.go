@@ -144,6 +144,15 @@ func ReserveWSBodyMemoryOwner(ctx context.Context, n int64) (*WSBodyMemoryOwner,
 	if !HasWSRequestBodyMemory(ctx) {
 		return nil, nil
 	}
+	return ReserveRequestBodyMemoryOwner(ctx, n)
+}
+
+// ReserveRequestBodyMemoryOwner shares the same reference-counted allocation
+// lifetime for HTTP tools and WS frames. Only WS contexts carry sub-limits.
+func ReserveRequestBodyMemoryOwner(ctx context.Context, n int64) (*WSBodyMemoryOwner, error) {
+	if ctx == nil || !RequestBodyMemoryEnabled(ctx) {
+		return nil, nil
+	}
 	if n < 0 {
 		return nil, ErrRequestBodyMemoryBudget
 	}

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import OpenAIAccountWSProbe from '../OpenAIAccountWSProbe.vue'
 
 vi.mock('vue-i18n', async () => ({
@@ -14,13 +15,24 @@ function mountProbe(models?: string[]) {
 }
 
 async function typeModel(wrapper: ReturnType<typeof mountProbe>, name: string) {
-  await wrapper.get('[data-testid="openai-ws-probe-model"] button').trigger('click')
+  const trigger = wrapper.get('[data-testid="openai-ws-probe-model"] button')
+  await trigger.trigger('click')
   const search = document.querySelector<HTMLInputElement>('.select-search-input')!
   search.value = name
-  search.dispatchEvent(new Event('input'))
-  await flushPromises()
-  document.querySelector<HTMLElement>('.select-option')!.click()
-  await flushPromises()
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  const option = search.closest('[role="listbox"]')!.querySelector<HTMLElement>('[role="option"]')!
+  expect(option.textContent).toContain(name)
+  option.click()
+  await nextTick()
+  expect(trigger.text()).toBe(name)
+}
+
+async function runProbe(wrapper: ReturnType<typeof mountProbe>) {
+  const button = wrapper.get('[data-testid="openai-ws-probe-start"]')
+  await button.trigger('click')
+  // The model selector stays disabled until the response stream has finished.
+  await vi.waitFor(() => expect(button.text()).toBe('admin.accounts.openai.wsProbeTest'))
 }
 
 function eventStream(...events: Record<string, unknown>[]) {
@@ -47,8 +59,7 @@ describe('OpenAIAccountWSProbe', () => {
     try {
       expect(fetch).not.toHaveBeenCalled()
       await typeModel(wrapper, 'input-model')
-      await wrapper.get('[data-testid="openai-ws-probe-start"]').trigger('click')
-      await flushPromises()
+      await runProbe(wrapper)
       expect(fetch).toHaveBeenCalledTimes(1)
       expect(fetch.mock.calls[0][0]).toContain('/admin/accounts/42/test')
       expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ mode: 'responses_ws', model_id: 'input-model', prompt: '' })
@@ -64,9 +75,10 @@ describe('OpenAIAccountWSProbe', () => {
     vi.stubGlobal('fetch', fetch)
     const wrapper = mountProbe(['gpt-oss-120b', 'gpt-5.4', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6'])
     const testedModel = async () => {
-      await wrapper.get('[data-testid="openai-ws-probe-start"]').trigger('click')
-      await flushPromises()
-      return JSON.parse(fetch.mock.lastCall![1].body).model_id
+      const index = fetch.mock.calls.length
+      await runProbe(wrapper)
+      expect(fetch).toHaveBeenCalledTimes(index + 1)
+      return JSON.parse(fetch.mock.calls[index][1].body).model_id
     }
     try {
       expect(await testedModel()).toBe('gpt-6.2-sol')
@@ -86,14 +98,12 @@ describe('OpenAIAccountWSProbe', () => {
     vi.stubGlobal('fetch', fetch)
     const wrapper = mountProbe()
     try {
-      await wrapper.get('[data-testid="openai-ws-probe-start"]').trigger('click')
-      await flushPromises()
+      await runProbe(wrapper)
       expect(JSON.parse(fetch.mock.calls[0][1].body).model_id).toBe('')
       expect(wrapper.text()).toContain('model unavailable')
       expect(wrapper.text()).toContain('admin.accounts.openai.wsProbeFailure')
       expect(wrapper.text()).not.toContain('admin.accounts.openai.wsProbeSuccess')
-      await wrapper.get('[data-testid="openai-ws-probe-start"]').trigger('click')
-      await flushPromises()
+      await runProbe(wrapper)
       expect(wrapper.text()).toContain('admin.accounts.openai.wsProbeUnknown')
       expect(wrapper.text()).not.toContain('admin.accounts.openai.wsProbeSuccess')
     } finally { wrapper.unmount() }
@@ -117,8 +127,7 @@ describe('OpenAIAccountWSProbe', () => {
     vi.stubGlobal('fetch', fetch)
     const wrapper = mountProbe()
     try {
-      await wrapper.get('[data-testid="openai-ws-probe-start"]').trigger('click')
-      await flushPromises()
+      await runProbe(wrapper)
       const result = wrapper.get('[data-testid="openai-ws-probe-result"]').text()
       for (const value of ['wsProbeSuccess', 'wsProbeHandshakeSuccess', '101', '128 MiB', 'wsProbeMaxMessageHint', '34 ms', '96 ms', 'permessage-deflate', 'responses-v2', 'req***123', 'wsProbeHandshakeRates', 'wsProbePrimaryUsed0%', '3.25', 'reported-model', 'wsProbeCodexRates', '5.5%', 'common.no']) {
         expect(result).toContain(value)
@@ -147,10 +156,8 @@ describe('OpenAIAccountWSProbe', () => {
     vi.stubGlobal('fetch', fetch)
     const wrapper = mountProbe()
     try {
-      const button = wrapper.get('[data-testid="openai-ws-probe-start"]')
       const readResult = async () => {
-        await button.trigger('click')
-        await flushPromises()
+        await runProbe(wrapper)
         return wrapper.get('[data-testid="openai-ws-probe-result"]').text()
       }
       const failedGeneration = await readResult()

@@ -268,17 +268,18 @@ func (groups quickImportGroupReader) GetByID(_ context.Context, id int64) (*serv
 	return group, nil
 }
 
-func (groups quickImportGroupReader) ListAutoConnectGroupPlatforms(_ context.Context, ids []int64) (map[int64]string, error) {
-	platforms := make(map[int64]string, len(ids))
+func (groups quickImportGroupReader) ListAutoConnectGroups(_ context.Context, ids []int64) (map[int64]service.GroupOption, error) {
+	options := make(map[int64]service.GroupOption, len(ids))
 	for _, id := range ids {
 		if group := groups[id]; group != nil && group.IsActive() {
-			platforms[id] = group.Platform
+			options[id] = service.GroupOption{Platform: group.Platform, DisplayCategory: group.DisplayCategory}
 		}
 	}
-	return platforms, nil
+	return options, nil
 }
 
 func TestUpdateSettingsAssistantGroupsAreIndependentAndPrivate(t *testing.T) {
+	const dsh = service.SettingKeyAutoConnectDSHGroupID
 	const codex = service.SettingKeyAutoConnectCodexGroupID
 	const claude = service.SettingKeyAutoConnectClaudeGroupID
 	const antigravity = service.SettingKeyAutoConnectAntigravityGroupID
@@ -288,19 +289,30 @@ func TestUpdateSettingsAssistantGroupsAreIndependentAndPrivate(t *testing.T) {
 		5: {ID: 5, Platform: service.PlatformAnthropic, Status: service.StatusActive},
 		7: {ID: 7, Platform: service.PlatformOpenAI, Status: service.StatusActive},
 		8: {ID: 8, Platform: service.PlatformGemini, Status: service.StatusActive},
+		9: {ID: 9, Platform: service.PlatformOpenAI, DisplayCategory: "domestic", Status: service.StatusActive},
 	})
-	rec := doUpdateSettings(t, h, map[string]any{codex: 7, claude: nil, antigravity: 8}, nil)
+	rec := doUpdateSettings(t, h, map[string]any{codex: 7, claude: nil, antigravity: 8, dsh: 9}, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, "7", repo.values[codex])
 	require.Equal(t, "5", repo.values[claude])
 	require.Equal(t, "8", repo.values[antigravity])
 	require.Contains(t, rec.Body.String(), `"auto_connect_codex_group_id":7`)
+	require.Contains(t, rec.Body.String(), `"auto_connect_dsh_group_id":9`)
+	require.Equal(t, "9", repo.values[dsh])
+	rec = doUpdateSettings(t, h, map[string]any{dsh: 7}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "9", repo.values[dsh])
 	rec = doUpdateSettings(t, h, map[string]any{codex: 4, antigravity: 0}, nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "8", repo.values[antigravity])
 	rec = doUpdateSettings(t, h, map[string]any{antigravity: 0}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "0", repo.values[antigravity])
+
+	require.Equal(t, "9", repo.values[dsh])
+	rec = doUpdateSettings(t, h, map[string]any{dsh: 0}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "0", repo.values[dsh])
 
 	public, err := h.settingService.GetPublicSettingsForInjection(context.Background())
 	require.NoError(t, err)
@@ -428,4 +440,33 @@ func TestUpdateSettingsPasswordResetOmissionDoesNotAuditFalseChange(t *testing.T
 			require.Contains(t, auditLog.String(), service.SettingKeyPasswordResetEnabled)
 		})
 	}
+}
+
+func TestUpdateRedeemShopsPartialAndInvalid(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	shops := service.RedeemShops{
+		Active: 2,
+		First:  service.RedeemShop{URL: "https://first.example.org/shop/A", FeeRate: 1.8},
+		Second: service.RedeemShop{URL: "https://second.example.org/shop/B", FeeRate: 3},
+	}
+	rec := doUpdateSettings(t, h, map[string]any{"redeem_shops": shops}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var saved service.RedeemShops
+	require.NoError(t, json.Unmarshal([]byte(repo.values[service.SettingKeyRedeemShops]), &saved))
+	require.Equal(t, shops, saved)
+	rec = doUpdateSettings(t, h, map[string]any{"redeem_page_enabled": false}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), shops.Second.URL)
+	for _, bad := range []service.RedeemShop{
+		{URL: "javascript:alert(1)"},
+		{URL: "https://first.example.org", FeeRate: -1},
+		{},
+	} {
+		shops.Second = bad
+		rec = doUpdateSettings(t, h, map[string]any{"redeem_shops": shops}, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	}
+	var actual service.RedeemShops
+	require.NoError(t, json.Unmarshal([]byte(repo.values[service.SettingKeyRedeemShops]), &actual))
+	require.Equal(t, saved, actual)
 }

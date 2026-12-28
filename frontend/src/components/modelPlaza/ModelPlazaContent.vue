@@ -64,7 +64,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { groupPlazaPlatform } from '@/utils/groupDisplay'
+import { GROUP_DISPLAY_CATEGORIES, groupPlazaPlatform, plazaCategory } from '@/utils/groupDisplay'
 import { comparePlatformsForDisplay, sortGroupsForDisplay } from '@/utils/groupDisplayOrder'
 import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
@@ -105,21 +105,31 @@ function effectiveRate(g: ModelPlazaGroup): number {
   return g.user_rate_multiplier ?? g.rate_multiplier
 }
 
-function sortForPlaza<T extends ModelPlazaGroup>(groups: readonly T[]): T[] {
-  return sortGroupsForDisplay(
-    groups.map(group => ({ id: group.id, sort_order: group.sort_order, platform: groupPlazaPlatform(group), group }))
-  ).map(item => item.group)
+function sortForPlaza(groups: readonly ModelPlazaGroup[]): ModelPlazaGroup[] {
+  const entries = groups.map(group => ({
+    id: group.id, sort_order: group.sort_order, platform: plazaCategory(group), group
+  }))
+  return sortGroupsForDisplay(entries)
+    .sort((a, b) => compareCategories(a.platform, b.platform))
+    .map(entry => entry.group)
+}
+
+function compareCategories(a: string, b: string): number {
+  const order: readonly string[] = GROUP_DISPLAY_CATEGORIES
+  const rank = (p: string) => order.includes(p) ? order.indexOf(p) : order.length
+  return rank(a) - rank(b) || comparePlatformsForDisplay(a, b)
 }
 
 const platforms = computed(() =>
-  [...new Set((props.response?.groups ?? []).map(groupPlazaPlatform).filter(Boolean))].sort(comparePlatformsForDisplay)
+  [...new Set((props.response?.groups ?? []).map(plazaCategory).filter(Boolean))].sort(compareCategories)
 )
 
 const groupOptions = computed(() =>
   sortForPlaza(props.response?.groups ?? []).map((g) => ({
     id: g.id,
     name: g.name,
-    platform: groupPlazaPlatform(g),
+    platform: plazaCategory(g),
+    accent: groupPlazaPlatform(g),
     rate: effectiveRate(g)
   }))
 )
@@ -139,7 +149,7 @@ watch(rates, (list) => {
 const filteredGroups = computed(() => {
   let groups = props.response?.groups ?? []
   if (selectedPlatform.value !== 'all') {
-    groups = groups.filter((g) => groupPlazaPlatform(g) === selectedPlatform.value)
+    groups = groups.filter((g) => plazaCategory(g) === selectedPlatform.value)
   }
   if (selectedGroupId.value !== 'all') {
     groups = groups.filter((g) => g.id === selectedGroupId.value)

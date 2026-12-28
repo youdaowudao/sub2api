@@ -379,13 +379,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			effortOwner := memory.normalized.Hold()
 			defer effortOwner.Drop()
 		}
-		effortMemory := newWSMaterializer(ctx)
-		requestedReasoningEffort := canonicalRequestedReasoningEffortWithMemory(normalized, effortMemory, strings.TrimSpace(values[1].String()))
-		if effortMemory != nil && effortMemory.err != nil {
-			effortMemory.close()
-			return openAIWSClientPayload{}, effortMemory.err
-		}
-		effortMemory.close()
 		if next, policyErr := transform(normalized, func(mem *wsMaterializer) ([]byte, error) {
 			return applyOpenAIWSReasoningEffortPolicy(normalized, hooks, mem)
 		}); policyErr != nil {
@@ -607,6 +600,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		upstreamModel := normalizeOpenAIModelForUpstream(account, account.GetMappedModel(requestModel))
+		effortMemory := newWSMaterializer(ctx)
+		requestedReasoningEffort := ResolveRequestedReasoningEffort(trimmed, originalModel, upstreamModel, effortMemory)
+		effortMemory.close()
+		if effortMemory != nil && effortMemory.err != nil {
+			return openAIWSClientPayload{}, effortMemory.err
+		}
 		if modelMissing || upstreamModel != originalModel {
 			next, setErr := mutate(normalized, "model", upstreamModel)
 			if setErr != nil {
@@ -954,7 +953,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 
 			// 剥离本会话已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
 			// 历史序列须同步剥离，否则与已剥离的当前 input 项错位，prefix 复用失配。
-			if invalidDigests := s.sessionInvalidEncryptedContentDigests(groupID, sessionHash); len(invalidDigests) > 0 {
+			if invalidDigests := s.invalidEncryptedContentDigestsForAccount(groupID, sessionHash, apiKeyID, account.ID); len(invalidDigests) > 0 {
 				strippedPayload, strippedOwner, strippedCount, stripErr := s.stripWSInvalidFrameLogged(ctx, currentBridgePayload.payloadRaw, invalidDigests, "ingress_ws_http_bridge_invalid_encrypted_lineage_strip", account.ID, turn)
 				if stripErr != nil {
 					return stripErr
@@ -1149,7 +1148,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if !prewarm && account.Platform == PlatformGrok {
 				model := resolveGrokWSUpstreamModel(account, currentBridgePayload.payloadRaw, currentBridgePayload.originalModel)
 				if model != cachedSeedModel {
-					cachedSeedIdentity, err = resolveGrokWSCacheIdentity(c, account, grokCacheSeedPayload, currentBridgePayload.payloadRaw, currentBridgePayload.originalModel)
+					cachedSeedIdentity, err = resolveGrokWSCacheIdentity(c, account, grokCacheSeedPayload, currentBridgePayload.payloadRaw, currentBridgePayload.originalModel, s.requestBodyFixes().WSBridge)
 					if err != nil {
 						return fmt.Errorf("resolve Grok websocket cache identity: %w", err)
 					}
@@ -1188,7 +1187,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				grokCacheIdentity,
 				upstreamTurn,
 				writeBridgeMessage,
-				prewarm,
+				openAIWSBridgeFrame{
+					prewarm:      prewarm,
+					original:     currentBridgePayload.rawForHash,
+					continuation: turn != 1 || needsBridgeReplay,
+				},
 			)
 			attemptOwner.Drop()
 			attemptOwner = nil
@@ -1260,35 +1263,26 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				turnMemory.exists = true
 				logOpenAIWSModeInfo("ingress_ws_http_bridge_prewarm_local account_id=%d turn=%d input_items=%d", account.ID, turn, len(turnReplayInput))
 			}
+			// 只在本轮已结束时消费触发项。本轮换号仍持有完整的 turnReplayInput。
+			keep, start := openAIWSBridgeHistoryWindow(account.Platform, turnReplayInput, result.wsReplayInput)
 			if memoryEnabled {
 				if result.wsHistoryMemoryErr != nil {
 					result.releaseWSReplayMemory()
 					return NewOpenAIWSBodyMemoryCloseError(result.wsHistoryMemoryErr)
 				}
-				nextHistory := turnMemory.hold()
-				if result.wsReplayMemory != nil {
-					combined, err := combineWSMemoryReplay(ctx, nextHistory, *result.wsReplayMemory)
-					nextHistory.drop()
-					if err != nil {
-						result.releaseWSReplayMemory()
-						return NewOpenAIWSBodyMemoryCloseError(err)
-					}
-					nextHistory = combined
-				}
+				nextHistory, err := bridgeMemoryReplayWindow(ctx, turnMemory, result.wsReplayMemory, keep, start)
 				result.releaseWSReplayMemory()
+				if err != nil {
+					return NewOpenAIWSBodyMemoryCloseError(err)
+				}
 				historyMemory.drop()
 				historyMemory = nextHistory
 				bridgeReplayInput, bridgeReplayInputExists = historyMemory.items, historyMemory.exists
 				turnMemory.drop()
 				currentItemsMemory.drop()
 			} else {
-				// 保存历史必须经 combine 新建头，禁止就地 append 或改写共享正文。
-				bridgeReplayInput = turnReplayInput
-				bridgeReplayInputExists = turnReplayInputExists
-				if result.wsReplayInputExists {
-					bridgeReplayInput = combineOpenAIWSReplayItems(bridgeReplayInput, result.wsReplayInput)
-					bridgeReplayInputExists = true
-				}
+				bridgeReplayInput = combineOpenAIWSReplayItems(turnReplayInput[:keep], result.wsReplayInput[start:])
+				bridgeReplayInputExists = turnReplayInputExists || result.wsReplayInputExists
 			}
 			lastBridgeResponseID = strings.TrimSpace(result.ResponseID)
 			if contextWindowBoundary.WindowID != "" {
@@ -1529,6 +1523,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return nil, turnReadMemory.err
 		}
 		turnReadMemory.close()
+		invalidEncryptedTracker := &openAIWSInvalidEncryptedTurnTracker{
+			svc:         s,
+			groupID:     groupID,
+			sessionHash: sessionHash,
+			apiKeyID:    apiKeyID,
+			accountID:   account.ID,
+			turn:        turn,
+			logKey:      "ingress_ws_invalid_encrypted_lineage_mark",
+			payload:     payload,
+		}
+		defer invalidEncryptedTracker.flush()
 		wroteDownstream := false
 		if err := writeOpenAIWSIngressPayload(ctx, lease, payload, account.UsesOpenAICodexProtocol(), s.openAIWSWriteTimeout()); err != nil {
 			return nil, err
@@ -1610,9 +1615,16 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			case "response.incomplete":
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+			default:
+				if IsOpenAIRefusalStreamEvent(eventType, upstreamMessage) {
+					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+				}
 			}
 			terminateOnRelayedError := false
-			if eventType == "error" {
+			switch eventType {
+			case "response.completed", "response.done":
+				invalidEncryptedTracker.clearPending()
+			case "error":
 				s.handleOpenAIWSErrorEventTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(upstreamMessage)
 				statusCode := openAIWSRejectedFieldRetryHTTPStatus(upstreamMessage)
@@ -1647,21 +1659,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				s.persistOpenAIWSRateLimitSignal(ctx, account, lease.HandshakeHeaders(), upstreamMessage, errCodeRaw, errTypeRaw, errMsgRaw, mappedModel)
 				fallbackReason, _ := classifyOpenAIWSErrorEventFromRaw(errCodeRaw, errTypeRaw, errMsgRaw)
 				if fallbackReason == openAIWSFallbackReasonInvalidEncryptedContent {
-					// 记录被上游拒绝的密文摘要；错误照旧透传，下一轮进场时按摘要预剥离。
-					lineageMemory := newWSMaterializer(ctx)
-					digests := collectOpenAIEncryptedContentDigestsRaw(payload, lineageMemory)
-					lineageMemory.close()
-					if lineageMemory != nil && lineageMemory.err != nil {
-						return nil, lineageMemory.err
-					}
-					if len(digests) > 0 {
-						s.markOpenAIWSInvalidEncryptedContentLineage(groupID, sessionHash, digests)
-						logOpenAIWSModeInfo(
-							"ingress_ws_invalid_encrypted_lineage_mark account_id=%d turn=%d digests=%d",
-							account.ID,
-							turn,
-							len(digests),
-						)
+					if err := invalidEncryptedTracker.record(ctx, errMsgRaw); err != nil {
+						return nil, err
 					}
 				}
 				errCode, errType, errMessage := summarizeOpenAIWSErrorEventFieldsFromRaw(errCodeRaw, errTypeRaw, errMsgRaw)
@@ -1729,6 +1728,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				// immediately retry with full input on the same socket.
 				if fallbackReason == openAIWSIngressStagePreviousResponseNotFound {
 					terminateOnRelayedError = true
+				}
+			case "response.failed":
+				// A budget miss clears only this turn's pending lineage. Still relay
+				// the original failure and process its usage and account status.
+				if err := invalidEncryptedTracker.recordFailed(ctx, upstreamMessage); err != nil && !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
+					return nil, err
 				}
 			}
 			isTokenEvent := isOpenAIWSTokenEvent(eventType)
@@ -2154,9 +2159,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				contextWindowBoundary.PreviousResponseIDRemoved,
 			)
 		}
-		// 剥离本会话已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
+		// 剥离本会话或同 API Key 在目标账号上已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
 		// 历史序列须同步剥离，否则与已剥离的当前 input 项错位，prefix 复用失配。
-		if invalidDigests := s.sessionInvalidEncryptedContentDigests(groupID, sessionHash); len(invalidDigests) > 0 {
+		if invalidDigests := s.invalidEncryptedContentDigestsForAccount(groupID, sessionHash, apiKeyID, account.ID); len(invalidDigests) > 0 {
 			strippedPayload, strippedOwner, strippedCount, stripErr := s.stripWSInvalidFrameLogged(ctx, currentPayload, invalidDigests, "ingress_ws_invalid_encrypted_lineage_strip", account.ID, turn)
 			if stripErr != nil {
 				return stripErr

@@ -40,6 +40,38 @@ RETURNING s.value`
 	return raw, err
 }
 
+// Store just the requested switch. A concurrent change on another admin page
+// must never silently re-enable an optimization that was just turned off.
+func (r *settingRepository) CompareAndSetRequestBodyFixes(ctx context.Context, base int64, field string, enabled bool) (service.RequestBodyFixes, error) {
+	const initial = `INSERT INTO settings (key,value,updated_at)
+ VALUES ($1,(jsonb_build_object('revision',1,'ws_bridge_tool_detection',false,'http_tool_rewrite',false)
+              || jsonb_build_object($2::text,$3::boolean))::text, NOW())
+ ON CONFLICT (key) DO NOTHING RETURNING value`
+	const update = `UPDATE settings
+ SET value=(value::jsonb || jsonb_build_object($2::text,$3::boolean,'revision',$4::bigint+1))::text,updated_at=NOW()
+ WHERE key=$1 AND value::jsonb->>'revision'=($4::bigint)::text
+ AND jsonb_typeof(value::jsonb->'ws_bridge_tool_detection')='boolean'
+ AND jsonb_typeof(value::jsonb->'http_tool_rewrite')='boolean'
+ RETURNING value`
+	query := initial
+	args := []any{service.SettingKeyRequestBodyFixes, field, enabled}
+	if base != 0 {
+		query = update
+		args = append(args, base)
+	}
+	var raw string
+	var result service.RequestBodyFixes
+	err := scanSingleRow(ctx, r.client, query, args, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, service.ErrRequestBodyFixConflict
+	}
+	if err != nil {
+		return result, err
+	}
+	err = json.Unmarshal([]byte(raw), &result)
+	return result, err
+}
+
 func (r *settingRepository) CompareAndSetKey403Policy(ctx context.Context, base int64, mode string) (service.Key403Policy, error) {
 	policy := service.Key403Policy{Mode: mode, Revision: base + 1}
 	payload, err := json.Marshal(policy)

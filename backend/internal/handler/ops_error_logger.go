@@ -605,6 +605,7 @@ type opsCaptureWriterState struct {
 	terminalError  parsedOpsError
 	terminalFound  bool
 	speechBinary   bool // successful speech is audio, never an in-band SSE error
+	errorEvent     sseErrorEvent
 	ctx            *gin.Context
 }
 
@@ -654,6 +655,7 @@ func acquireOpsCaptureWriterFromPool(pool opsCaptureWriterStatePool, rw gin.Resp
 	state.terminalError = parsedOpsError{}
 	state.terminalFound = false
 	state.speechBinary = false
+	state.errorEvent = sseErrorEvent{}
 	state.ctx = nil
 	generation := state.generation
 	state.mu.Unlock()
@@ -922,6 +924,59 @@ func (w *opsCaptureWriter) SetWriteDeadline(deadline time.Time) error {
 
 var _ gin.ResponseWriter = (*opsCaptureWriter)(nil)
 
+// writeErrorEvent sends data as an SSE event named error, unless the client already got one.
+// Ops captures data as it was given in both cases, so it records the same failure.
+func writeErrorEvent(writer gin.ResponseWriter, data string) error {
+	w, ok := writer.(*opsCaptureWriter)
+	if !ok {
+		_, err := writer.WriteString("event: error\n" + data)
+		return err
+	}
+	state, rw := w.beginDelegatedCall()
+	if state == nil {
+		return nil
+	}
+	sent := state.errorEvent.sent
+	state.captureResponseChunk([]byte(data), rw.Status())
+	state.mu.Unlock()
+	defer finishDelegatedCall(state)
+	if sent {
+		return nil
+	}
+	_, err := rw.WriteString("event: error\n" + data)
+	return err
+}
+
+// sseErrorEvent reads a stream like the Anthropic SDKs: the event name loses one space after
+// the colon and nothing else, and the event is out only once a blank line ends it.
+type sseErrorEvent struct {
+	line  []byte
+	cr    bool
+	named bool
+	sent  bool
+}
+
+func (e *sseErrorEvent) follow(chunk []byte) {
+	for _, b := range chunk {
+		crlf := e.cr && b == '\n'
+		e.cr = b == '\r'
+		switch {
+		case crlf:
+		case b != '\n' && b != '\r':
+			if len(e.line) <= len("event: error") {
+				e.line = append(e.line, b)
+			}
+		case len(e.line) == 0:
+			e.sent = e.sent || e.named
+		default:
+			if name, ok := bytes.CutPrefix(e.line, []byte("event:")); ok {
+				e.named = string(bytes.TrimPrefix(name, []byte{' '})) == "error"
+			}
+			e.line = e.line[:0]
+		}
+	}
+}
+
 func isOpsTerminalSSEFrame(frame []byte) bool {
 	eventType, payload := parseOpsSSEFrameEnvelope(frame)
 	if bytes.Equal(eventType, []byte("response.failed")) || bytes.Equal(eventType, []byte("error")) {
@@ -1003,6 +1058,7 @@ func (state *opsCaptureWriterState) captureResponseChunk(chunk []byte, status in
 		return
 	}
 	if state.sseCapturing {
+		state.errorEvent.follow(chunk)
 		state.appendTerminalProbe(chunk)
 		state.appendCapturedResponse(chunk)
 		return
@@ -1014,6 +1070,7 @@ func (state *opsCaptureWriterState) captureResponseChunk(chunk []byte, status in
 		!mayContainOpsTerminalSSE(chunk) {
 		return
 	}
+	state.errorEvent.follow(chunk)
 	for i, b := range chunk {
 		if state.skipLF {
 			state.skipLF = false
@@ -1249,8 +1306,11 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			}
 		}
 
-		// Skip logging if a passthrough rule with skip_monitoring=true matched.
-		if shouldSkipFinalOpsFailure(c) {
+		// A local audio rejection can follow a failed native Chat attempt.
+		// The earlier attempt owns its rule decision, not the local HTTP 400.
+		localAudioFailure := status == http.StatusBadRequest && !parsed.StreamFailure &&
+			service.IsOpsRequestScopedError(c) && c.GetString(service.OpsLocalErrorCodeKey) == service.OpsLocalInputAudioValidationCode
+		if !localAudioFailure && shouldSkipFinalOpsFailure(c) {
 			return
 		}
 
@@ -1399,7 +1459,17 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			CreatedAt: time.Now(),
 		}
 		applyOpsLatencyFieldsFromContext(c, entry)
-		applyOpsUpstreamFieldsFromContext(c, entry)
+		if localAudioFailure {
+			// Keep the earlier attempt on the context. This account was selected
+			// but validation stopped before dispatch, so it owns no upstream data.
+			entry.AccountID = nil
+			entry.UpstreamEndpoint = ""
+			entry.UpstreamModel = ""
+			entry.UpstreamLatencyMs = nil
+			entry.TimeToFirstTokenMs = nil
+		} else {
+			applyOpsUpstreamFieldsFromContext(c, entry)
+		}
 		if parsed.StreamFailure {
 			if message := strings.TrimSpace(parsed.Message); message != "" {
 				entry.UpstreamErrorMessage = &message
@@ -1809,24 +1879,7 @@ func applyOpsStreamErrorSnapshot(entry *service.OpsInsertErrorLogInput, streamEr
 }
 
 func shouldSkipFinalOpsFailure(c *gin.Context) bool {
-	if c == nil {
-		return false
-	}
-	if v, ok := c.Get(service.OpsSkipPassthroughKey); ok {
-		if skip, _ := v.(bool); skip {
-			return true
-		}
-	}
-	if v, ok := c.Get(service.OpsUpstreamErrorsKey); ok {
-		if events, ok := v.([]*service.OpsUpstreamErrorEvent); ok {
-			for i := len(events) - 1; i >= 0; i-- {
-				if events[i] != nil {
-					return events[i].SkipMonitoring
-				}
-			}
-		}
-	}
-	return false
+	return service.CurrentOpsFailureSkipMonitoring(c)
 }
 
 // isCountTokensRequest checks if the request is a count_tokens request
@@ -2224,6 +2277,10 @@ func inferResponsesFailedOpsErrorType(code string) string {
 		return "service_unavailable_error"
 	case "authentication_failed":
 		return "authentication_error"
+	case service.OpenAIUpstreamStreamReadErrorCode,
+		service.OpenAIUpstreamHTTP2StreamErrorCode,
+		service.OpenAIUpstreamStreamTruncatedCode:
+		return "upstream_error"
 	default:
 		return ""
 	}
@@ -2336,6 +2393,10 @@ func normalizeOpsErrorType(errType string, code string) string {
 		return "billing_error"
 	case opsCodeUsageLimitExceeded, opsCodeSubscriptionNotFound, opsCodeSubscriptionInvalid:
 		return "subscription_error"
+	case service.OpenAIUpstreamStreamReadErrorCode,
+		service.OpenAIUpstreamHTTP2StreamErrorCode,
+		service.OpenAIUpstreamStreamTruncatedCode:
+		return "upstream_error"
 	default:
 		return "api_error"
 	}

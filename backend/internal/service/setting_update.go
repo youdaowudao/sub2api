@@ -119,6 +119,10 @@ func (s *SettingService) writeSystemSettings(ctx context.Context, updates map[st
 	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
 		return err
 	}
+	if value, ok := updates[SettingKeyOpenAIResponsesHistoryFailoverEnabled]; ok {
+		publishResponsesHistoryFailover(value == "true", nil)
+	}
+	publishStreamDiagnosticsWrite(updates)
 	s.publishForwardedIPValues(updates)
 	return nil
 }
@@ -158,6 +162,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, infraerrors.BadRequest("INVALID_FORWARDED_CLIENT_IP_HEADERS", err.Error())
 	}
 	settings.ForwardedClientIPHeaders = normalizedForwardedClientIPHeaders
+	normalizedFrontendURLAllowlist, err := config.NormalizeFrontendURLAllowlist(settings.FrontendURLAllowlist)
+	if err != nil {
+		return nil, infraerrors.BadRequest("INVALID_FRONTEND_URL_ALLOWLIST", err.Error())
+	}
+	settings.FrontendURLAllowlist = normalizedFrontendURLAllowlist
 	alipaySource, err := normalizeVisibleMethodSettingSource("alipay", settings.PaymentVisibleMethodAlipaySource, settings.PaymentVisibleMethodAlipayEnabled)
 	if err != nil {
 		return nil, err
@@ -219,6 +228,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyPromoCodeEnabled] = strconv.FormatBool(settings.PromoCodeEnabled)
 	updates[SettingKeyPasswordResetEnabled] = strconv.FormatBool(settings.PasswordResetEnabled)
 	updates[SettingKeyFrontendURL] = settings.FrontendURL
+	frontendURLAllowlistJSON, err := json.Marshal(settings.FrontendURLAllowlist)
+	if err != nil {
+		return nil, fmt.Errorf("marshal frontend url allowlist: %w", err)
+	}
+	updates[SettingKeyFrontendURLAllowlist] = string(frontendURLAllowlistJSON)
 	updates[SettingKeyInvitationCodeEnabled] = strconv.FormatBool(settings.InvitationCodeEnabled)
 	updates[SettingKeyTotpEnabled] = strconv.FormatBool(settings.TotpEnabled)
 	updates[SettingKeyPasskeyEnabled] = strconv.FormatBool(settings.PasskeyEnabled)
@@ -422,6 +436,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyAutoConnectCodexGroupID] = strconv.FormatInt(settings.AutoConnectCodexGroupID, 10)
 	updates[SettingKeyAutoConnectClaudeGroupID] = strconv.FormatInt(settings.AutoConnectClaudeGroupID, 10)
 	updates[SettingKeyAutoConnectAntigravityGroupID] = strconv.FormatInt(settings.AutoConnectAntigravityGroupID, 10)
+	updates[SettingKeyAutoConnectDSHGroupID] = strconv.FormatInt(settings.AutoConnectDSHGroupID, 10)
 	if hours := settings.UserAccountBlockDurationHours; hours != nil {
 		if !ValidUserAccountBlockDuration(*hours) {
 			return nil, ErrUserAccountBlockInvalidDuration
@@ -541,6 +556,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	// Subscription feature switch
 	updates[SettingKeySubscriptionEnabled] = strconv.FormatBool(settings.SubscriptionEnabled)
 	updates[SettingKeyRedeemPageEnabled] = strconv.FormatBool(settings.RedeemPageEnabled)
+	shops, err := json.Marshal(settings.RedeemShops)
+	if err != nil {
+		return nil, err
+	}
+	updates[SettingKeyRedeemShops] = string(shops)
 
 	// Model plaza feature switches + description
 	updates[SettingKeyModelPlazaEnabled] = strconv.FormatBool(settings.ModelPlazaEnabled)
@@ -590,6 +610,10 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	}
 	updates[SettingKeyGeminiImageResponseReadMaxMiB] = strconv.Itoa(settings.GeminiImageResponseReadMaxMiB)
 	updates[SettingKeyOpenAINativeTPMStreamRecoveryEnabled] = strconv.FormatBool(settings.OpenAINativeTPMStreamRecoveryEnabled)
+	if settings.writeStreamDiagnostics {
+		updates[SettingKeyOpenAIStreamDiagnosticsUntil] = strconv.FormatInt(settings.OpenAIStreamDiagnosticsUntil, 10)
+	}
+	updates[SettingKeyOpenAIResponsesHistoryFailoverEnabled] = strconv.FormatBool(settings.OpenAIResponsesHistoryFailoverEnabled)
 	updates[SettingKeyEnableFingerprintUnification] = strconv.FormatBool(settings.EnableFingerprintUnification)
 	updates[SettingKeyEnableMetadataPassthrough] = strconv.FormatBool(settings.EnableMetadataPassthrough)
 	updates[SettingKeyEnableCCHSigning] = strconv.FormatBool(settings.EnableCCHSigning)

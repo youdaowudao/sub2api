@@ -112,11 +112,22 @@ func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id 
 	}
 
 	candidates := defaultModelsListCandidateIDs(platform)
-	if id <= 0 || s.accountRepo == nil {
+	if s.accountRepo == nil || (id <= 0 && adminaccess.RestrictedFromContext(ctx) != nil) {
 		return candidates, nil
 	}
 
-	accounts, err := s.accountRepo.ListSchedulableByGroupID(ctx, id)
+	var (
+		accounts []Account
+		err      error
+	)
+	switch {
+	case id > 0:
+		accounts, err = s.accountRepo.ListSchedulableByGroupID(ctx, id)
+	case platform == PlatformComposite:
+		accounts, err = s.accountRepo.ListSchedulable(ctx)
+	default:
+		accounts, err = s.accountRepo.ListSchedulableByPlatform(ctx, platform)
+	}
 	if err != nil {
 		return nil, err
 	}

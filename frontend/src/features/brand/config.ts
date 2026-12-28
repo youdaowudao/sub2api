@@ -53,7 +53,7 @@ export function currentTipIndex(now = Date.now(), count: number = quickStartTips
 }
 
 /** 一键导入的目标软件，对应导入链接里的 app 参数 */
-export type ImportApp = 'codex' | 'claude' | 'image' | 'antigravity'
+export type ImportApp = 'codex' | 'claude' | 'image' | 'antigravity' | 'dsh'
 
 type ImportGroup = { id?: number; platform?: string; status?: string }
 

@@ -212,6 +212,23 @@ describe('admin UsageView route filters', () => {
     vi.useRealTimers()
   })
 
+  it('marks the fast list total as a lower bound and clears it on the last page', async () => {
+    list.mockResolvedValueOnce({ items: [], total: 21, pages: 2, total_is_lower_bound: true })
+      .mockResolvedValueOnce({ items: [], total: 37, pages: 2 })
+    const wrapper = mountRouteFilteredUsageView()
+    try {
+      await flushPromises()
+      const pagination = wrapper.getComponent({ name: 'Pagination' })
+      expect(pagination.props('totalIsLowerBound')).toBe(true)
+      expect(list).toHaveBeenCalledWith(expect.objectContaining({ exact_total: false }), expect.anything())
+
+      pagination.vm.$emit('update:page', 2)
+      await flushPromises()
+      expect(pagination.props('total')).toBe(37)
+      expect(pagination.props('totalIsLowerBound')).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('opens direct running links without the historical queries or saved default group', async () => {
     routeQuery.tab = 'running'
     routeQuery.platform = 'openai'
@@ -1160,6 +1177,72 @@ describe('admin UsageView errors tab filter forwarding', () => {
     wrapper.unmount()
   })
 
+  it('keeps the newest rows and totals when the older response arrives last', async () => {
+    let resolveFirst!: (value: unknown) => void
+    listErrorRecords.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
+    const wrapper = mountErrorView()
+    await wrapper.findAll('[data-testid="usage-detail-tab"]')[1].trigger('click')
+    listErrorRecords.mockResolvedValueOnce({ items: [{ id: 22, message: 'latest' }], total: 22, total_records: 24 })
+    const vm = wrapper.vm as any
+    vm.filters.user_id = 2
+    wrapper.findComponent(UsageFiltersStub).vm.$emit('change')
+    await flushPromises()
+    expect(listErrorRecords).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 2 }), expect.anything())
+    resolveFirst({ items: [{ id: 11 }], total: 11 })
+    await flushPromises()
+    expect(vm.errorRows).toEqual([expect.objectContaining({ id: 22 })])
+    expect(vm.errorTotal).toBe(22)
+    expect(vm.errorTotalRecords).toBe(24)
+    wrapper.unmount()
+  })
+
+  it('ignores a late failure while the next error page is loading and after unmount', async () => {
+    let rejectFirst!: (err: Error) => void
+    let rejectNext!: (err: Error) => void
+    listErrorRecords.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
+    listErrorRecords.mockImplementationOnce(() => new Promise((_, reject) => { rejectNext = reject }))
+    const wrapper = mountErrorView()
+    await wrapper.findAll('[data-testid="usage-detail-tab"]')[1].trigger('click')
+    const vm = wrapper.vm as any
+    wrapper.findComponent({ name: 'OpsErrorLogTable' }).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(listErrorRecords).toHaveBeenCalledTimes(2)
+    rejectFirst(new Error('first page'))
+    await flushPromises()
+    expect(vm.errorListError).toBe('')
+    expect(vm.errorLoading).toBe(true)
+    const signal = listErrorRecords.mock.calls[1][1].signal
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    rejectNext(new Error('detached view'))
+    await flushPromises()
+    expect(vm.errorListError).toBe('')
+  })
+
+  it('discards hidden error rows and totals when the usage filters change', async () => {
+    listErrorRecords.mockResolvedValueOnce({ items: [{ id: 11, message: 'old row' }], total: 11 })
+    const wrapper = mountErrorView()
+    const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
+    await tabs[1].trigger('click')
+    await flushPromises()
+    const vm = wrapper.vm as any
+    expect(vm.errorTotal).toBe(11)
+    await tabs[0].trigger('click')
+    vm.filters.user_id = 2
+    wrapper.findComponent(UsageFiltersStub).vm.$emit('change')
+    await flushPromises()
+    expect(vm.errorRows).toEqual([])
+    expect(vm.errorTotal).toBe(0)
+    expect(vm.errorTotalRecords).toBe(0)
+    expect(listErrorRecords).toHaveBeenCalledTimes(1)
+    await tabs[1].trigger('click')
+    await flushPromises()
+    expect(listErrorRecords).toHaveBeenCalledTimes(2)
+    expect(listErrorRecords).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 2 }), expect.anything())
+    expect(vm.errorLoading).toBe(false)
+    wrapper.unmount()
+  })
+
   it('retains historical error columns and ignores a late request after a tab switch', async () => {
     vi.mocked(localStorage.getItem).mockImplementation(key => key === 'usage-error-hidden-columns' ? '["model","user"]' : null)
     let resolveFirst!: (value: unknown) => void
@@ -1326,6 +1409,50 @@ describe('admin UsageView Excel export', () => {
 		expect(rows.map(row => costColumns.map(column => row[column]))).toEqual([
 			[0.001, 0, 0.020, 0.120, 0, 0],
 			[0, 0.003, 0, 0, 0.002, 0.004],
+		])
+	})
+
+	it('writes compressed xlsx output with buffer mode to avoid binary-string array conversion', async () => {
+		const wrapper = mountRouteFilteredUsageView()
+		await (wrapper.vm as any).exportToExcel()
+		await flushPromises()
+
+		expect(xlsxWrite).toHaveBeenCalledWith(expect.anything(), {
+			bookType: 'xlsx',
+			type: 'buffer',
+			compression: true,
+		})
+		expect(saveAs).toHaveBeenCalledTimes(1)
+		const [blob, filename] = saveAs.mock.calls[0]
+		expect(blob).toBeInstanceOf(Blob)
+		expect((blob as Blob).type).toBe(
+			'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+		)
+		expect(filename).toMatch(/^usage_.*_to_.*\.xlsx$/)
+	})
+
+	it('produces a readable ZIP-compressed xlsx payload with SheetJS buffer output', async () => {
+		const actualXLSX = await vi.importActual<typeof import('xlsx')>('xlsx')
+		const ws = actualXLSX.utils.aoa_to_sheet([
+			['Time', 'Model'],
+			['2026-12-24T00:00:00Z', 'gpt-5.6-sol'],
+		])
+		const wb = actualXLSX.utils.book_new()
+		actualXLSX.utils.book_append_sheet(wb, ws, 'Usage')
+
+		const output = actualXLSX.write(wb, {
+			bookType: 'xlsx',
+			type: 'buffer',
+			compression: true,
+		})
+
+		expect(ArrayBuffer.isView(output)).toBe(true)
+		expect(Array.from(output.slice(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04])
+		expect(Array.from(output.slice(8, 10))).toEqual([0x08, 0x00])
+		const parsed = actualXLSX.read(output, { type: 'array' })
+		expect(actualXLSX.utils.sheet_to_json(parsed.Sheets.Usage, { header: 1 })).toEqual([
+			['Time', 'Model'],
+			['2026-12-24T00:00:00Z', 'gpt-5.6-sol'],
 		])
 	})
 })

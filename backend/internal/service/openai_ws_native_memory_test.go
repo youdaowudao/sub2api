@@ -13,6 +13,7 @@ import (
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // Exercise the actual API-key compatibility functions with an owned large
@@ -51,6 +52,7 @@ func TestWSNativeMemoryCompatibilityWithinBudget(t *testing.T) {
 		{name: "real_schema", fields: `,"text":{"format":{"type":"json_schema","schema":{"properties":{"x":{"type":"array","uniqueItems":true}},"minProperties":1}}}`, run: schema, changed: true},
 		{name: "both_schema_fields", fields: `,"text":{"format":{"type":"json_schema","schema":{"properties":{}}}},"response_format":{"type":"json_schema","json_schema":{"schema":{"items":{"type":"string","uniqueItems":true}}}}`, run: schema, changed: true},
 		{name: "reasoning_content_escaped_key", before: `{"type":"reasoning","encrypted_content":"fixture","summary":[],"\u0063ontent":[{"type":"reasoning_text","text":"synthetic"}]},`, run: reasoning, changed: true},
+		{name: "official_reasoning_replay", before: `{"type":"reasoning","summary":[],"encrypted_content":"fixture","content":[{"type":"reasoning_text","text":"synthetic"}]},`, run: compatibility, changed: true},
 		{name: "reasoning_content", before: `{"type":"reasoning","id":"rs_fixture","summary":[],"encrypted_content":"fixture","content":[{"type":"reasoning_text","text":"synthetic"}]},`, run: reasoning, changed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,6 +77,10 @@ func TestWSNativeMemoryCompatibilityWithinBudget(t *testing.T) {
 			require.NoError(t, mem.err)
 			require.Equal(t, tc.changed, changed)
 			require.Equal(t, body, raw, "the caller's body must remain immutable")
+			if tc.name == "official_reasoning_replay" {
+				require.False(t, gjson.GetBytes(out, "input.0.content").Exists())
+				require.Equal(t, "fixture", gjson.GetBytes(out, "input.0.encrypted_content").String())
+			}
 			if !changed {
 				require.Equal(t, body, out)
 				require.Same(t, &raw[0], &out[0], "a no-op must borrow the identical source bytes")

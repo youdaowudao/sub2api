@@ -160,6 +160,10 @@ func (s *GatewayService) compositeChannelModelFilter(
 	if snapshot == nil {
 		snapshot = s.loadChannelListingSnapshot(ctx, groupID)
 	}
+	return compositeListingFilter(lk, groupID, endpoint, snapshot)
+}
+
+func compositeListingFilter(lk *channelLookup, groupID int64, endpoint string, snapshot *channelListingSnapshot) ChannelModelFilter {
 	enabledRoutes, routesLoaded := snapshot.routes, snapshot.routesLoaded
 	accounts, accountsLoaded := snapshot.accounts, snapshot.accountsLoaded
 

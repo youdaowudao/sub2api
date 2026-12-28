@@ -66,6 +66,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.FrontendURL != after.FrontendURL {
 		changed = append(changed, "frontend_url")
 	}
+	if !equalStringSlice(before.FrontendURLAllowlist, after.FrontendURLAllowlist) {
+		changed = append(changed, "frontend_url_allowlist")
+	}
 	if before.TotpEnabled != after.TotpEnabled {
 		changed = append(changed, "totp_enabled")
 	}
@@ -369,6 +372,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.AutoConnectAntigravityGroupID != after.AutoConnectAntigravityGroupID {
 		changed = append(changed, service.SettingKeyAutoConnectAntigravityGroupID)
 	}
+	if before.AutoConnectDSHGroupID != after.AutoConnectDSHGroupID {
+		changed = append(changed, service.SettingKeyAutoConnectDSHGroupID)
+	}
 	if !reflect.DeepEqual(before.QuickImportGPTGroupIDs, after.QuickImportGPTGroupIDs) {
 		changed = append(changed, service.SettingKeyQuickImportGPTGroupIDs)
 	}
@@ -512,6 +518,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.GeminiImageResponseReadMaxMiB != after.GeminiImageResponseReadMaxMiB {
 		changed = append(changed, service.SettingKeyGeminiImageResponseReadMaxMiB)
+	}
+	if before.OpenAIStreamDiagnosticsUntil != after.OpenAIStreamDiagnosticsUntil {
+		changed = append(changed, service.SettingKeyOpenAIStreamDiagnosticsUntil)
+	}
+	if before.OpenAIResponsesHistoryFailoverEnabled != after.OpenAIResponsesHistoryFailoverEnabled {
+		changed = append(changed, service.SettingKeyOpenAIResponsesHistoryFailoverEnabled)
 	}
 	if before.OpenAINativeTPMStreamRecoveryEnabled != after.OpenAINativeTPMStreamRecoveryEnabled {
 		changed = append(changed, service.SettingKeyOpenAINativeTPMStreamRecoveryEnabled)
@@ -666,6 +678,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.SubscriptionEnabled != after.SubscriptionEnabled {
 		changed = append(changed, "subscription_enabled")
+	}
+	if before.RedeemShops != after.RedeemShops {
+		changed = append(changed, "redeem_shops")
 	}
 	if before.RedeemPageEnabled != after.RedeemPageEnabled {
 		changed = append(changed, "redeem_page_enabled")

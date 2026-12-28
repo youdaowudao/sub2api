@@ -25,6 +25,10 @@ func normalizeOpenAIResponsesLegacyIngress(body []byte) ([]byte, bool, error) {
 }
 
 func normalizeOpenAIResponsesLegacyIngressWithConfig(cfg *config.Config, body []byte, memories ...*wsMaterializer) ([]byte, bool, error) {
+	return normalizeOpenAIResponsesLegacyIngressForUpstream(cfg, body, "", memories...)
+}
+
+func normalizeOpenAIResponsesLegacyIngressForUpstream(cfg *config.Config, body []byte, upstreamModel string, memories ...*wsMaterializer) ([]byte, bool, error) {
 	wsMem := firstWSMaterializer(memories)
 
 	if len(body) == 0 {
@@ -66,7 +70,7 @@ func normalizeOpenAIResponsesLegacyIngressWithConfig(cfg *config.Config, body []
 	if hasMessages {
 		messages, messagesAreArray := messagesValue.([]any)
 		if messagesAreArray && len(messages) > 0 {
-			legacy, err := convertLegacyResponsesMessages(cfg, body, wsMem)
+			legacy, err := convertLegacyResponsesMessages(cfg, body, upstreamModel, wsMem)
 			if err != nil {
 				return body, false, err
 			}
@@ -128,13 +132,16 @@ type convertedLegacyResponsesMessages struct {
 	hasReasoningEffort bool
 }
 
-func convertLegacyResponsesMessages(cfg *config.Config, body []byte, memories ...*wsMaterializer) (convertedLegacyResponsesMessages, error) {
+func convertLegacyResponsesMessages(cfg *config.Config, body []byte, upstreamModel string, memories ...*wsMaterializer) (convertedLegacyResponsesMessages, error) {
 	wsMem := firstWSMaterializer(memories)
 
 	var converted convertedLegacyResponsesMessages
 	var chatRequest apicompat.ChatCompletionsRequest
 	if err := wsMem.unmarshal(body, &chatRequest); err != nil {
 		return converted, fmt.Errorf("normalize legacy Responses messages: %w", err)
+	}
+	if rejectsVisibleHistoryReasoning(upstreamModel) {
+		dropChatHistoryReasoning(chatRequest.Messages)
 	}
 	var responsesRequest *apicompat.ResponsesRequest
 	var err error

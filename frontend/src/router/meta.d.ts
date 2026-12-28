@@ -64,9 +64,6 @@ declare module 'vue-router' {
      */
     requiresSubscription?: boolean
 
-    /** Requires the user-facing redemption page to be enabled (opt-out). */
-    requiresRedeemPage?: boolean
-
     /**
      * i18n key for the page title
      */

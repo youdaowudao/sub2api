@@ -105,6 +105,10 @@ func (s *ClaudeResetCreditService) account(ctx context.Context, id int64) (*Acco
 	if err != nil {
 		return nil, "", "", err
 	}
+	return s.accountCredentials(ctx, a)
+}
+
+func (s *ClaudeResetCreditService) accountCredentials(ctx context.Context, a *Account) (*Account, string, string, error) {
 	if a == nil || a.Platform != PlatformAnthropic || a.Type != AccountTypeOAuth {
 		return nil, "", "", infraerrors.BadRequest("CLAUDE_RESET_OAUTH_REQUIRED", "Claude OAuth account required")
 	}
@@ -141,8 +145,17 @@ func (s *ClaudeResetCreditService) headers(ctx context.Context, req *http.Reques
 	req.Header.Set("User-Agent", "claude-cli/"+s.settings.GetClaudeCodeClientVersion(ctx)+" (external, cli)")
 }
 
-func (s *ClaudeResetCreditService) query(ctx context.Context, id int64) (*ClaudeResetCredits, error) {
-	_, token, proxy, err := s.account(ctx, id)
+func (s *ClaudeResetCreditService) Query(ctx context.Context, id int64) (*ClaudeResetCredits, error) {
+	a, err := s.accounts.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	// 对实际读取的账户及其凭据来源复核权限，避免校验后再次读取不同账户状态。
+	repo, _ := s.accounts.(AccountRepository)
+	if err := scopedAccountAccess(ctx, repo, a, "claude.resets.read", true); err != nil {
+		return nil, err
+	}
+	_, token, proxy, err := s.accountCredentials(ctx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -184,10 +197,6 @@ func (s *ClaudeResetCreditService) fetchBlock(ctx context.Context, token, proxy 
 		}
 	}
 	return block, nil
-}
-
-func (s *ClaudeResetCreditService) Query(ctx context.Context, id int64) (*ClaudeResetCredits, error) {
-	return s.query(ctx, id)
 }
 
 func projectClaudeResetCredits(b *claudeResetBlock, now time.Time) *ClaudeResetCredits {

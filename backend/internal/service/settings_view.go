@@ -14,6 +14,7 @@ func firstNonEmpty(values ...string) string {
 type SystemSettings struct {
 	UpstreamFailureRules                   UpstreamFailureRules `json:"-"`
 	AutoUpstreamCooldown                   AutoCooldownPolicy
+	RequestBodyFixes                       *RequestBodyFixes `json:"-"`
 	CaptchaScenePolicy                     *CaptchaScenePolicy
 	CaptchaScenePolicyInvalid              bool
 	Checkin                                *CheckinConfigResult
@@ -29,6 +30,7 @@ type SystemSettings struct {
 	PromoCodeEnabled                       bool
 	PasswordResetEnabled                   bool
 	FrontendURL                            string
+	FrontendURLAllowlist                   []string
 	InvitationCodeEnabled                  bool
 	TotpEnabled                            bool // TOTP 双因素认证
 	PasskeyEnabled                         bool // Passkey 登录
@@ -175,6 +177,7 @@ type SystemSettings struct {
 	AutoConnectCodexGroupID       int64
 	AutoConnectClaudeGroupID      int64
 	AutoConnectAntigravityGroupID int64
+	AutoConnectDSHGroupID         int64
 
 	PurchaseSubscriptionEnabled bool
 	PurchaseSubscriptionURL     string
@@ -243,8 +246,9 @@ type SystemSettings struct {
 	// (sidebar entries, purchase-page subscription tab, header progress badge,
 	// usage billing-type filter, /subscriptions route). Pairs with PaymentBalanceDisabled
 	// to form the admin-facing "site billing mode" selector.
-	SubscriptionEnabled bool `json:"subscription_enabled"`
-	RedeemPageEnabled   bool `json:"redeem_page_enabled"`
+	SubscriptionEnabled bool        `json:"subscription_enabled"`
+	RedeemPageEnabled   bool        `json:"redeem_page_enabled"`
+	RedeemShops         RedeemShops `json:"redeem_shops"`
 
 	// Model Plaza feature (public group/model pricing showcase)
 	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
@@ -268,6 +272,9 @@ type SystemSettings struct {
 	GeminiImageResponseReadMaxMiB          int
 	geminiImageLimitReadEpoch              uint64 // 本节点读取前的版本，仅用于旧表单沿用上限
 	OpenAINativeTPMStreamRecoveryEnabled   bool
+	OpenAIResponsesHistoryFailoverEnabled  bool
+	OpenAIStreamDiagnosticsUntil           int64
+	writeStreamDiagnostics                 bool
 	EnableFingerprintUnification           bool   // 是否统一 OAuth 账号的指纹头（默认 true）
 	EnableMetadataPassthrough              bool   // 是否透传客户端原始 metadata（默认 false）
 	EnableCCHSigning                       bool   // 已废弃 no-op：新版 CLI 取消 cch 签名后网关不再注入/签名 cch，开关无效果
@@ -449,8 +456,9 @@ type PublicSettings struct {
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
 
 	// Subscription feature switch (see SystemSettings.SubscriptionEnabled)
-	SubscriptionEnabled bool `json:"subscription_enabled"`
-	RedeemPageEnabled   bool `json:"redeem_page_enabled"`
+	SubscriptionEnabled bool   `json:"subscription_enabled"`
+	RedeemPageEnabled   bool   `json:"redeem_page_enabled"`
+	RedeemShopURL       string `json:"redeem_shop_url,omitempty"`
 
 	// Model Plaza feature (public group/model pricing showcase)
 	ModelPlazaEnabled       bool `json:"model_plaza_enabled"`

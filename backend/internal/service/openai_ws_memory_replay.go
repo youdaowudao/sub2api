@@ -26,7 +26,7 @@ func newWSMemoryReplay(ctx context.Context, count int, exists bool) (wsMemoryRep
 		return wsMemoryReplay{}, pkghttputil.ErrRequestBodyMemoryBudget
 	}
 	size := int64(count) * int64(unsafe.Sizeof(json.RawMessage(nil))+unsafe.Sizeof((*pkghttputil.WSBodyMemoryOwner)(nil)))
-	owner, err := pkghttputil.ReserveWSBodyMemoryOwner(ctx, size)
+	owner, err := pkghttputil.ReserveRequestBodyMemoryOwner(ctx, size)
 	if err != nil {
 		return wsMemoryReplay{}, err
 	}
@@ -69,6 +69,33 @@ func combineWSMemoryReplay(ctx context.Context, a, b wsMemoryReplay) (wsMemoryRe
 	out.appendReplay(a)
 	out.appendReplay(b)
 	return out, nil
+}
+
+// A cut must not retain an uncharged prefix or suffix through a shared backing array.
+// Borrow the two source views until the retained owners and the new headers are held.
+func bridgeMemoryReplayWindow(ctx context.Context, input wsMemoryReplay, output *wsMemoryReplay, keep, start int) (wsMemoryReplay, error) {
+	var delta wsMemoryReplay
+	if output != nil {
+		delta = *output
+	}
+	if keep == len(input.items) && start == 0 {
+		// A prewarm with no input is still a valid empty history for its local ID.
+		if output == nil {
+			return input.hold(), nil
+		}
+		return combineWSMemoryReplay(ctx, input, delta)
+	}
+	next, err := newWSMemoryReplay(ctx, keep+len(delta.items)-start, input.exists || delta.exists)
+	if err != nil {
+		return wsMemoryReplay{}, err
+	}
+	for i, item := range input.items[:keep] {
+		next.appendView(item, input.owners[i])
+	}
+	for i := start; i < len(delta.items); i++ {
+		next.appendView(delta.items[i], delta.owners[i])
+	}
+	return next, nil
 }
 
 // visitWSRawArray visits immutable item intervals in an already validated array.

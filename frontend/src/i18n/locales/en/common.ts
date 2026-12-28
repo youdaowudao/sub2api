@@ -246,7 +246,7 @@ export default {
     myVideos: "My Videos",
     usage: 'Usage',
     videoTasks: 'Video Tasks',
-    redeem: 'Redeem',
+    redeem: 'Use a code',
     affiliate: 'Affiliate Rebates',
     affiliatePromo: {
       title: 'Referral Partner',

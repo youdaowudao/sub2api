@@ -327,7 +327,7 @@ const rechargePath = computed(() => {
     return props.companyOwner && resolveFeatureFlag(settings, FeatureFlags.redeemPage) ? '/redeem' : null
   }
   if (settings?.payment_enabled !== false) return '/purchase'
-  return resolveFeatureFlag(settings, FeatureFlags.redeemPage) ? '/redeem' : null
+  return '/redeem'
 })
 
 type Os = 'windows' | 'mac'

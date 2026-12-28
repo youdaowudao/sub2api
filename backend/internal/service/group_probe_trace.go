@@ -1,15 +1,17 @@
 package service
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/tidwall/gjson"
@@ -233,6 +235,47 @@ func GroupProbeModelReason(platform, model string) string {
 	return ""
 }
 
+// Inspect only a replay copy. The text probe's existing 128 KiB cap
+// applies independently to the wire body and the decoded JSON.
+func readGroupProbeReplay(ctx context.Context, req *http.Request) ([]byte, error) {
+	const limit = 128 << 10
+	if req.GetBody == nil || len(req.Header.Values("Content-Encoding")) > 1 {
+		return nil, ErrGroupProbeLocalGuard
+	}
+	encoding := strings.TrimSpace(req.Header.Get("Content-Encoding"))
+	compressed := strings.EqualFold(encoding, "gzip")
+	if !compressed && encoding != "" && !strings.EqualFold(encoding, "identity") {
+		return nil, ErrGroupProbeLocalGuard
+	}
+	replay, err := req.GetBody()
+	if err != nil || replay == nil {
+		return nil, ErrGroupProbeLocalGuard
+	}
+	defer func() { _ = replay.Close() }()
+	wire, err := pkghttputil.ReadBoundedBodyWithMemoryBudget(ctx, replay, req.ContentLength, limit)
+	if err != nil || !compressed {
+		return wire, err
+	}
+
+	// Antigravity sends one gzip member. Read through its checksum and
+	// reject extra members or trailing bytes instead of inspecting a prefix.
+	src := bytes.NewReader(wire)
+	reader, err := gzip.NewReader(src)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = reader.Close() }()
+	reader.Multistream(false)
+	decoded, err := pkghttputil.ReadBoundedBodyWithMemoryBudget(ctx, reader, -1, limit)
+	if err != nil {
+		return nil, err
+	}
+	if src.Len() != 0 {
+		return nil, ErrGroupProbeLocalGuard
+	}
+	return decoded, nil
+}
+
 // BeginGroupProbeHTTPAttempt is called only at shared transport dispatch,
 // after host/client validation. It reads a replayable copy, never consumes the
 // real request body, and emits only the model slug. Credential and discovery
@@ -278,16 +321,10 @@ func BeginGroupProbeHTTPAttemptTracked(req *http.Request, action string) (func(*
 		i := strings.LastIndex(path, "/model/")
 		model = path[i+len("/model/") : strings.LastIndex(path, "/")]
 	}
-	if req.GetBody == nil {
-		return nil, 0, t.localGuard("The actual text request could not be confirmed; request not sent")
-	}
-	copyBody, err := req.GetBody()
-	if err != nil {
-		return nil, 0, t.localGuard("The actual text request could not be confirmed; request not sent")
-	}
-	body, err := io.ReadAll(io.LimitReader(copyBody, (128<<10)+1))
-	_ = copyBody.Close()
-	if err != nil || len(body) > 128<<10 || !gjson.ValidBytes(body) {
+	inspectCtx, release := pkghttputil.WithRequestBodyMemoryScope(req.Context())
+	defer release()
+	body, err := readGroupProbeReplay(inspectCtx, req)
+	if err != nil || !gjson.ValidBytes(body) {
 		return nil, 0, t.localGuard("The actual text request could not be confirmed; request not sent")
 	}
 	if model == "" {

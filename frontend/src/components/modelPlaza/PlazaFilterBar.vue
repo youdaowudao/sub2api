@@ -12,12 +12,16 @@
           type="button"
           class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-40 disabled:grayscale"
           :class="p === 'all' ? chipClass(platform === 'all') : platform === p ? 'chip-tinted-active' : 'chip-tinted'"
-          :style="p === 'all' ? undefined : { '--chip-accent': platformAccentColor(p) }"
+          :style="p === 'all' ? undefined : { '--chip-accent': platformAccentColor(accent(p)) }"
           :disabled="p !== 'all' && !platformEnabled(p)"
           @click="$emit('update:platform', p)"
         >
-          <PlatformIcon v-if="p !== 'all'" :platform="p as GroupPlatform" size="xs" />
-          {{ p === 'all' ? t('modelPlaza.filters.all') : p }}
+          <Icon v-if="p === 'image'" name="sparkles" size="xs" />
+          <template v-else-if="p === 'domestic'">
+            <PlatformIcon v-for="icon in GROUP_DISPLAY_CATEGORY_ICONS.domestic" :key="icon" :platform="icon" size="xs" />
+          </template>
+          <PlatformIcon v-else-if="p !== 'all'" :platform="p as GroupPlatform" size="xs" />
+          {{ platformLabel(p) }}
         </button>
       </div>
     </div>
@@ -42,7 +46,7 @@
           type="button"
           class="min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere] rounded-lg px-3 py-1.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-40 disabled:grayscale"
           :class="groupId === g.id ? 'chip-tinted-active' : 'chip-tinted'"
-          :style="{ '--chip-accent': platformAccentColor(g.platform) }"
+          :style="{ '--chip-accent': platformAccentColor(g.accent ?? g.platform) }"
           :disabled="!groupEnabled(g)"
           @click="$emit('update:groupId', g.id)"
         >
@@ -115,13 +119,14 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { platformAccentColor } from '@/utils/platformColors'
+import { GROUP_DISPLAY_CATEGORY_ICONS } from '@/utils/groupDisplay'
 import type { GroupPlatform } from '@/types'
 
 const props = defineProps<{
   /** 数据中出现的平台(去重排序后)。 */
   platforms: string[]
   /** 全量分组(含平台与生效倍率),三个维度的置灰联动由此推导。 */
-  groups: Array<{ id: number; name: string; platform: string; rate: number }>
+  groups: Array<{ id: number; name: string; platform: string; accent?: string; rate: number }>
   /** 全量生效倍率去重升序。 */
   rates: number[]
   platform: string
@@ -139,6 +144,17 @@ defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+function platformLabel(p: string) {
+  if (p === 'all') return t('modelPlaza.filters.all')
+  return p === 'domestic' || p === 'image' ? t(`keys.providers.${p}`) : p
+}
+
+function accent(p: string) {
+  if (p === 'domestic') return 'deepseek'
+  if (p === 'image') return 'antigravity'
+  return p
+}
 
 /**
  * 三个维度互为约束(faceted):某选项可点 ⟺ 在「其他两维」当前选择下仍有分组命中。

@@ -581,7 +581,7 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 		// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 		var estimate service.InflightEstimateRequest
 		if action == "generateContent" || action == "streamGenerateContent" {
-			estimate = geminiInflightEstimate(h.billingCacheService, modelName, body)
+			estimate = geminiGenerateContentInflightEstimate(h.billingCacheService, modelName, body)
 		} else {
 			estimate = tokenInflightEstimate(modelName, body)
 		}
@@ -705,6 +705,7 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 		defer func() { service.FinishAutoCooldown(c.Request.Context()) }()
 	}
 	cleanedForUnknownBinding := false
+	sessionRequiresCleanForGemini := false
 
 	maxAccountSwitches := h.maxAccountSwitchesGemini
 	stickyBoundAccountID := sessionBoundAccountID
@@ -775,14 +776,15 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 					diagPlatform = service.PlatformAntigravity
 				}
 				cls := classifyNoAccountErrorFromGinForGroup(c, h.gatewayService, groupID, modelName, modelName, diagPlatform)
+				cls = classifySelectionFailureError(err, cls)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
-				message := cls.Message
-				if !cls.ModelNotFound {
-					message = "No available Gemini accounts: " + err.Error()
+				if cls.Status == http.StatusServiceUnavailable {
+					cls.Message = "No available Gemini accounts: " + err.Error()
 				}
-				googleError(c, cls.Status, message)
+				cls = customizeCompositeNoAccountResponse(c, group, err, cls)
+				googleError(c, cls.Status, cls.Message)
 				return
 			}
 			action := fs.HandleSelectionExhausted(c.Request.Context())
@@ -806,21 +808,22 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 
 		// 检测账号切换：如果粘性会话绑定的账号与当前选择的账号不同，清除 thoughtSignature
 		// 注意：Gemini 原生 API 的 thoughtSignature 与具体上游账号强相关；跨账号透传会导致 400。
+		// Claude 模型不接受 Gemini 的 dummy 签名，按最终映射模型跳过改写。
 		if sessionBoundAccountID > 0 && sessionBoundAccountID != account.ID {
 			reqLog.Info("gemini.sticky_session_account_switched",
 				zap.Int64("from_account_id", sessionBoundAccountID),
 				zap.Int64("to_account_id", account.ID),
-				zap.Bool("clean_thought_signature", true),
+				zap.Bool("clean_thought_signature", service.GeminiNativeAllowsDummyThoughtSignature(account, modelName, body)),
 			)
-			body = service.CleanGeminiNativeThoughtSignatures(body)
+			sessionRequiresCleanForGemini = true
 			sessionBoundAccountID = account.ID
 		} else if sessionKey != "" && sessionBoundAccountID == 0 && !cleanedForUnknownBinding && bytes.Contains(body, []byte(`"thoughtSignature"`)) {
 			// 无缓存绑定但请求里已有 thoughtSignature：常见于缓存丢失/TTL 过期后，客户端继续携带旧签名。
 			// 为避免第一次转发就 400，这里做一次确定性清理，让新账号重新生成签名链路。
 			reqLog.Info("gemini.sticky_session_binding_missing",
-				zap.Bool("clean_thought_signature", true),
+				zap.Bool("clean_thought_signature", service.GeminiNativeAllowsDummyThoughtSignature(account, modelName, body)),
 			)
-			body = service.CleanGeminiNativeThoughtSignatures(body)
+			sessionRequiresCleanForGemini = true
 			cleanedForUnknownBinding = true
 			sessionBoundAccountID = account.ID
 		} else if sessionBoundAccountID == 0 {
@@ -942,6 +945,11 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 		if actor.probe != nil {
 			actor.probe.trace.BeginForward(account)
 		}
+		attemptBody := body
+		if sessionRequiresCleanForGemini && service.GeminiNativeAllowsDummyThoughtSignature(account, modelName, body) {
+			attemptBody = service.CleanGeminiNativeThoughtSignatures(body)
+		}
+
 		// 5) forward (根据平台分流)
 		service.MarkAutoCooldownForwardStarted(c.Request.Context())
 		var result *service.ForwardResult
@@ -959,7 +967,7 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 				modelName,
 				action,
 				stream,
-				body,
+				attemptBody,
 				hasBoundSession,
 				service.WithForwardGeminiSession(sessionGroupID, sessionKey),
 			)
@@ -967,7 +975,7 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 			if h.settingService != nil {
 				requestCtx = service.WithGeminiImageResponseReadMaxMiB(requestCtx, h.settingService.GetGeminiImageResponseReadMaxMiB)
 			}
-			result, err = h.geminiCompatService.ForwardNative(requestCtx, c, account, modelName, action, stream, body)
+			result, err = h.geminiCompatService.ForwardNative(requestCtx, c, account, modelName, action, stream, attemptBody)
 		}
 		if fallbackEligible && !usedFallback {
 			fallbackEligible = false
@@ -1050,7 +1058,7 @@ func (h *GatewayHandler) executeGeminiRequest(c *gin.Context, actor gatewayTextA
 		}
 
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
-		requestPayloadHash := service.HashUsageRequestPayload(body)
+		requestPayloadHash := service.HashUsageRequestPayload(attemptBody)
 		inboundEndpoint := GetInboundEndpoint(c)
 		upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 		// ForceCacheBilling 提前拍成标量，避免 worker 闭包保活 failover 状态里的响应体。

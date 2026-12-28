@@ -48,7 +48,7 @@ func (s *PaymentService) GetPublicOrderByResumeToken(ctx context.Context, token 
 	}
 	if order.Status == OrderStatusPending || order.Status == OrderStatusExpired {
 		result := s.reconcilePaid(ctx, order)
-		if result == checkPaidResultAlreadyPaid {
+		if result == checkPaidResultAlreadyPaid || result == checkPaidResultPaidUnfulfilled {
 			order, err = s.entClient.PaymentOrder.Query().Where(paymentorder.IDEQ(order.ID), selectPaymentOperator).Only(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("reload order by resume token: %w", err)

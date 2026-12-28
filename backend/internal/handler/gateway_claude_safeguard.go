@@ -124,6 +124,29 @@ func (h *GatewayHandler) markGatewayCyberSessionBlocked(ctx context.Context, blo
 	}
 }
 
+// beginForwardAfterAntigravityRefusal runs at dispatch, after selection and admission.
+// The client can cancel while the scheduler or the wait loop grants the next slot.
+func (h *GatewayHandler) beginForwardAfterAntigravityRefusal(c *gin.Context, account *service.Account, sessionHash string, releaseSlot func()) bool {
+	mark := service.GetOpsCyberPolicy(c)
+	if mark == nil || mark.Provider != service.PlatformAntigravity || mark.Code != "refusal" {
+		return true
+	}
+	if failoverClientGone(c) {
+		if releaseSlot != nil {
+			releaseSlot() // wrapped by wrapReleaseOnDone, shared with cancellation
+		}
+		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+		return false
+	}
+
+	// Only the attempt mark changes. Keep the audit, session block and request guard.
+	if c.GetBool(cyberPolicyRecordedKey) {
+		c.Set(opsDedicatedErrorRecordedKey, true)
+	}
+	service.ClearOpsCyberPolicy(c)
+	return true
+}
+
 // recordGatewayCyberPolicyIfMarked records Claude Safeguard / refusal (and any
 // non-delegated cyber_policy mark) with full parity to OpenAI recordCyberPolicyIfMarked:
 // session blocking, risk-control log + violation counting + notice/ban emails,
@@ -322,5 +345,83 @@ func (h *GatewayHandler) recordGatewayCyberPolicyIfMarked(
 		if opsSvc != nil {
 			enqueueOpsErrorLog(opsSvc, buildCyberPolicyOpsErrorEntry(opsMeta, mark))
 		}
+	}()
+}
+
+// recordGatewayOpenAISafetyIfMarked records non-Claude / compatible-provider
+// upstream safety rejections or refusals observed on GatewayHandler paths.
+func (h *GatewayHandler) recordGatewayOpenAISafetyIfMarked(
+	c *gin.Context,
+	apiKey *service.APIKey,
+	account *service.Account,
+	model string,
+	requestBody []byte,
+) {
+	if h == nil || c == nil || service.GetOpsCyberPolicy(c) != nil {
+		return
+	}
+	mark := service.GetOpsOpenAISafety(c)
+	if mark == nil {
+		return
+	}
+	if c.GetBool(openAISafetyRecordedKey) {
+		return
+	}
+	c.Set(openAISafetyRecordedKey, true)
+	cmSvc := h.gatewayContentModerationService()
+	if cmSvc == nil {
+		return
+	}
+	model = clientRequestedModel(c, model)
+	requestCtx := context.Background()
+	requestID := ""
+	if c.Request != nil {
+		requestCtx = c.Request.Context()
+		requestID = contentModerationRequestID(requestCtx)
+	}
+	if requestID == "" {
+		requestID = c.Writer.Header().Get("X-Request-Id")
+	}
+	inboundEndpoint := GetInboundEndpoint(c)
+	upstreamModel := strings.TrimSpace(c.GetString(service.OpsUpstreamModelKey))
+	promptExcerpt := service.ExtractPostModerationAuditText(
+		service.InferContentModerationProtocol(inboundEndpoint, requestBody),
+		requestBody,
+	)
+	in := service.OpenAISafetyRecordInput{
+		LogOnly:           h.gatewayCyberPolicyLogOnly(requestCtx, c, apiKey),
+		IsImageModel:      service.IsImageGenerationSafetyModel(model) || service.IsImageGenerationSafetyModel(upstreamModel),
+		IsImageGeneration: service.IsExplicitImageGenerationIntent(inboundEndpoint, model, requestBody),
+		RequestID:         requestID,
+		Endpoint:          inboundEndpoint,
+		Model:             model,
+		Prompt:            promptExcerpt,
+		Category:          mark.Category,
+		UpstreamStatus:    mark.UpstreamStatus,
+		UpstreamType:      mark.ErrorType,
+		UpstreamCode:      mark.Code,
+		UpstreamMessage:   mark.Message,
+		UpstreamBody:      mark.Body,
+		UpstreamRequestID: mark.UpstreamRequestID,
+	}
+	if apiKey != nil {
+		in.APIKeyID = apiKey.ID
+		in.APIKeyName = apiKey.Name
+		in.GroupID = apiKey.GroupID
+		if apiKey.User != nil {
+			in.UserID = apiKey.User.ID
+			in.UserEmail = apiKey.User.Email
+		}
+		if apiKey.Group != nil {
+			in.GroupName = apiKey.Group.Name
+		}
+	}
+	if account != nil {
+		in.Provider = account.Platform
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), imageSafetyRecordTimeout)
+		defer cancel()
+		cmSvc.RecordOpenAISafetyEvent(ctx, in)
 	}()
 }

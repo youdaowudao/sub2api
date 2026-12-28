@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -155,6 +156,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		PromoCodeEnabled:                                       settings.PromoCodeEnabled,
 		PasswordResetEnabled:                                   settings.PasswordResetEnabled,
 		FrontendURL:                                            settings.FrontendURL,
+		FrontendURLAllowlist:                                   settings.FrontendURLAllowlist,
 		InvitationCodeEnabled:                                  settings.InvitationCodeEnabled,
 		TotpEnabled:                                            settings.TotpEnabled,
 		TotpEncryptionKeyConfigured:                            h.settingService.IsTotpEncryptionKeyConfigured(),
@@ -276,6 +278,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AutoConnectCodexGroupID:                                settings.AutoConnectCodexGroupID,
 		AutoConnectClaudeGroupID:                               settings.AutoConnectClaudeGroupID,
 		AutoConnectAntigravityGroupID:                          settings.AutoConnectAntigravityGroupID,
+		AutoConnectDSHGroupID:                                  settings.AutoConnectDSHGroupID,
 		PurchaseSubscriptionEnabled:                            settings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:                                settings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                                   settings.TableDefaultPageSize,
@@ -322,6 +325,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		OpenAIWSNewAccountDefaultMode:                          settings.OpenAIWSNewAccountDefaultMode,
 		GeminiImageResponseReadMaxMiB:                          settings.GeminiImageResponseReadMaxMiB,
 		OpenAINativeTPMStreamRecoveryEnabled:                   settings.OpenAINativeTPMStreamRecoveryEnabled,
+		OpenAIResponsesHistoryFailoverEnabled:                  settings.OpenAIResponsesHistoryFailoverEnabled,
+		OpenAIStreamDiagnosticsUntil:                           settings.OpenAIStreamDiagnosticsUntil,
+		OpenAIStreamDiagnosticsServerTime:                      time.Now().UnixMilli(),
 		EnableFingerprintUnification:                           settings.EnableFingerprintUnification,
 		EnableMetadataPassthrough:                              settings.EnableMetadataPassthrough,
 		EnableCCHSigning:                                       settings.EnableCCHSigning,
@@ -428,6 +434,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AvailableChannelsEnabled: settings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      settings.SubscriptionEnabled,
 		RedeemPageEnabled:        settings.RedeemPageEnabled,
+		RedeemShops:              settings.RedeemShops,
 
 		ModelPlazaEnabled:       settings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:   settings.ModelPlazaRequireAuth,
@@ -466,6 +473,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 	}
 	data["upstream_failure_rules"] = settings.UpstreamFailureRules
 	data["auto_upstream_cooldown"] = service.NewAutoCooldownSettingsView(settings.AutoUpstreamCooldown)
+	if h.opsService != nil {
+		data["request_body_fixes"] = gin.H{"saved": settings.RequestBodyFixes, "effective": h.opsService.EffectiveRequestBodyFixes()}
+	}
 	response.Success(c, data)
 }
 
