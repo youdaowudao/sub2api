@@ -1369,7 +1369,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 					return nil, s.newOpenAIStreamReadFailoverError(c, account, resp.Header, requestID, err, upstreamModel)
 				}
 			} else {
-				s.recordOpenAIStreamReadErrorAfterOutput(c, account, false, requestID, err, upstreamModel)
+				s.recordOpenAIStreamReadErrorAfterOutput(c, account, false, requestID, err)
 			}
 		}
 		return resultWithUsage(), newOpenAIUpstreamStreamReadError(err)
