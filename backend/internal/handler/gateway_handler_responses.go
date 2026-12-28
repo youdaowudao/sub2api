@@ -690,6 +690,7 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 		if isPoolRequest {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
+		attemptCtx = compositePoolReasoningEffortContext(attemptCtx, c, schedAPIKey, account, body, false)
 		if account.Platform == service.PlatformGemini {
 			setActualUpstreamEndpoint(c, EndpointGeminiModels)
 			accountPrepared := *prepared
@@ -804,7 +805,10 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 			}
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
-			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
+			stampForwardRequestedReasoningEffort(
+				result,
+				service.RequestedReasoningEffortFromContextForModels(c.Request.Context(), result.UpstreamModel, result.Model),
+			)
 			channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
 			h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
@@ -845,6 +849,16 @@ func (h *GatewayHandler) responsesForActor(c *gin.Context, actor gatewayTextActo
 				return
 			}
 			var failoverErr *service.UpstreamFailoverError
+			if !delegated && service.IsReasoningEffortPolicyDenied(err) {
+				respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
+					if streamStarted {
+						h.handleStreamingAwareError(cc, status, code, message, true)
+					} else {
+						h.responsesErrorResponse(cc, status, code, message)
+					}
+				})
+				return
+			}
 			if errors.As(err, &failoverErr) {
 				// Can't failover if streaming content already sent
 				if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {

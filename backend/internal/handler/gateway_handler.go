@@ -964,7 +964,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 					h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 				}
-				cappedBody, changed, policyErr := applyCompositePoolAnthropicReasoningEffortPolicy(schedAPIKey, account, attemptParsedReq.Body.Bytes())
+				cappedBody, changed, policyErr := applyCompositePoolMessagesReasoningEffortPolicy(c, schedAPIKey, account, attemptParsedReq.Body.Bytes())
 				if policyErr != nil {
 					releaseCompositePoolSelection(selection)
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
@@ -1196,6 +1196,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 			if isPoolRequest {
 				requestCtx = compositePoolAttemptContext(requestCtx, account)
 			}
+			requestCtx = compositePoolReasoningEffortContext(requestCtx, c, schedAPIKey, account, body, true)
 			if attemptChannelMapping.Mapped {
 				// 选号按客户端模型，转发按渠道映射后的模型：模型级账号状态按选号模型记录。
 				requestCtx = service.WithGatewaySchedulingModel(requestCtx, reqModel)
@@ -1311,7 +1312,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				inboundEndpoint := GetInboundEndpoint(c)
 				upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 
-				stampForwardRequestedReasoningEffort(result, service.NormalizeClaudeOutputEffort(attemptParsedReq.OutputEffort))
+				stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 				if result.ReasoningEffort == nil {
 					result.ReasoningEffort = service.NormalizeClaudeOutputEffort(attemptParsedReq.OutputEffort)
 				}
@@ -1368,6 +1369,12 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 
 			if err != nil {
 				// Beta policy block: return 400 immediately, no failover
+				if !delegated && service.IsReasoningEffortPolicyDenied(err) {
+					respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
+						h.handleStreamingAwareError(cc, status, code, message, streamStarted)
+					})
+					return
+				}
 				var betaBlockedErr *service.BetaBlockedError
 				if errors.As(err, &betaBlockedErr) {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)

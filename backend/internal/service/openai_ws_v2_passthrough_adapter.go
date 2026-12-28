@@ -172,23 +172,20 @@ func (m *openAIWSPassthroughUsageMeta) initFromFirstFrame(policyOutput []byte, m
 	m.storeTurnModels(m.sessionRequestModel, policyOutput)
 }
 
-func (m *openAIWSPassthroughUsageMeta) captureRequestedReasoningEffort(originalBody []byte, modelCandidates ...string) {
-	if m == nil {
-		return
-	}
-	candidates := append([]string{m.sessionRequestModel}, modelCandidates...)
-	m.requestedReasoningEffort.Store(CanonicalRequestedReasoningEffort(originalBody, candidates...))
+func (m *openAIWSPassthroughUsageMeta) captureRequestedReasoningEffort(originalBody []byte, effectiveTargetModel string, clientModelCandidates ...string) {
+	m.captureRequestedReasoningEffortWithMemory(nil, originalBody, effectiveTargetModel, clientModelCandidates...)
 }
-func (m *openAIWSPassthroughUsageMeta) captureRequestedReasoningEffortWithMemory(mem *wsMaterializer, originalBody []byte, modelCandidates ...string) {
-	if mem == nil {
-		m.captureRequestedReasoningEffort(originalBody, modelCandidates...)
-		return
-	}
+
+func (m *openAIWSPassthroughUsageMeta) captureRequestedReasoningEffortWithMemory(mem *wsMaterializer, originalBody []byte, effectiveTargetModel string, clientModelCandidates ...string) {
 	if m == nil {
 		return
 	}
-	candidates := append([]string{m.sessionRequestModel}, modelCandidates...)
-	m.requestedReasoningEffort.Store(canonicalRequestedReasoningEffortWithMemory(originalBody, mem, candidates...))
+	clientModel := firstNonEmpty(append(clientModelCandidates, m.sessionRequestModel)...)
+	requested := ResolveRequestedReasoningEffort(originalBody, clientModel, effectiveTargetModel, mem)
+	if mem != nil && mem.err != nil {
+		return
+	}
+	m.requestedReasoningEffort.Store(requested)
 }
 
 func (m *openAIWSPassthroughUsageMeta) updateSessionRequestModel(payload []byte) {
@@ -910,7 +907,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// goroutine）和 OnTurnComplete / final result（runUpstreamToClient
 	// goroutine）之间同步当前 turn 的 usage metadata。
 	usageMeta.initFromFirstFrame(firstClientMessage, capturedSessionModel)
-	usageMeta.captureRequestedReasoningEffortWithMemory(firstMemory, originalFirstClientMessage, capturedSessionModel)
+	usageMeta.captureRequestedReasoningEffortWithMemory(firstMemory, originalFirstClientMessage, capturedSessionModel, initialRequestModel)
 	usageMeta.applySelectedEffort(firstHit)
 	_, initialUpstreamModel := usageMeta.turnModels(initialRequestModel)
 	SetOpsUpstreamModel(c, initialUpstreamModel)
@@ -1192,7 +1189,6 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				} else {
 					payload = next
 				}
-				usageMeta.captureRequestedReasoningEffortWithMemory(memory, originalResponseCreate)
 			}
 			turnNo := int(completedTurns.Load()) + 1
 			if turnNo < 2 {
@@ -1299,9 +1295,6 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 			}
 			out, blocked, policyErr := s.applyOpenAIFastPolicyToWSResponseCreate(ctx, account, model, payload, memory)
-			if memory != nil && memory.err != nil {
-				return nil, nil, memory.err
-			}
 			// 多轮 passthrough usage：仅在成功（non-block / non-err）
 			// 的 response.create 帧上更新 usageMeta，使用
 			// filter 处理后的 payload，与首帧 policy-after-extract 语义
@@ -1317,6 +1310,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			//     覆盖（Store(nil)），因为 OpenAI 上游对该帧实际不传
 			//     service_tier 时按 default 处理，billing 应如实反映。
 			if policyErr == nil && blocked == nil && isResponseCreate {
+				usageMeta.captureRequestedReasoningEffortWithMemory(memory, originalResponseCreate, model, requestModelForThisFrame)
+				if memory != nil && memory.err != nil {
+					return nil, nil, memory.err
+				}
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 				usageMeta.applySelectedEffort(turnHit)
 				_, actualModel := usageMeta.turnModels(requestModelForThisFrame)

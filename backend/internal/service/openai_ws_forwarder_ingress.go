@@ -379,13 +379,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			effortOwner := memory.normalized.Hold()
 			defer effortOwner.Drop()
 		}
-		effortMemory := newWSMaterializer(ctx)
-		requestedReasoningEffort := canonicalRequestedReasoningEffortWithMemory(normalized, effortMemory, strings.TrimSpace(values[1].String()))
-		if effortMemory != nil && effortMemory.err != nil {
-			effortMemory.close()
-			return openAIWSClientPayload{}, effortMemory.err
-		}
-		effortMemory.close()
 		if next, policyErr := transform(normalized, func(mem *wsMaterializer) ([]byte, error) {
 			return applyOpenAIWSReasoningEffortPolicy(normalized, hooks, mem)
 		}); policyErr != nil {
@@ -607,6 +600,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		upstreamModel := normalizeOpenAIModelForUpstream(account, account.GetMappedModel(requestModel))
+		effortMemory := newWSMaterializer(ctx)
+		requestedReasoningEffort := ResolveRequestedReasoningEffort(trimmed, originalModel, upstreamModel, effortMemory)
+		effortMemory.close()
+		if effortMemory != nil && effortMemory.err != nil {
+			return openAIWSClientPayload{}, effortMemory.err
+		}
 		if modelMissing || upstreamModel != originalModel {
 			next, setErr := mutate(normalized, "model", upstreamModel)
 			if setErr != nil {
