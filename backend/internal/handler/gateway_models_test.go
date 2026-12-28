@@ -26,6 +26,88 @@ type gatewayModelsAccountRepoStub struct {
 	availabilityCalls int
 }
 
+type plazaListingChannelFixture struct {
+	service.ChannelRepository
+	channels []service.Channel
+}
+
+func (f plazaListingChannelFixture) ListAll(context.Context) ([]service.Channel, error) {
+	return f.channels, nil
+}
+
+type plazaListingFixture struct {
+	service.GroupRepository
+	group    service.Group
+	accounts []service.Account
+}
+
+func (f plazaListingFixture) ListActiveForPlaza(context.Context) ([]service.Group, error) {
+	return []service.Group{f.group}, nil
+}
+
+func (f plazaListingFixture) ListPlazaModels(context.Context, []int64) (map[int64][]service.Account, map[int64][]service.CompositeModelRoute, error) {
+	return map[int64][]service.Account{f.group.ID: f.accounts}, nil, nil
+}
+
+func TestPlazaMatchesGatewayModelList(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	group := service.Group{ID: 8, Platform: service.PlatformOpenAI, RateMultiplier: 1}
+	account := service.Account{Platform: group.Platform, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"model_mapping": map[string]any{
+			"old-name": "new-name", "new-name": "new-name", "family-*": "family-*",
+		}}}
+	channels := plazaListingChannelFixture{channels: []service.Channel{{ID: 1, Status: service.StatusActive, GroupIDs: []int64{group.ID},
+		ModelMapping: map[string]map[string]string{group.Platform: {"channel-only": "new-name"}}}}}
+	for _, allowlist := range []service.GroupModelAllowlist{
+		{}, {Enabled: true, Models: []string{"old-name", "family-1"}}, {Enabled: true, Models: []string{"missing"}},
+	} {
+		group.ModelAllowlist = allowlist
+		accounts := []service.Account{account}
+		h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{group.ID: accounts}})
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		ctx.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: &group})
+		h.Models(ctx)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var response gatewayModelsResponseForTest
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		plaza := service.NewModelPlazaService(channels, plazaListingFixture{group: group, accounts: accounts}, nil, nil, nil)
+		groups, err := plaza.ListGroups(ctx.Request.Context())
+		require.NoError(t, err)
+		require.Len(t, groups, 1)
+		var names []string
+		for _, model := range groups[0].Models {
+			names = append(names, model.Name)
+		}
+		require.ElementsMatch(t, modelIDsForTest(response.Data), names)
+	}
+}
+
+func TestPlazaMatchesEmptyAntigravityPool(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	group := service.Group{ID: 8, Platform: service.PlatformAntigravity, RateMultiplier: 1}
+	h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{})
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	ctx.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: &group})
+	h.Models(ctx)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var response gatewayModelsResponseForTest
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	require.ElementsMatch(t, claude.DefaultModelIDs(), modelIDsForTest(response.Data))
+	plaza := service.NewModelPlazaService(plazaListingChannelFixture{}, plazaListingFixture{group: group}, nil, nil, nil)
+	groups, err := plaza.ListGroups(ctx.Request.Context())
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	var names []string
+	for _, model := range groups[0].Models {
+		names = append(names, model.Name)
+	}
+	require.ElementsMatch(t, modelIDsForTest(response.Data), names)
+}
+
 func TestGatewayModelsAnthropicLongContextVariants(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const groupID int64 = 8880
@@ -97,7 +179,11 @@ func TestGatewayModelsAnthropicLongContextVariants(t *testing.T) {
 			for _, absent := range test.absent {
 				require.NotContains(t, ids, absent)
 			}
-			require.Len(t, mergeModelIDs(ids, nil), len(ids))
+			seen := make(map[string]bool, len(ids))
+			for _, id := range ids {
+				require.False(t, seen[id], "duplicate public model %q", id)
+				seen[id] = true
+			}
 		})
 	}
 }

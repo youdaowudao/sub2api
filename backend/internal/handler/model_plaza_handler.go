@@ -66,6 +66,7 @@ type modelPlazaTimePricing struct {
 // modelPlazaModel 广场模型条目：实收口径展示定价（白名单形态）+ 官方参考价。
 type modelPlazaModel struct {
 	Name                string                         `json:"name"`
+	Endpoint            string                         `json:"endpoint,omitempty"`
 	OfficialComparisons []service.VideoOfficialOffer   `json:"official_comparisons,omitempty"`
 	OfficialContexts    []service.VideoOfficialContext `json:"official_contexts,omitempty"`
 	Video               *service.VideoModelSpec        `json:"video,omitempty"`
@@ -104,6 +105,7 @@ type modelPlazaGroup struct {
 	// 分组是否启用长上下文阶梯计费；关闭时模型实付列只展示最低档/基础价。
 	LongContextPricingEnabled bool              `json:"long_context_pricing_enabled"`
 	Models                    []modelPlazaModel `json:"models"`
+	CatalogUnavailable        bool              `json:"catalog_unavailable,omitempty"`
 	VideoCatalog              string            `json:"video_catalog,omitempty"`
 }
 
@@ -206,6 +208,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		m := &g.Models[i]
 		models = append(models, modelPlazaModel{
 			Name:                m.Name,
+			Endpoint:            m.Endpoint,
 			Video:               m.Video,
 			OfficialComparisons: m.OfficialComparisons, OfficialContexts: m.OfficialContexts,
 			Platform:         m.Platform,
@@ -237,6 +240,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
 		Models:                    models,
 		VideoCatalog:              g.VideoCatalog,
+		CatalogUnavailable:        g.CatalogUnavailable,
 	}
 	if rate, ok := userRates[g.ID]; ok {
 		dto.UserRateMultiplier = &rate

@@ -69,6 +69,38 @@ function mountTable(
 }
 
 describe('PlazaModelPricingTable', () => {
+  it('shows a count-only endpoint without a usage price', () => {
+    const wrapper = mountTable([tokenModel({ endpoint: 'count_tokens', pricing: null, official_pricing: null })], 1)
+    const row = wrapper.get('tbody tr').text()
+    expect(row).toContain('endpoints.count_tokens')
+    expect(row).toContain('modelPlaza.table.noCharge')
+    expect(row).not.toContain('modelPlaza.table.pricePending')
+  })
+
+  it('identifies endpoint-specific charges for one public model', () => {
+    const image = tokenModel({ name: 'front', endpoint: 'images', pricing: {
+      ...tokenModel().pricing!, billing_mode: 'image', per_request_price: 0.25
+    } })
+    const text = tokenModel({ name: 'front', endpoint: 'responses' })
+    const rows = mountTable([image, text], 1).findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('endpoints.responses')
+    expect(rows[1].text()).toContain('endpoints.images')
+    expect(rows[1].text()).toContain('$0.25')
+  })
+
+  it('keeps the per-million header out of the paid price column for an image-only group', () => {
+    const model = tokenModel({ name: 'gpt-image-2.6-flare', pricing: {
+      ...tokenModel().pricing!, billing_mode: 'image', per_request_price: 0.055
+    } })
+    const wrapper = mountTable([model], 1)
+    expect(wrapper.get('.pz-title').text()).not.toContain('unitPerMillion')
+    expect(wrapper.get('tbody tr').text()).toContain('$0.055')
+    expect(wrapper.get('tbody tr').text()).toContain('perUnitImage')
+    expect(wrapper.get('thead').text()).toContain('officialPrice')
+    expect(wrapper.get('thead').text()).toContain('unitPerMillion')
+  })
+
   it('uses yuan for domestic customer prices and dollars for official prices', () => {
     const wrapper = mount(PlazaModelPricingTable, { props: {
       models: [tokenModel()], rateMultiplier: 0.8, domestic: true,
