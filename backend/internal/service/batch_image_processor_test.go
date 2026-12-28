@@ -403,7 +403,6 @@ func (r *fakeBatchImageRepository) CreateBatchImageJob(_ context.Context, params
 	job := &BatchImageJob{
 		BatchID:                 params.BatchID,
 		UserID:                  params.UserID,
-		PayerID:                 params.PayerID,
 		APIKeyID:                params.APIKeyID,
 		AccountID:               params.AccountID,
 		Status:                  params.Status,
@@ -429,6 +428,7 @@ func (r *fakeBatchImageRepository) CreateBatchImageJob(_ context.Context, params
 		SessionID:               params.SessionID,
 		CreatedAt:               time.Now(),
 	}
+	setBillPayer(job, params)
 	r.jobs[job.BatchID] = job
 	return job, nil
 }
@@ -519,7 +519,7 @@ func (r *fakeBatchImageRepository) TransitionBatchImageJobStatus(_ context.Conte
 	if !ok {
 		return ErrBatchImageJobNotFound
 	}
-	if opts.UnsubmittedOnly && (job.ProviderJobName != nil || (job.Status != BatchImageJobStatusCreated && job.Status != BatchImageJobStatusUploading)) {
+	if unsubmittedOnly(opts) && (job.ProviderJobName != nil || (job.Status != BatchImageJobStatusCreated && job.Status != BatchImageJobStatusUploading)) {
 		return ErrBatchImageInvalidTransition
 	}
 	if !CanTransitionBatchImageJob(job.Status, toStatus) {

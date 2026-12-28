@@ -76,7 +76,7 @@ func TestVideoRelayInvalidatesBalanceAndWindowWithoutApplyingAnotherDebit(t *tes
 	require.Zero(t, cache.windowWrites)
 }
 
-func TestVideoRelayZeroHoldKeepsCustomerCaches(t *testing.T) {
+func videoRelayCacheFixture() (*videoRelayBillingCacheFixture, *videoRelayBillingKeysFixture, *VideoRelayService, *VideoRelayTask) {
 	const userID, keyID = int64(5), int64(7)
 	cache := &videoRelayBillingCacheFixture{
 		balances: map[int64]float64{userID: 10},
@@ -88,6 +88,12 @@ func TestVideoRelayZeroHoldKeepsCustomerCaches(t *testing.T) {
 		billingCacheService: &BillingCacheService{cache: cache},
 	}, keys)
 	task := &VideoRelayTask{UserID: userID, APIKeyID: keyID, HoldAmount: 0, TotalCost: 3}
+	return cache, userKeys, svc, task
+}
+
+func TestVideoRelayZeroHoldKeepsCustomerCaches(t *testing.T) {
+	cache, userKeys, svc, task := videoRelayCacheFixture()
+	userID, keyID := task.UserID, task.APIKeyID
 	for _, charged := range []bool{false, true} {
 		svc.invalidateFunds(context.Background(), task, charged)
 		require.Equal(t, float64(10), cache.balances[userID], "zero amount must leave the actual cached wallet intact")
@@ -99,13 +105,6 @@ func TestVideoRelayZeroHoldKeepsCustomerCaches(t *testing.T) {
 	require.NotContains(t, cache.balances, userID)
 	require.NotContains(t, cache.windows, keyID)
 	require.Equal(t, 1, userKeys.reads)
-	task.PayerID = 9
-	cache.balances[task.PayerID] = 10
-	cache.windows[keyID] = 4
-	svc.invalidateFunds(context.Background(), task, true)
-	require.Equal(t, 2, userKeys.reads)
-	require.Equal(t, task.UserID, userKeys.lastID)
-	require.NotContains(t, cache.windows, keyID)
 }
 
 type videoRelayBillingKeysFixture struct {

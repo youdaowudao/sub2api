@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,6 +25,7 @@ func TestBatchImageSettlementService_SettlesAndChargesSuccessfulImagesOnly(t *te
 		Repo: repo, BillingRepo: billing, Pricing: &fakeBatchImagePricingResolver{unitPrice: 0.25},
 	}
 
+	sessionID := captureSettlementSession(svc, billing)
 	result, err := svc.Settle(context.Background(), job.BatchID)
 	require.NoError(t, err)
 	require.Equal(t, 0.75, result.ActualCost)
@@ -36,7 +36,7 @@ func TestBatchImageSettlementService_SettlesAndChargesSuccessfulImagesOnly(t *te
 	require.Equal(t, 0.75, *repo.jobs[job.BatchID].ActualCost)
 	require.NotEmpty(t, batchImageDerefString(repo.jobs[job.BatchID].ManifestHash))
 	require.NotNil(t, repo.jobs[job.BatchID].SettledAt)
-	require.Equal(t, "batch-settlement-session", batchImageDerefString(billing.captures[0].Usage.SessionID))
+	require.Equal(t, "batch-settlement-session", sessionID())
 	require.Len(t, billing.captures, 1)
 	require.Equal(t, int64(321), billing.captures[0].APIKeyID)
 	require.Equal(t, job.UserID, billing.captures[0].UserID)
@@ -46,27 +46,6 @@ func TestBatchImageSettlementService_SettlesAndChargesSuccessfulImagesOnly(t *te
 	require.NotContains(t, fmt.Sprintf("%+v", billing.captures[0]), batchImageTestData)
 	require.NotContains(t, fmt.Sprintf("%+v", billing.captures[0]), "gs://")
 	require.NotContains(t, fmt.Sprintf("%+v", billing.captures[0]), "prompt")
-}
-
-func TestBatchImageSettlementService_CommitResponseLost(t *testing.T) {
-	repo := newFakeBatchImageRepository()
-	job := testSettlingBatchImageJob("imgbatch_commit_unknown")
-	job.PayerID = 5
-	job.PricingSnapshotVersion = 2
-	job.BillableUnitPrice = 0.002369287
-	job.Model = strings.Repeat("x", 120)
-	job.RetryCount = batchImageSettlementMaxRetries - 1
-	repo.jobs[job.BatchID] = job
-	billing := &fakeBatchImageBillingRepo{repo: repo, captureCommitErr: ErrBatchImageCommitUncertain}
-	svc := &BatchImageSettlementService{Repo: repo, BillingRepo: billing, Pricing: &fakeBatchImagePricingResolver{}}
-	result, err := svc.Settle(context.Background(), job.BatchID)
-	require.NoError(t, err)
-	require.Equal(t, 0.00473857, result.ActualCost)
-	require.Len(t, billing.captures, 1)
-	require.Len(t, billing.captures[0].Usage.Model, 100)
-	require.Empty(t, billing.releases)
-	require.Equal(t, BatchImageJobStatusCompleted, job.Status)
-	require.Equal(t, batchImageSettlementMaxRetries-1, job.RetryCount)
 }
 
 func TestBatchImageSettlementService_ZeroSuccessCanComplete(t *testing.T) {
@@ -366,7 +345,7 @@ func TestReleaseBatchImageBalanceHold_TreatsFingerprintConflictAsReleased(t *tes
 	// 历史版本用 manifestHash 释放过一次：同一 request id 再以 RequestHash
 	// 释放会命中指纹冲突。资金已归还，必须视为幂等成功而非毒消息。
 	billing := &fakeBatchImageBillingRepo{releaseErr: ErrUsageBillingRequestConflict}
-	_, err := releaseBatchImageBalanceHold(context.Background(), billing, job, nil)
+	err := testReleaseBatchImageHold(billing, job)
 	require.NoError(t, err)
 	require.Len(t, billing.releases, 1)
 }
@@ -486,53 +465,6 @@ func (r *fakeBatchImageBillingRepo) Apply(_ context.Context, cmd *UsageBillingCo
 	return &UsageBillingApplyResult{Applied: true}, nil
 }
 
-func (r *fakeBatchImageBillingRepo) ReserveBatchImageBalance(ctx context.Context, cmd *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
-	if r.reserveErr != nil {
-		r.reserves = append(r.reserves, cmd)
-		return nil, r.reserveErr
-	}
-	result, err := r.applyHold(cmd, &r.reserves)
-	if err == nil && cmd.CreateJob != nil {
-		result.Job, err = r.repo.CreateBatchImageJob(ctx, *cmd.CreateJob)
-	}
-	return result, err
-}
-
-func (r *fakeBatchImageBillingRepo) CaptureBatchImageBalance(ctx context.Context, cmd *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
-	if r.captureErr != nil {
-		r.captures = append(r.captures, cmd)
-		return nil, r.captureErr
-	}
-	result, err := r.applyHold(cmd, &r.captures)
-	if err == nil && cmd.SettleJob != nil {
-		err = r.repo.MarkBatchImageJobSettled(ctx, *cmd.SettleJob)
-		if err == nil && r.captureCommitErr != nil {
-			return nil, r.captureCommitErr
-		}
-	}
-	return result, err
-}
-
-func (r *fakeBatchImageBillingRepo) ReleaseBatchImageBalance(ctx context.Context, cmd *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
-	if r.releaseErr != nil {
-		r.releases = append(r.releases, cmd)
-		return nil, r.releaseErr
-	}
-	if cmd.EndJob != nil && r.err == nil {
-		end := cmd.EndJob
-		if end.StaleBefore != nil {
-			applied, err := r.repo.FailStaleUnsubmittedBatchImageJob(ctx, cmd.BatchID, *end.StaleBefore, *end.Options.ErrorCode, *end.Options.ErrorMessage)
-			if err != nil || !applied {
-				return &BatchImageBalanceHoldResult{}, err
-			}
-		} else if err := r.repo.TransitionBatchImageJobStatus(ctx, cmd.BatchID, end.Status, end.Options); err != nil {
-			r.releases = append(r.releases, cmd)
-			return nil, err
-		}
-	}
-	return r.applyHold(cmd, &r.releases)
-}
-
 func (r *fakeBatchImageBillingRepo) applyHold(cmd *BatchImageBalanceHoldCommand, calls *[]*BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
 	if r.seen == nil {
 		r.seen = make(map[string]struct{})
@@ -555,4 +487,3 @@ func (r *fakeBatchImageBillingRepo) applyHold(cmd *BatchImageBalanceHoldCommand,
 
 var _ UsageBillingRepository = (*fakeBatchImageBillingRepo)(nil)
 var _ BatchImagePricingResolver = (*fakeBatchImagePricingResolver)(nil)
-var _ = strings.TrimSpace

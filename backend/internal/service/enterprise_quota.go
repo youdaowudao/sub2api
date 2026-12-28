@@ -124,7 +124,7 @@ func (s *BillingCacheService) checkEnterpriseBalance(ctx context.Context, user *
 		return ErrEnterpriseQuotaUnavailable
 	}
 	if balance == nil {
-		value, err := s.loadUserBalance(payerID)
+		value, err := s.loadUserBalance(ctx, payerID)
 		if err != nil {
 			return ErrEnterpriseQuotaUnavailable.WithCause(err)
 		}

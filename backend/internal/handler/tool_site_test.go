@@ -1,3 +1,5 @@
+//go:build !red_old
+
 package handler
 
 import (

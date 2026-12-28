@@ -321,10 +321,10 @@ func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) 
 	if err == nil {
 		return balance, nil
 	}
-	return s.loadUserBalance(userID)
+	return s.loadUserBalance(ctx, userID)
 }
 
-func (s *BillingCacheService) loadUserBalance(userID int64) (float64, error) {
+func (s *BillingCacheService) loadUserBalance(ctx context.Context, userID int64) (float64, error) {
 	// 缓存未命中：singleflight 合并同一 userID 的并发回源请求。
 	value, err, _ := s.balanceLoadSF.Do(strconv.FormatInt(userID, 10), func() (any, error) {
 		// Share the load independently of caller cancellation, but retain the
