@@ -16,22 +16,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type claudeResetRouteAccounts struct{ scopedRouteAccounts }
-
-func (s *claudeResetRouteAccounts) AuthorizeStandardAccountIDs(ctx context.Context, ids []int64) error {
-	for _, id := range ids {
-		a, err := s.GetAccount(ctx, id)
-		if err != nil {
-			return err
-		}
-		if err := service.StandardAccountAccess(ctx, a); err != nil {
-			return err
-		}
-	}
-	return nil
+type claudeResetRouteAccounts struct {
+	service.AdminService
+	accounts map[int64]*service.Account
 }
 
-// 走真实路由与鉴权：查询需显式授权，兑换即使持有查询权限也一律拒绝。
+func (r *claudeResetRouteAccounts) GetAccount(_ context.Context, id int64) (*service.Account, error) {
+	return r.accounts[id], nil
+}
+
+type claudeResetRouteRepo struct {
+	service.AccountRepository
+	admin *claudeResetRouteAccounts
+}
+
+func (r claudeResetRouteRepo) GetByID(ctx context.Context, id int64) (*service.Account, error) {
+	return r.admin.GetAccount(ctx, id)
+}
+
+// 用真实鉴权和查询服务。范围内的合成账户缺少 user:profile，应在获取令牌前返回明确的业务错误。
 func TestScopedAdminClaudeResetRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
@@ -40,21 +43,32 @@ func TestScopedAdminClaudeResetRoutes(t *testing.T) {
 		want                           int
 	}{
 		{"未授权查询", "accounts.usage.read", "GET", "/accounts/1/claude/reset-credits", false, 403},
-		// 未装配查询服务时返回 503，说明请求已通过鉴权与账户范围校验。
-		{"已授权查询", "claude.resets.read", "GET", "/accounts/1/claude/reset-credits", false, 503},
-		{"完整账户权限查询", adminaccess.AccountFullPermission, "GET", "/accounts/1/claude/reset-credits", true, 503},
+		{"已授权查询", "claude.resets.read", "GET", "/accounts/1/claude/reset-credits", false, 400},
+		{"分组全权可查询", adminaccess.GroupFullPermission, "GET", "/accounts/1/claude/reset-credits", false, 400},
+		{"分组全权越界", adminaccess.GroupFullPermission, "GET", "/accounts/3/claude/reset-credits", false, 404},
+		{"完整账户权限查询", adminaccess.AccountFullPermission, "GET", "/accounts/1/claude/reset-credits", true, 400},
 		{"完整账户权限越界", adminaccess.AccountFullPermission, "GET", "/accounts/3/claude/reset-credits", true, 404},
 		{"查询权限不能兑换", "claude.resets.read", "POST", "/accounts/1/claude/reset-credits/redeem", false, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			settings := service.NewSettingService(nil, nil)
 			settings.SetScopedAdminKeyRepository(&scopedRouteKeys{})
-			policy := adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{tc.permission}, GroupIDs: []int64{1}, AccountTypes: []string{"oauth"}}}}
+			rule := adminaccess.Rule{Permissions: []string{tc.permission}, GroupIDs: []int64{1}}
+			if tc.permission != adminaccess.GroupFullPermission {
+				rule.AccountTypes = []string{"oauth"}
+			}
+			policy := adminaccess.Policy{Rules: []adminaccess.Rule{rule}}
+			require.NoError(t, adminaccess.ValidatePolicy(policy))
 			key, _, err := settings.CreateScopedAdminKey(context.Background(), service.ScopedAdminKeyInput{Name: "重置查询", Enabled: true, Policy: policy, ConfirmAccountFullAccess: tc.standard}, 9)
 			require.NoError(t, err)
 			auth := middleware.NewAdminAuthMiddleware(nil, service.NewUserService(&scopedRouteUsers{}, nil, nil, nil), settings, nil)
-			admin := &claudeResetRouteAccounts{scopedRouteAccounts{t: t}}
+			admin := &claudeResetRouteAccounts{accounts: map[int64]*service.Account{
+				1: {ID: 1, Platform: service.PlatformAnthropic, Type: service.AccountTypeOAuth, GroupIDs: []int64{1}},
+				3: {ID: 3, Platform: service.PlatformAnthropic, Type: service.AccountTypeOAuth, GroupIDs: []int64{2}},
+			}}
 			accounts := adminhandler.NewAccountHandler(admin, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			repo := claudeResetRouteRepo{admin: admin}
+			accounts.SetClaudeResetCreditService(service.NewClaudeResetCreditService(repo, nil, nil, settings))
 			router := gin.New()
 			pass := func(c *gin.Context) { c.Next() }
 			RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{Account: accounts}}, auth, middleware.AuditLogMiddleware(pass), middleware.StepUpAuthMiddleware(pass), nil, nil)
@@ -66,7 +80,10 @@ func TestScopedAdminClaudeResetRoutes(t *testing.T) {
 			request.Header.Set("Idempotency-Key", "must-not-redeem")
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, request)
-			require.Equal(t, tc.want, w.Code, w.Body.String())
+			require.Equal(t, tc.want, w.Code)
+			if tc.want == 400 {
+				require.Contains(t, w.Body.String(), "CLAUDE_RESET_PROFILE_SCOPE_REQUIRED")
+			}
 		})
 	}
 }

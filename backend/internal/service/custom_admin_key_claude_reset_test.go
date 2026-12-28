@@ -33,6 +33,9 @@ func TestScopedAdminClaudeResetRechecksScopeBeforeUpstream(t *testing.T) {
 		{"已授权", "claude.resets.read", 1, 0, true},
 		{"母账户同范围", "claude.resets.read", 1, 1, true},
 		{"母账户越界", "claude.resets.read", 1, 2, false},
+		{"分组全权范围内", adminaccess.GroupFullPermission, 1, 0, true},
+		{"分组全权越界", adminaccess.GroupFullPermission, 2, 0, false},
+		{"分组全权母账户越界", adminaccess.GroupFullPermission, 1, 2, false},
 		{"分组不匹配", "claude.resets.read", 2, 0, false},
 		{"权限不匹配", "accounts.usage.read", 1, 0, false},
 	} {
@@ -55,7 +58,14 @@ func TestScopedAdminClaudeResetRechecksScopeBeforeUpstream(t *testing.T) {
 					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"cedar_ember":{"eligible":true,"next_grant_id":"sample","grants":[{"id":"sample","resets_left":2,"clears":["five_hour"],"usable_now":true,"use_requires_limit":false}]}}`))}, nil
 				},
 			}
-			ctx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{tc.permission}, GroupIDs: []int64{1}, AccountTypes: []string{"oauth"}, Platforms: []string{"anthropic"}}}}})
+			rule := adminaccess.Rule{Permissions: []string{tc.permission}, GroupIDs: []int64{1}}
+			if tc.permission != adminaccess.GroupFullPermission {
+				rule.AccountTypes = []string{"oauth"}
+				rule.Platforms = []string{PlatformAnthropic}
+			}
+			policy := adminaccess.Policy{Rules: []adminaccess.Rule{rule}}
+			require.NoError(t, adminaccess.ValidatePolicy(policy))
+			ctx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: policy})
 			r, err := s.Query(ctx, 1)
 			if tc.allowed {
 				require.NoError(t, err)
