@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/stretchr/testify/require"
 )
 
@@ -388,7 +389,12 @@ func TestPlazaMixedClaudeAndTypeSafeDefaults(t *testing.T) {
 	out, err := svc.ListGroups(context.Background())
 	require.NoError(t, err)
 	require.Len(t, out, 2)
-	require.Contains(t, plazaModelsByName(out[0].Models), "claude-sonnet-4-5")
+	// The ordinary Anthropic catalogue does not include Antigravity mapping
+	// keys. With no Anthropic account it falls back to the native IDs.
+	require.ElementsMatch(t, claude.DefaultModelIDs(), slices.Sorted(maps.Keys(plazaModelsByName(out[0].Models))))
+	require.NotContains(t, plazaModelsByName(out[0].Models), "claude-sonnet-4-5")
+	require.Contains(t, plazaModelsByName(out[0].Models), "claude-sonnet-4-5-20250929")
+	require.Len(t, out[1].Models, 1)
 	require.Contains(t, plazaModelsByName(out[1].Models), "jev-latest")
 }
 
