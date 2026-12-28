@@ -929,7 +929,7 @@ import { getFloatingPanelPosition, getTooltipPosition } from '@/utils/floatingPa
 
 import { ref, shallowRef, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useTableSelection } from '@/composables/useTableSelection'
@@ -938,7 +938,6 @@ import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
 const route = useRoute()
-const router = useRouter()
 const subsitePath = computed(() => appStore.cachedPublicSettings?.partner_enabled ? '/admin/partners' : undefined)
 const view = ref<'users' | 'companies'>('users')
 const company = ref<AdminUser>()

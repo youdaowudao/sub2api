@@ -9,7 +9,7 @@ import { formatQuotaAmount as money } from './quota'
 import UButton from './ui/UButton.vue'
 import UAlert from './ui/UAlert.vue'
 
-const props = defineProps<{ invoice?: Invoice; companyId?: number; reload: number; busy: boolean }>()
+const props = defineProps<{ invoice?: Invoice; companyId?: number; reload: number; saving: boolean }>()
 const emit = defineEmits<{ ready: [ready: boolean]; submitted: [issued: boolean] }>()
 const { t } = useI18n()
 const data = ref<FinancePayments>()
@@ -34,7 +34,7 @@ const ready = computed(() => !!data.value?.active && selection.value.length > 0 
   (!issued.value || !!number.value.trim()) && (source.value === 'bank' || fee.value <= data.value.balance))
 
 async function load(next = 1, selectAll?: 'bank' | 'order') {
-  if (busy.value || props.busy) return
+  if (busy.value || props.saving) return
   busy.value = true
   error.value = ''
   emit('ready', false)
@@ -120,12 +120,12 @@ async function apply() {
         <h3 class="font-semibold">{{ t(group === 'selected' ? 'enterprise.requestPayments' : 'enterprise.companyPayments') }}</h3>
         <UAlert v-if="group === 'selected' && data.selected.length !== invoice?.ids.length" color="warning" :description="t('enterprise.sourceMissing')" />
         <form v-if="group === 'items'" class="flex flex-wrap gap-2" @submit.prevent="load()">
-          <input v-model.trim="search" class="input min-w-0 flex-1" type="search" @input="selection = []" :disabled="busy || props.busy" :placeholder="t('enterprise.paymentSearch')" :aria-label="t('enterprise.paymentSearch')" />
-          <select v-model="status" class="input w-auto" :aria-label="t('enterprise.invoice')" @change="selection = []; load()" :disabled="busy || props.busy">
+          <input v-model.trim="search" class="input min-w-0 flex-1" type="search" @input="selection = []" :disabled="busy || props.saving" :placeholder="t('enterprise.paymentSearch')" :aria-label="t('enterprise.paymentSearch')" />
+          <select v-model="status" class="input w-auto" :aria-label="t('enterprise.invoice')" @change="selection = []; load()" :disabled="busy || props.saving">
             <option value="">{{ t('enterprise.all') }}</option>
             <option v-for="state in ['unissued', 'pending', 'issued', 'na']" :key="state" :value="state">{{ t('enterprise.invoiceStatus.' + state) }}</option>
           </select>
-          <UButton type="submit" color="neutral" :disabled="busy || props.busy" :label="t('common.search')" />
+          <UButton type="submit" color="neutral" :disabled="busy || props.saving" :label="t('common.search')" />
         </form>
         <div v-if="group === 'items' && !invoice && data.active && (data.total || search !== appliedSearch) && (!status || status === 'unissued')" class="flex flex-wrap items-center gap-2">
           <UButton v-for="kind in ['order', 'bank']" :key="kind" size="sm" variant="soft"
@@ -173,7 +173,7 @@ async function apply() {
           </table>
         </div>
         <p v-if="group === 'items' && !data.items.length" class="ent-empty">{{ t('enterprise.noPayments') }}</p>
-        <fieldset v-if="group === 'items' && data.total > 10" :disabled="busy || props.busy">
+        <fieldset v-if="group === 'items' && data.total > 10" :disabled="busy || props.saving">
           <Pagination :page="page" :page-size="10" :total="data.total" :persist-page-size="false" :show-page-size-selector="false" @update:page="load" />
         </fieldset>
       </template>

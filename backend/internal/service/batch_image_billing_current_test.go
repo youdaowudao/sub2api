@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -91,4 +92,51 @@ func testReleaseBatchImageHold(billing *fakeBatchImageBillingRepo, job *BatchIma
 
 func captureSettlementSession(_ *BatchImageSettlementService, billing *fakeBatchImageBillingRepo) func() string {
 	return func() string { return batchImageDerefString(billing.captures[0].Usage.SessionID) }
+}
+
+type partnerCaptureObserver struct {
+	UsageBillingRepository
+	taken *BatchImageBalanceHoldCommand
+}
+
+func (r *partnerCaptureObserver) CaptureBatchImageBalance(_ context.Context, c *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
+	r.taken = c
+	return &BatchImageBalanceHoldResult{}, nil
+}
+
+func TestPartnerBatchCaptureOnlyCountsCompletedImages(t *testing.T) {
+	job := testSettlingBatchImageJob("batch-fixture")
+	job.UserID = 71
+	job.PartnerSiteID = 92
+	job.PartnerPurchaseRate = 0.5
+	job.AccountRateMultiplier = 1.25
+	job.BaseUnitPrice = 8
+	job.BatchDiscountMultiplier = 0.75
+	job.ItemCount, job.SuccessCount, job.FailCount = 10, 4, 6
+	*job.HoldAmount = 100
+	capture := func(expected *PartnerBilling) {
+		t.Helper()
+		repo := newFakeBatchImageRepository()
+		repo.jobs[job.BatchID] = job
+		observer := &partnerCaptureObserver{}
+		settlement := &BatchImageSettlementService{
+			Repo: repo, BillingRepo: observer, Pricing: &fakeBatchImagePricingResolver{unitPrice: 7.5},
+		}
+		result, err := settlement.Settle(context.Background(), job.BatchID)
+		require.NoError(t, err)
+		require.Equal(t, float64(30), result.ActualCost)
+		require.NotNil(t, observer.taken)
+		require.NotNil(t, observer.taken.SettleJob)
+		require.Equal(t, float64(30), observer.taken.ActualAmount)
+		if expected == nil {
+			require.Nil(t, observer.taken.Partner)
+			return
+		}
+		require.NotNil(t, observer.taken.Partner)
+		require.Equal(t, expected.SiteID, observer.taken.Partner.SiteID)
+		require.True(t, expected.Wholesale.Equal(observer.taken.Partner.Wholesale))
+	}
+	capture(&PartnerBilling{SiteID: 92, Wholesale: decimal.NewFromInt(15)})
+	job.PartnerSiteID = 0
+	capture(nil)
 }

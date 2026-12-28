@@ -205,7 +205,7 @@ describe('Invoice application', () => {
       .mockResolvedValueOnce({ ...page, items: [], total: 0 })
     let finish!: (result: { id: number }) => void
     vi.spyOn(invoices, 'applyForCompany').mockReturnValue(new Promise(resolve => { finish = resolve }))
-    const view = mount(FinancePayments, { props: { companyId: 3, reload: 0, busy: false }, global: {
+    const view = mount(FinancePayments, { props: { companyId: 3, reload: 0, saving: false }, global: {
       plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
       stubs: { Pagination: true },
     } })
@@ -239,7 +239,7 @@ describe('Invoice application', () => {
     vi.spyOn(invoices, 'payments').mockResolvedValueOnce(page).mockResolvedValueOnce({ ...page, matches })
       .mockResolvedValueOnce({ ...page, items: [], total: 0 })
     vi.spyOn(invoices, 'applyForCompany').mockResolvedValue({ id: 32 })
-    const view = mount(FinancePayments, { props: { companyId: 3, reload: 0, busy: false }, global: {
+    const view = mount(FinancePayments, { props: { companyId: 3, reload: 0, saving: false }, global: {
       plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
       stubs: { Pagination: true },
     } })

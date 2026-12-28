@@ -285,7 +285,7 @@ func TestUpdateSettingsAssistantGroupsAreIndependentAndPrivate(t *testing.T) {
 	const antigravity = service.SettingKeyAutoConnectAntigravityGroupID
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{claude: "5", service.SettingKeyQuickImportImageGroupID: "4"})
 	h.settingService.SetDefaultSubscriptionGroupReader(quickImportGroupReader{
-		4: {ID: 4, Platform: service.PlatformOpenAI, Status: service.StatusActive},
+		4: {ID: 4, Platform: service.PlatformOpenAI, Status: service.StatusActive, AllowImageGeneration: true},
 		5: {ID: 5, Platform: service.PlatformAnthropic, Status: service.StatusActive},
 		7: {ID: 7, Platform: service.PlatformOpenAI, Status: service.StatusActive},
 		8: {ID: 8, Platform: service.PlatformGemini, Status: service.StatusActive},
@@ -302,11 +302,15 @@ func TestUpdateSettingsAssistantGroupsAreIndependentAndPrivate(t *testing.T) {
 	rec = doUpdateSettings(t, h, map[string]any{dsh: 7}, nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "9", repo.values[dsh])
-	rec = doUpdateSettings(t, h, map[string]any{codex: 4, antigravity: 0}, nil)
+	rec = doUpdateSettings(t, h, map[string]any{codex: 5, antigravity: 0}, nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "8", repo.values[antigravity])
-	rec = doUpdateSettings(t, h, map[string]any{antigravity: 0}, nil)
+	require.Equal(t, "7", repo.values[codex])
+	// Coding and image generation can share a group, but the settings remain independent.
+	rec = doUpdateSettings(t, h, map[string]any{codex: 4, antigravity: 0}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "4", repo.values[codex])
+	require.Equal(t, "4", repo.values[service.SettingKeyQuickImportImageGroupID])
 	require.Equal(t, "0", repo.values[antigravity])
 
 	require.Equal(t, "9", repo.values[dsh])

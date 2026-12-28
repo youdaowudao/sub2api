@@ -72,7 +72,7 @@ describe('RedeemView refresh after redemption', () => {
       await wrapper.get('[aria-pressed]').trigger('click')
       await flushPromises()
       expect(field.element.value).toBe('')
-      async function copy(text: string) {
+      const copy = async (text: string) => {
         board.readText.mockResolvedValue(text)
         board.dispatchEvent(new Event('clipboardchange'))
         await flushPromises()

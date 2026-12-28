@@ -120,6 +120,9 @@ func TestUserRepositoryCountUsersByEmailDomain(t *testing.T) {
 		Status:       service.StatusActive,
 	}
 	require.NoError(t, repo.Create(ctx, deleted))
+	// The delete guard checks company ownership even after a switch to personal.
+	_, err := repo.sql.ExecContext(ctx, "CREATE TABLE enterprises(owner_id INTEGER PRIMARY KEY REFERENCES users(id))")
+	require.NoError(t, err)
 	require.NoError(t, repo.Delete(ctx, deleted.ID))
 
 	count, err := repo.CountUsersByEmailDomain(ctx, "custom.example")

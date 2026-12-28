@@ -32,6 +32,9 @@ func newAPIKeyRepoSQLite(t *testing.T) (*apiKeyRepository, *dbent.Client) {
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 
+	// Migration 295 adds the application identifier outside the Ent schema.
+	_, err = db.Exec("ALTER TABLE api_keys ADD COLUMN assistant_app TEXT")
+	require.NoError(t, err)
 	return &apiKeyRepository{client: client, sql: db}, client
 }
 

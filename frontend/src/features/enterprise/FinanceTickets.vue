@@ -116,7 +116,7 @@ function submitted(issued: boolean) {
         <span class="ent-sub">{{ t('enterprise.invoiceItem') }} {{ invoiceItem }}</span>
       </div>
       <InvoiceDetails v-if="selected" :item="selected" admin />
-      <FinancePayments :invoice="selected" :company-id="company?.id" :reload="reload" :busy="busy"
+      <FinancePayments :invoice="selected" :company-id="company?.id" :reload="reload" :saving="busy"
         @ready="paymentsReady = $event" @submitted="submitted" />
       <form v-if="selected?.status === 'pending'" class="card space-y-3 p-4" @submit.prevent="save">
         <fieldset :disabled="busy" class="space-y-3">

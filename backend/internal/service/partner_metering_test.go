@@ -72,40 +72,6 @@ func TestPartnerMediaSettlementKeepsOriginalQuote(t *testing.T) {
 	require.Nil(t, task.PartnerSettlement(VideoRelaySettlementAmounts{}))
 }
 
-type partnerCaptureObserver struct {
-	UsageBillingRepository
-	taken *BatchImageBalanceHoldCommand
-}
-
-func (r *partnerCaptureObserver) CaptureBatchImageBalance(_ context.Context, c *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
-	r.taken = c
-	return &BatchImageBalanceHoldResult{}, nil
-}
-
-func TestPartnerBatchCaptureOnlyCountsCompletedImages(t *testing.T) {
-	userKey := int64(89)
-	frozen := float64(100)
-	job := &BatchImageJob{BatchID: "batch-fixture", UserID: 71, APIKeyID: &userKey, HoldAmount: &frozen,
-		PartnerSiteID: 92, PartnerPurchaseRate: 0.5, AccountRateMultiplier: 1.25, BaseUnitPrice: 8, BatchDiscountMultiplier: 0.75,
-		ItemCount: 10, SuccessCount: 4}
-	observer := &partnerCaptureObserver{}
-	capture := func(expected *PartnerBilling) {
-		t.Helper()
-		require.NoError(t, captureBatchImageBalanceHold(context.Background(), observer, job, 30, "fixture"))
-		require.Equal(t, float64(30), observer.taken.ActualAmount)
-		if expected == nil {
-			require.Nil(t, observer.taken.Partner)
-			return
-		}
-		require.NotNil(t, observer.taken.Partner)
-		require.Equal(t, expected.SiteID, observer.taken.Partner.SiteID)
-		require.True(t, expected.Wholesale.Equal(observer.taken.Partner.Wholesale))
-	}
-	capture(&PartnerBilling{SiteID: 92, Wholesale: decimal.NewFromInt(15)})
-	job.PartnerSiteID = 0
-	capture(nil)
-}
-
 func TestPartnerRetailTokenBoundary(t *testing.T) {
 	input, output := 0.000003, 0.000015
 	base := 10000*input + 2000*output
