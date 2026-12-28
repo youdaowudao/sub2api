@@ -121,6 +121,7 @@ export const useAuthStore = defineStore('auth', () => {
   let ticketRefreshAt = 0
   let ticketGeneration = 0
   let ticketChanges = 0
+  let financeChanges = 0
   let nextOwnerRequest = 0
   let appliedOwnerRequest = 0
   let personalTicketsChecked = false
@@ -154,6 +155,11 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  function updateFinance(count: number) {
+    financeChanges++
+    tickets.value = { managed: 0, latest_event: 0, ...tickets.value, finance: Math.max(0, count) }
+  }
+
   function updateTickets(change: Pick<TicketSummary, 'managed'>) {
     ticketChanges++
     if (!tickets.value) return
@@ -184,7 +190,7 @@ export const useAuthStore = defineStore('auth', () => {
     return !!unreadReplies.value[id]
   }
 
-  function applyTicketSummary(summary: TicketSummary, before: { changes: number; open: Map<number, number>; unread: Record<number, number> }) {
+  function applyTicketSummary(summary: TicketSummary, before: { changes: number; financeChanges: number; open: Map<number, number>; unread: Record<number, number> }) {
     const { open, unread, ...counts } = summary
     for (const [id, version] of Object.entries(open)) {
       syncStatus(Number(id), version, true)
@@ -204,8 +210,14 @@ export const useAuthStore = defineStore('auth', () => {
     }
     // An owner list can populate its queue before the first personal profile.
     // Merge independent counters without letting a stale response undo a local change.
-    if (!tickets.value || before.changes === ticketChanges) tickets.value = counts
-    else if (!personalTicketsChecked) tickets.value = { ...counts, ...tickets.value }
+    const current = tickets.value
+    const incoming = !current || before.changes === ticketChanges ? counts :
+      personalTicketsChecked ? current : { ...counts, ...current }
+    tickets.value = {
+      ...incoming,
+      finance: before.financeChanges === financeChanges ? counts.finance : current?.finance,
+      latest_invoice: counts.latest_invoice,
+    }
     personalTicketsChecked = true
   }
 
@@ -627,6 +639,7 @@ export const useAuthStore = defineStore('auth', () => {
       ? {
           generation: ++ticketGeneration,
           changes: ticketChanges,
+          financeChanges,
           open: new Map(Array.from(openTickets, id => [id, ticketVersions.get(id)!] as const)),
           unread: { ...unreadReplies.value }
         }
@@ -735,6 +748,7 @@ export const useAuthStore = defineStore('auth', () => {
     activeUnreadTickets,
     syncTicket,
     updateTickets,
+    updateFinance,
     ownerQueueReceipt,
     runMode: readonly(runMode),
     pendingAuthSession: readonly(pendingAuthSession),

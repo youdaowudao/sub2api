@@ -104,6 +104,8 @@ func RegisterPaymentRoutes(
 		adminGroup.GET("/dashboard", adminPaymentHandler.GetDashboard)
 		adminGroup.POST("/enterprise/bank", adminPaymentHandler.RegisterEnterpriseBankReceipt)
 		adminGroup.GET("/enterprise/invoices", adminPaymentHandler.EnterpriseInvoices)
+		adminGroup.GET("/enterprise/payments", adminPaymentHandler.FinancePayments)
+		adminGroup.POST("/enterprise/invoices", adminPaymentHandler.SubmitFinanceInvoice)
 		adminGroup.POST("/enterprise/invoices/:id/issue", adminPaymentHandler.IssueEnterpriseInvoice)
 		adminGroup.POST("/enterprise/invoices/:id/reject", adminPaymentHandler.RejectEnterpriseInvoice)
 

@@ -72,24 +72,33 @@ const invoiceManagerScope = ` FROM enterprises e JOIN users u ON u.id=e.owner_id
  AND actor.enterprise_role IN ('owner','admin') AND u.deleted_at IS NULL`
 
 // Only the owner may invoice a payment predating the company.
-const invoiceCompany = `WITH company AS (
+const invoiceCompanyFields = `WITH company AS (
  SELECT e.owner_id,e.created_at,e.personal_periods,u.balance,` + invoiceProfiles + ` AS profiles,
  COALESCE((SELECT value FROM settings WHERE key='enterprise_invoice_fee_percent'),'6')::numeric AS fee_percent,
- COALESCE((SELECT value FROM settings WHERE key='BALANCE_RECHARGE_MULTIPLIER'),'1')::numeric AS multiplier` + invoiceManagerScope
+ COALESCE((SELECT value FROM settings WHERE key='BALANCE_RECHARGE_MULTIPLIER'),'1')::numeric AS multiplier`
+const invoiceCompany = invoiceCompanyFields + invoiceManagerScope
+const financeCompany = invoiceCompanyFields + ` FROM enterprises e JOIN users u ON u.id=e.owner_id
+ JOIN users actor ON actor.id=$2 AND actor.role='admin' AND actor.status='active'
+ AND actor.deleted_at IS NULL AND actor.partner_site_id IS NULL
+ WHERE e.owner_id=$1 AND NOT upper_inf(e.personal_periods) AND u.enterprise_id=u.id
+ AND u.enterprise_role='owner' AND u.deleted_at IS NULL AND u.partner_site_id IS NULL`
 
-const invoiceOrders = `SELECT o.id, 'order' AS source, o.paid_at AS time,o.out_trade_no AS reference,o.payment_type AS method,
- CASE WHEN o.status='PARTIALLY_REFUNDED'
- THEN o.pay_amount-round(o.pay_amount*o.refund_amount/o.amount,2) ELSE o.pay_amount END AS amount
- FROM company c JOIN payment_orders o ON o.user_id=c.owner_id
- WHERE o.order_type='balance' AND o.payment_type<>'enterprise_bank' AND o.invoice_id IS NULL
- AND o.status IN ('COMPLETED','PARTIALLY_REFUNDED') AND o.paid_at IS NOT NULL
- AND o.amount>0 AND o.pay_amount>0
+const invoiceNetPaid = `CASE WHEN o.status='PARTIALLY_REFUNDED' AND o.amount-o.refund_amount<=0.01 THEN 0
+ WHEN o.status='PARTIALLY_REFUNDED' THEN o.pay_amount-round(o.pay_amount*o.refund_amount/o.amount,2)
+ ELSE o.pay_amount END`
+const invoiceCompanyPeriod = `o.created_at>=c.created_at AND o.paid_at>=c.created_at
+   AND NOT c.personal_periods @> o.created_at AND NOT c.personal_periods @> o.paid_at`
+const invoiceEligibleOrder = `o.order_type='balance' AND o.status IN ('COMPLETED','PARTIALLY_REFUNDED')
+ AND o.paid_at IS NOT NULL AND o.amount>0 AND o.pay_amount>0
  AND (o.status='COMPLETED' OR (
-   o.amount::double precision-o.refund_amount::double precision>0.01
+   o.amount-o.refund_amount>0.01
    AND round(o.pay_amount*o.refund_amount/o.amount,2)<o.pay_amount
- ))
- AND ($2=c.owner_id OR (o.created_at>=c.created_at AND o.paid_at>=c.created_at
-   AND NOT c.personal_periods @> o.created_at AND NOT c.personal_periods @> o.paid_at))`
+ ))`
+const invoiceOrders = `SELECT o.id, CASE WHEN o.payment_type='enterprise_bank' THEN 'bank' ELSE 'order' END AS source, o.paid_at AS time,o.out_trade_no AS reference,o.payment_type AS method,
+ ` + invoiceNetPaid + ` AS amount
+ FROM company c JOIN payment_orders o ON o.user_id=c.owner_id
+ WHERE o.invoice_id IS NULL AND ` + invoiceEligibleOrder + `
+ AND ($2=c.owner_id OR (` + invoiceCompanyPeriod + `))`
 
 const invoiceCodes = `SELECT r.id, 'redeem' AS source, r.used_at AS time, right(r.code,4) AS reference, '' AS method, r.value AS amount
  FROM company c JOIN redeem_codes r ON r.used_by=c.owner_id
@@ -136,11 +145,12 @@ func (v *EnterpriseInvoiceRequest) validate() error {
 	}
 	v.PurchaseRef = strings.Join(strings.Fields(v.PurchaseRef), "")
 	if len(v.IDs) == 0 || !v.Amount.IsPositive() || !v.Amount.Equal(v.Amount.Round(2)) ||
-		!v.Fee.IsPositive() || !v.FeePercent.IsPositive() {
+		(v.Source == "bank" && (!v.Fee.IsZero() || !v.FeePercent.IsZero())) ||
+		(v.Source != "bank" && (!v.Fee.IsPositive() || !v.FeePercent.IsPositive())) {
 		return ErrInvoiceInput
 	}
 	switch v.Source {
-	case "order":
+	case "order", "bank":
 		if v.PurchaseRef != "" {
 			return ErrInvoiceInput
 		}
@@ -154,18 +164,24 @@ func (v *EnterpriseInvoiceRequest) validate() error {
 	return nil
 }
 
-func verifyInvoiceSources(ctx context.Context, tx *dbent.Tx, actor EnterpriseIdentity, v EnterpriseInvoiceRequest, details *EnterpriseInvoiceDetails) error {
-	query := invoiceOrders + ` AND o.id=ANY($3) ORDER BY o.id FOR UPDATE OF o`
+func verifyInvoiceSources(ctx context.Context, tx *dbent.Tx, actor EnterpriseIdentity, v EnterpriseInvoiceRequest, details *EnterpriseInvoiceDetails, admin bool) error {
+	query := invoiceOrders + ` AND o.id=ANY($3) AND (o.payment_type='enterprise_bank')=($6='bank') ORDER BY o.id FOR UPDATE OF o`
+	company := invoiceCompany
+	if admin {
+		company = financeCompany
+	}
+	args := []any{actor.CompanyID, actor.UserID, pq.Array(v.IDs), v.ProfileID, v.Revision, v.Source}
 	if v.Source == "redeem" {
 		query = invoiceCodes + ` AND r.id=ANY($3) ORDER BY r.id FOR UPDATE OF r`
+		args = args[:5]
 	}
 	// Only submission locks the company. After a concurrent switch PostgreSQL
 	// rechecks personal_periods on the locked row before claiming any orders.
-	rows, err := tx.Client().QueryContext(ctx, invoiceCompany+` FOR SHARE OF e), selected AS (`+query+`)
+	rows, err := tx.Client().QueryContext(ctx, company+` FOR SHARE OF e), selected AS (`+query+`)
  SELECT c.fee_percent,c.multiplier,s.amount,p.title,p.tax_id,p.email FROM company c
  JOIN enterprise_invoice_profiles p ON p.company_id=c.owner_id AND p.id=$4 AND p.revision=$5
  JOIN selected s ON true FOR SHARE OF p`,
-		actor.CompanyID, actor.UserID, pq.Array(v.IDs), v.ProfileID, v.Revision)
+		args...)
 	if err != nil {
 		return err
 	}
@@ -183,8 +199,13 @@ func verifyInvoiceSources(ctx context.Context, tx *dbent.Tx, actor EnterpriseIde
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if count != len(v.IDs) || !percent.Equal(v.FeePercent) || !multiplier.IsPositive() ||
-		(v.Source == "order" && !v.Amount.Equal(total)) {
+	if count != len(v.IDs) || (v.Source != "redeem" && !v.Amount.Equal(total)) {
+		return ErrInvoiceChanged
+	}
+	if v.Source == "bank" {
+		return nil
+	}
+	if !percent.Equal(v.FeePercent) || !multiplier.IsPositive() {
 		return ErrInvoiceChanged
 	}
 	// Purchased codes have no sale price in the database. The reviewer
@@ -208,6 +229,17 @@ func (s *PaymentService) SubmitEnterpriseInvoice(ctx context.Context, actor Ente
 	if !actor.Manager() {
 		return 0, ErrEnterpriseForbidden
 	}
+	return s.submitEnterpriseInvoice(ctx, actor, input, false, "")
+}
+
+func (s *PaymentService) SubmitFinanceInvoice(ctx context.Context, adminID, companyID int64, input EnterpriseInvoiceRequest, number string) (int64, error) {
+	if adminID <= 0 || companyID <= 0 || input.Source == "redeem" || PartnerFromContext(ctx) != nil {
+		return 0, ErrInvoiceInput
+	}
+	return s.submitEnterpriseInvoice(ctx, EnterpriseIdentity{CompanyID: companyID, UserID: adminID}, input, true, strings.TrimSpace(number))
+}
+
+func (s *PaymentService) submitEnterpriseInvoice(ctx context.Context, actor EnterpriseIdentity, input EnterpriseInvoiceRequest, admin bool, number string) (int64, error) {
 	if err := input.validate(); err != nil {
 		return 0, err
 	}
@@ -217,14 +249,17 @@ func (s *PaymentService) SubmitEnterpriseInvoice(ctx context.Context, actor Ente
 	}
 	defer func() { _ = tx.Rollback() }()
 	var details EnterpriseInvoiceDetails
-	if err := verifyInvoiceSources(ctx, tx, actor, input, &details); err != nil {
+	if err := verifyInvoiceSources(ctx, tx, actor, input, &details, admin); err != nil {
 		return 0, err
 	}
 	rows, err := tx.Client().QueryContext(ctx, `INSERT INTO enterprise_invoices
- (company_id,applicant_id,source,source_ids,purchase_ref,title,tax_id,email,amount,fee_percent,fee)
- VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+ (company_id,applicant_id,source,source_ids,purchase_ref,title,tax_id,email,amount,fee_percent,fee,
+ status,invoice_number,reviewer_id,reviewed_at)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
+ CASE WHEN $12::text='' THEN 'pending' ELSE 'issued' END, NULLIF($12,''),
+ CASE WHEN $12<>'' THEN $2::bigint END, CASE WHEN $12<>'' THEN NOW() END) RETURNING id`,
 		actor.CompanyID, actor.UserID, input.Source, pq.Array(input.IDs), input.PurchaseRef,
-		details.Title, details.TaxID, details.Email, input.Amount, input.FeePercent, input.Fee)
+		details.Title, details.TaxID, details.Email, input.Amount, input.FeePercent, input.Fee, number)
 	if err != nil {
 		return 0, invoiceWriteError(err)
 	}
@@ -238,6 +273,9 @@ func (s *PaymentService) SubmitEnterpriseInvoice(ctx context.Context, actor Ente
 	}
 	if err := claimInvoiceRows(ctx, tx, lock, id, actor.CompanyID, input.IDs); err != nil {
 		return 0, err
+	}
+	if input.Fee.IsZero() {
+		return id, tx.Commit()
 	}
 	change, err := s.userRepo.AdjustBalance(dbent.NewTxContext(ctx, tx), actor.CompanyID, -input.Fee.InexactFloat64())
 	if errors.Is(err, ErrBalanceNegative) {

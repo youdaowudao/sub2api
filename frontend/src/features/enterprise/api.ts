@@ -33,7 +33,7 @@ export interface AdminEnterpriseControls extends EnterpriseStatus {
   member_default: number
   remaining: number
   bank_credit_percent: number
-  invoice?: { title: string; tax_id: string; email: string }
+  profiles: import('./invoice').InvoiceProfile[]
 }
 export interface Summary extends EnterpriseStatus {
   login_required?: boolean

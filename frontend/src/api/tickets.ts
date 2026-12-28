@@ -5,6 +5,8 @@ export interface TicketSummary {
   unread: Record<number, number>
   managed: number
   latest_event: number
+  finance?: number
+  latest_invoice?: number
   partner_open?: number
 }
 

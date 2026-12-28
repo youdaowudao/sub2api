@@ -132,8 +132,10 @@ func (r *userRepository) RestorePersonal(ctx context.Context, id int64) (bool, e
 		err := r.enterpriseRead(tx, &state, `SELECT jsonb_build_object(
  'restricted',e.company_disabled OR e.owner_api_disabled,
  'members',EXISTS(SELECT 1 FROM users m WHERE m.enterprise_id=e.owner_id AND m.id<>e.owner_id AND m.deleted_at IS NULL),
- 'pending',(SELECT i.source FROM enterprise_invoices i WHERE i.company_id=e.owner_id AND i.status='pending'
-            ORDER BY (i.source='bank') DESC LIMIT 1),
+ 'pending',CASE WHEN EXISTS(SELECT 1 FROM payment_orders o WHERE o.user_id=e.owner_id
+   AND o.payment_type='enterprise_bank' AND o.status IN ('PAID','RECHARGING','FAILED')) THEN 'bank'
+   ELSE (SELECT i.source FROM enterprise_invoices i WHERE i.company_id=e.owner_id AND i.status='pending'
+            ORDER BY (i.source='bank') DESC LIMIT 1) END,
  'notify',COALESCE(e.personal_notify_enabled,u.balance_notify_enabled))
  FROM enterprises e JOIN users u ON u.id=e.owner_id
  WHERE e.owner_id=$1 AND u.enterprise_id=u.id AND u.enterprise_role='owner'

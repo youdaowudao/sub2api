@@ -56,10 +56,10 @@ func (r *userRepository) EnterpriseControls(ctx context.Context, id int64) (*ser
 	var controls service.EnterpriseControls
 	err := r.enterpriseRead(ctx, &controls, `SELECT jsonb_build_object('name',e.name,
 		'bank_credit_percent',COALESCE((SELECT NULLIF(value,'') FROM settings WHERE key=$2),'80')::numeric,
-		'invoice',(SELECT jsonb_build_object('title',i.title,'tax_id',i.tax_id,'email',i.email)
-			FROM enterprise_invoice_profiles i WHERE i.company_id=e.owner_id
-            ORDER BY i.slot LIMIT 1),
-		'company_disabled',e.company_disabled,'owner_api_disabled',e.owner_api_disabled,
+		'profiles',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',p.id,'revision',p.revision,
+            'title',p.title,'tax_id',p.tax_id,'email',p.email) ORDER BY p.slot)
+            FROM enterprise_invoice_profiles p WHERE p.company_id=e.owner_id),'[]'::jsonb),
+        'company_disabled',e.company_disabled,'owner_api_disabled',e.owner_api_disabled,
 		'concurrency_limit',e.concurrency_limit,'member_default',e.member_concurrency,
 		'remaining',`+enterpriseRemaining+`)
 		FROM enterprises e JOIN users u ON u.id=e.owner_id

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 )
 
@@ -29,12 +30,16 @@ func (r *ticketRepository) Summary(ctx context.Context, a ticket.Actor) (ticket.
 	var s ticket.Summary
 	var open, unread []byte
 	err := r.db.QueryRowContext(ctx, `
+        WITH finance AS (
+            SELECT i.id FROM enterprise_invoices i WHERE $2::boolean AND $3::bigint=0 AND `+service.FinancePending+`
+        )
         SELECT COALESCE(jsonb_object_agg(id,visible_event_id) FILTER (WHERE mine AND status='open'),'{}'::jsonb),
                COALESCE(jsonb_object_agg(id,last_answer_id)
                    FILTER (WHERE mine AND last_answer_id>read_message_id),'{}'::jsonb),
                count(*) FILTER (WHERE $2 AND status='open'),
                COALESCE(max(last_event_id) FILTER (WHERE $2 AND status='open'),0),
-               count(*) FILTER (WHERE owned AND status='open')
+               count(*) FILTER (WHERE owned AND status='open'),
+               (SELECT count(*) FROM finance), COALESCE((SELECT max(id) FROM finance),0)
         FROM (
             SELECT id, status, visible_event_id, last_answer_id, read_message_id, last_event_id,
                    user_id=$1 AND (($3::bigint=0 AND site_id IS NULL) OR ($3>0 AND site_id IS NOT NULL AND site_id=$3)) AS mine,
@@ -42,7 +47,7 @@ func (r *ticketRepository) Summary(ctx context.Context, a ticket.Actor) (ticket.
             FROM support_tickets
             CROSS JOIN (SELECT CASE WHEN $4::boolean THEN (SELECT id FROM partner_sites WHERE owner_id=$1) END AS mine_site) owner_scope
             WHERE (user_id=$1 AND (($3::bigint=0 AND site_id IS NULL) OR ($3>0 AND site_id IS NOT NULL AND site_id=$3))) OR (status='open' AND ($2::boolean OR site_id=mine_site))
-        ) scope`, a.ID, a.Admin, a.SiteID, a.IncludeOwned).Scan(&open, &unread, &s.Managed, &s.LatestEvent, &s.PartnerOpen)
+        ) scope`, a.ID, a.Admin, a.SiteID, a.IncludeOwned).Scan(&open, &unread, &s.Managed, &s.LatestEvent, &s.PartnerOpen, &s.Finance, &s.LatestInvoice)
 	if err != nil {
 		return s, err
 	}

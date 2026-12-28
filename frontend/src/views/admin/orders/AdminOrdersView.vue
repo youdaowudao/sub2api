@@ -11,8 +11,6 @@
           <Select v-model="orderFilters.payment_type" :options="paymentTypeFilterOptions" class="w-40" @change="loadOrders" />
           <Select v-model="orderFilters.order_type" :options="orderTypeFilterOptions" class="w-36" @change="loadOrders" />
           <div class="flex flex-1 flex-wrap items-center justify-end gap-2">
-            <RouterLink to="/admin/users" class="btn btn-secondary">{{ t('enterprise.registerBankInUsers') }}</RouterLink>
-            <button class="btn btn-secondary" @click="showInvoices = true">{{ t('enterprise.pendingInvoices') }}</button>
             <button @click="loadOrders" :disabled="ordersLoading" class="btn btn-secondary" :title="t('common.refresh')">
               <Icon name="refresh" size="md" :class="ordersLoading ? 'animate-spin' : ''" />
             </button>
@@ -129,7 +127,6 @@
       </div>
     </BaseDialog>
 
-    <InvoiceHistory v-if="showInvoices" admin @close="showInvoices = false" />
     <AdminRefundDialog :show="showRefundDialog" :order="selectedOrder" :submitting="refundSubmitting" :require-force="refundRequireForce" :warning="refundWarning" @confirm="handleRefund" @cancel="closeRefundDialog" />
   </AppLayout>
 </template>
@@ -150,7 +147,6 @@ import Icon from '@/components/icons/Icon.vue'
 import AdminRefundDialog from '@/components/admin/payment/AdminRefundDialog.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
-import InvoiceHistory from '@/features/enterprise/InvoiceHistory.vue'
 import { currencySymbol } from '@/components/payment/currency'
 
 interface AuditLog {
@@ -164,7 +160,6 @@ interface AuditLog {
 const { t } = useI18n()
 const appStore = useAppStore()
 
-const showInvoices = ref(false)
 const ordersLoading = ref(false)
 const orders = ref<PaymentOrder[]>([])
 const orderSearch = ref('')

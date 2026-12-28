@@ -49,11 +49,13 @@ type Actor struct {
 func (a Actor) Staff() bool { return a.Admin || a.Owner }
 
 type Summary struct {
-	Open        map[int64]int64 `json:"open"`
-	Unread      map[int64]int64 `json:"unread"`
-	PartnerOpen int64           `json:"partner_open,omitempty"`
-	Managed     int64           `json:"managed"`
-	LatestEvent int64           `json:"latest_event"`
+	Open          map[int64]int64 `json:"open"`
+	Unread        map[int64]int64 `json:"unread"`
+	PartnerOpen   int64           `json:"partner_open,omitempty"`
+	Finance       int64           `json:"finance,omitempty"`
+	LatestInvoice int64           `json:"latest_invoice,omitempty"`
+	Managed       int64           `json:"managed"`
+	LatestEvent   int64           `json:"latest_event"`
 }
 
 type Query struct {

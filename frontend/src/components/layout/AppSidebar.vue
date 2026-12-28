@@ -78,11 +78,12 @@
               </div>
             </template>
             <!-- Normal item (no children) -->
+            <div v-else class="relative">
             <router-link
-              v-else
               :to="item.path"
               class="sidebar-link mb-1"
-              :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed, 'ticket-highlight': item.count }"
+              :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed, 'ticket-highlight': item.count,
+                'pr-20': item.finance && !sidebarCollapsed }"
               :title="sidebarCollapsed ? (item.count ? item.label + ' ' + item.count : item.label) : undefined"
               :id="
                 item.path === '/admin/accounts'
@@ -102,6 +103,15 @@
                 {{ sidebarCollapsed ? '' : item.count }}
               </span>
             </router-link>
+            <router-link v-if="item.finance" :key="ticketFlash.invoice" to="/admin/tickets?tab=finance"
+              :title="t('enterprise.financeBadge', { count: item.finance })"
+              :aria-label="t('enterprise.financeBadge', { count: item.finance })"
+              class="absolute right-2 top-1/2 -translate-y-1/2 rounded-md bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-900 dark:text-blue-100"
+              :class="{ 'ticket-flash': ticketFlash.flashInvoice, 'right-0 !px-1': sidebarCollapsed }"
+              @click="handleMenuItemClick('/admin/tickets')">
+              {{ sidebarCollapsed ? item.finance : t('enterprise.financeBadge', { count: item.finance }) }}
+            </router-link>
+            </div>
           </template>
         </div>
 
@@ -209,7 +219,7 @@
 <script lang="ts">
 // Page navigation replaces AppSidebar. Keep the visible notification history
 // only for the current login in this tab, independent of the component.
-let flashed = { userId: 0, session: 0, managed: 0 }
+let flashed = { userId: 0, session: 0, managed: 0, invoice: 0 }
 </script>
 
 <script setup lang="ts">
@@ -243,6 +253,7 @@ interface NavItem {
   count?: number
   latest?: number
   flash?: boolean
+  finance?: number
   hideInSimpleMode?: boolean
   children?: NavItem[]
   /**
@@ -855,18 +866,21 @@ const customMenuItemsForAdmin = computed(() => {
     .sort((a, b) => a.sort_order - b.sort_order)
 })
 
-const ticketFlash = ref({ managed: 0, flashManaged: false })
+const ticketFlash = ref({ managed: 0, flashManaged: false, invoice: 0, flashInvoice: false })
 watch(() => [
   authStore.user?.id ?? 0,
   authStore.logoutVersion ?? 0,
-  authStore.tickets?.latest_event ?? 0
-] as const, ([userId, session, event]) => {
+  authStore.tickets?.latest_event ?? 0,
+  authStore.tickets?.latest_invoice ?? 0
+] as const, ([userId, session, event, invoice]) => {
   if (flashed.userId !== userId || flashed.session !== session) {
-    flashed = { userId, session, managed: 0 }
+    flashed = { userId, session, managed: 0, invoice: 0 }
   }
   const flashManaged = event > flashed.managed
   if (flashManaged) flashed.managed = event
-  ticketFlash.value = { managed: flashed.managed, flashManaged }
+  const flashInvoice = invoice > flashed.invoice
+  if (flashInvoice) flashed.invoice = invoice
+  ticketFlash.value = { managed: flashed.managed, flashManaged, invoice: flashed.invoice, flashInvoice }
 }, { immediate: true })
 
 // Admin navigation items
@@ -894,7 +908,7 @@ const adminNavItems = computed((): NavItem[] => {
     // 「仅充值」站点连管理端的「订阅管理」入口也一并收起（路由本身不拦截）。
     { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
-    { path: '/admin/tickets', label: t('tickets.management'), icon: SupportIcon, count: authStore.tickets?.managed, latest: ticketFlash.value.managed, flash: ticketFlash.value.flashManaged },
+    { path: '/admin/tickets', label: t('tickets.management'), icon: SupportIcon, count: authStore.tickets?.managed, finance: authStore.tickets?.finance, latest: ticketFlash.value.managed, flash: ticketFlash.value.flashManaged },
     { path: '/admin/usage', label: t('nav.usage'), icon: ChartIcon },
     { path: '/admin/video-tasks', label: t('nav.videoTasks'), icon: OrderListIcon, hideInSimpleMode: true },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
@@ -929,7 +943,7 @@ const adminNavItems = computed((): NavItem[] => {
     },
     !flagAdminPayment() ? {
       path: '/admin/orders',
-      label: t('enterprise.billingTitle'),
+      label: t('nav.orderManagement'),
       icon: OrderIcon,
       hideInSimpleMode: true,
     } : {

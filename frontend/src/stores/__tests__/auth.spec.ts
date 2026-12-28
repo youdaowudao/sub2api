@@ -94,6 +94,19 @@ describe('useAuthStore', () => {
     expect(store.unreadTickets).toBe(unread + 1)
   })
 
+  it('keeps the latest finance count and the support events from a slower profile', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue({ ...fakeAuthResponse, user: fakeAdminUser })
+    await store.login({ email: 'test@example.com', password: '123456' })
+    let complete!: (value: unknown) => void
+    mockGetCurrentUser.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    const first = store.refreshUser()
+    store.updateFinance(1)
+    complete({ data: { ...fakeAdminUser, tickets: { open: {}, unread: {}, managed: 4, latest_event: 15, finance: 2, latest_invoice: 13 } } })
+    await first
+    expect(store.tickets).toMatchObject({ managed: 4, latest_event: 15, finance: 1, latest_invoice: 13 })
+  })
+
   it('checks on the next automatic refresh after a timer fires a few milliseconds late', async () => {
     const store = useAuthStore()
     mockLogin.mockResolvedValue(fakeAuthResponse)

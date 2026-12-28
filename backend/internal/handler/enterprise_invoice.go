@@ -34,7 +34,7 @@ func (h *PaymentHandler) SubmitEnterpriseInvoice(c *gin.Context) {
 
 func (h *PaymentHandler) EnterpriseInvoices(c *gin.Context) {
 	page, size := response.ParsePagination(c)
-	items, total, err := h.paymentService.EnterpriseInvoices(c.Request.Context(), enterpriseActor(c), false, page, size)
+	items, total, err := h.paymentService.InvoiceList(c.Request.Context(), enterpriseActor(c), false, page, size, "", c.Query("search"))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

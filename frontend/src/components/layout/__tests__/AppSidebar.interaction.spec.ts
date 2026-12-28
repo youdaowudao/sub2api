@@ -10,7 +10,7 @@ import { useAuthStore } from '@/stores/auth'
 import { authAPI } from '@/api'
 
 const mocks = vi.hoisted(() => ({ rate: vi.fn(), warning: vi.fn(), refreshBatchImageAccess: vi.fn() }))
-const auth = reactive({ activeUnreadTickets: 0, tickets: { managed: 0, latest_event: 0 }, isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active', enterprise_role: '' } })
+const auth = reactive({ activeUnreadTickets: 0, tickets: { managed: 0, latest_event: 0, finance: 0, latest_invoice: 0 }, isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active', enterprise_role: '' } })
 const app = reactive({ sidebarCollapsed: false, mobileOpen: false, sidebarScrollTop: 0, backendModeEnabled: false, publicSettingsLoaded: true,
   siteName: 'Test', siteLogo: '', siteVersion: '', cachedPublicSettings: { affiliate_enabled: true, redeem_page_enabled: true, available_channels_enabled: true, custom_menu_items: [] as { id: string; visibility: string; label: string; sort_order: number; icon_svg: string }[] },
   toggleSidebar() { app.sidebarCollapsed = !app.sidebarCollapsed }, setMobileOpen(open: boolean) { app.mobileOpen = open }, showWarning: mocks.warning,
@@ -30,6 +30,7 @@ beforeEach(() => {
   setActivePinia(createPinia()); localStorage.clear(); vi.clearAllMocks()
   auth.isAuthenticated = true; auth.isAdmin = false; auth.isSimpleMode = false; auth.user.id = 1; auth.user.role = 'user'; auth.user.enterprise_role = ''
   auth.tickets.managed = 0; auth.tickets.latest_event = 0
+  auth.tickets.finance = auth.tickets.latest_invoice = 0
   auth.activeUnreadTickets = 0
   app.sidebarCollapsed = false; app.mobileOpen = false; app.backendModeEnabled = false
   app.cachedPublicSettings.affiliate_enabled = true
@@ -230,6 +231,12 @@ describe('personal home navigation', () => {
     const { wrapper } = await create('/admin/tickets')
     expect(wrapper.findAll('.ticket-count')).toHaveLength(2)
     expect(wrapper.findAll('.ticket-flash')).toHaveLength(0)
+    auth.tickets.finance = 2
+    auth.tickets.latest_invoice = 4
+    await flushPromises()
+    expect(wrapper.get('a[href="/admin/tickets?tab=finance"]').classes()).toContain('ticket-flash')
+    expect(wrapper.get('a[href="/admin/tickets"] .ticket-count').classes()).not.toContain('ticket-flash')
+    auth.tickets.finance = 0
     auth.tickets.latest_event = 8
     await flushPromises()
     expect(wrapper.findAll('.ticket-flash')).toHaveLength(0)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -57,7 +58,7 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 	details := service.EnterpriseInvoiceDetails{Title: "星河科技", TaxID: "TEST123", Email: account.Email}
 	controls, err := repo.EnterpriseControls(ctx, owner.UserID)
 	require.NoError(t, err)
-	require.Nil(t, controls.Invoice)
+	require.Empty(t, controls.Profiles)
 	profile := service.EnterpriseInvoiceProfile{EnterpriseInvoiceDetails: details}
 	bad := profile
 	bad.TaxID = "a123"
@@ -114,18 +115,29 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 	balance(-20)
 	controls, err = repo.EnterpriseControls(ctx, owner.UserID)
 	require.NoError(t, err)
-	require.Equal(t, &details, controls.Invoice)
+	require.Len(t, controls.Profiles, 5)
+	require.Equal(t, profile, controls.Profiles[0])
 	require.Equal(t, 80.0, controls.BankCreditPercent)
+	admin := &service.User{Email: tag + "-admin-site@example.test", Role: service.RoleAdmin, Status: service.StatusActive}
+	require.NoError(t, admin.SetPassword("fixture-password"))
+	require.NoError(t, repo.Create(ctx, admin))
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(ctx, "DELETE FROM users WHERE id=$1", admin.ID)
+		require.NoError(t, err)
+	})
 	receipt := service.EnterpriseBankReceipt{CompanyID: account.ID, RequestID: tag,
-		Paid: decimal.NewFromInt(12500), Credit: decimal.NewFromInt(10000),
-		EnterpriseInvoiceDetails: service.EnterpriseInvoiceDetails{Title: "星河科技有限公司", TaxID: "TEST987", Email: account.Email}}
-	bank, err := billing.RegisterEnterpriseBankReceipt(ctx, 1, receipt)
+		Paid: decimal.NewFromInt(12500), Credit: decimal.NewFromInt(10000)}
+	result, err := billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, receipt)
 	require.NoError(t, err)
-	_, err = repo.RestorePersonal(ctx, owner.UserID)
-	require.ErrorIs(t, err, service.ErrEnterprisePendingBank)
-	controls, err = repo.EnterpriseControls(ctx, owner.UserID)
+	require.Equal(t, "unissued", result.InvoiceStatus)
+	bank := result.ID
+	history, total, err := billing.EnterpriseInvoices(ctx, owner, false, 1, 10)
 	require.NoError(t, err)
-	require.Equal(t, &details, controls.Invoice)
+	require.Equal(t, int64(1), total)
+	require.Equal(t, "rejected", history[0].Status)
+	ticketRepo := NewTicketRepository(integrationDB)
+	before, err := ticketRepo.Summary(ctx, ticket.Actor{ID: admin.ID, Admin: true})
+	require.NoError(t, err)
 	registered, err := client.PaymentOrder.Get(ctx, bank)
 	require.NoError(t, err)
 	require.Empty(t, registered.PaymentTradeNo)
@@ -133,12 +145,16 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 	require.NotNil(t, registered.PaidAt)
 	require.Equal(t, 12500.0, registered.PayAmount)
 	require.Equal(t, 10000.0, registered.Amount)
-	repeated, err := billing.RegisterEnterpriseBankReceipt(ctx, 1, receipt)
+	receipt.InvoiceStatus = "pending"
+	receipt.ProfileID = profile.ID
+	receipt.Revision = profile.Revision
+	repeated, err := billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, receipt)
 	require.NoError(t, err)
-	require.Equal(t, bank, repeated)
+	require.Equal(t, bank, repeated.ID)
+	require.Equal(t, "unissued", repeated.InvoiceStatus)
 	changed := receipt
-	changed.TaxID = "NEW_TAX"
-	_, err = billing.RegisterEnterpriseBankReceipt(ctx, 1, changed)
+	changed.Paid = decimal.NewFromInt(12501)
+	_, err = billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, changed)
 	require.Error(t, err)
 	balance(9980)
 	credited, err := client.User.Get(ctx, account.ID)
@@ -152,17 +168,79 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 	require.Equal(t, "10000", stats.RecentPaidRecharge.String())
 	preview, err = billing.EnterpriseInvoiceSources(ctx, owner)
 	require.NoError(t, err)
-	require.Len(t, preview.Items, 1)
-	require.Equal(t, order.ID, preview.Items[0].ID)
-	history, total, err := billing.EnterpriseInvoices(ctx, owner, false, 1, 10)
+	require.Len(t, preview.Items, 2)
+	require.Equal(t, bank, preview.Items[0].ID)
+	require.Equal(t, "bank", preview.Items[0].Source)
+	require.Equal(t, order.ID, preview.Items[1].ID)
+	bankInput := service.EnterpriseInvoiceRequest{ProfileID: profile.ID, Revision: profile.Revision, Source: "bank", IDs: []int64{bank}, Amount: receipt.Paid}
+	_, err = billing.SubmitEnterpriseInvoice(ctx, owner, bankInput)
+	require.NoError(t, err)
+	_, err = repo.RestorePersonal(ctx, owner.UserID)
+	require.ErrorIs(t, err, service.ErrEnterprisePendingBank)
+	history, total, err = billing.EnterpriseInvoices(ctx, owner, false, 1, 10)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), total)
 	require.Equal(t, "12500", history[0].Amount.String())
 	require.True(t, history[0].Fee.IsZero())
-	require.Error(t, billing.RejectEnterpriseInvoice(ctx, 1, history[0].ID, "Bank"))
+	require.NoError(t, billing.RejectEnterpriseInvoice(ctx, admin.ID, history[0].ID, "Bank"))
+	balance(9980)
+	repeated, err = billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, receipt)
+	require.NoError(t, err)
+	require.Equal(t, "unissued", repeated.InvoiceStatus)
+	_, err = billing.SubmitFinanceInvoice(ctx, account.ID, account.ID, bankInput, "")
+	require.ErrorIs(t, err, service.ErrInvoiceChanged)
+	id, err := billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, bankInput, "")
+	require.NoError(t, err)
+	history, total, err = billing.EnterpriseInvoices(ctx, owner, false, 1, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), total)
+	require.Equal(t, id, history[0].ID)
+	summary, err := ticketRepo.Summary(ctx, ticket.Actor{ID: admin.ID, Admin: true})
+	require.NoError(t, err)
+	require.Equal(t, before.Finance+1, summary.Finance)
+	require.Equal(t, id, summary.LatestInvoice)
+	require.Equal(t, before.Managed, summary.Managed)
+	nonstaff, err := ticketRepo.Summary(ctx, ticket.Actor{ID: owner.UserID})
+	require.NoError(t, err)
+	require.Zero(t, nonstaff.Finance)
+	require.Zero(t, nonstaff.LatestInvoice)
+	query := service.FinancePaymentQuery{InvoiceID: id, Search: fmt.Sprintf("#%d", order.ID), Page: 1, Size: 1}
+	data, err := billing.FinancePayments(ctx, admin.ID, query)
+	require.NoError(t, err)
+	var payments struct {
+		Items, Selected []struct {
+			ID     int64
+			Net    float64
+			Number string
+			Status string `json:"invoice_status"`
+		}
+	}
+	require.NoError(t, json.Unmarshal(data, &payments))
+	require.Len(t, payments.Selected, 1)
+	require.Equal(t, bank, payments.Selected[0].ID)
+	require.Equal(t, "pending", payments.Selected[0].Status)
+	require.Equal(t, 12500.0, payments.Selected[0].Net)
+	require.Len(t, payments.Items, 1)
+	require.Equal(t, order.ID, payments.Items[0].ID)
+	require.Equal(t, "unissued", payments.Items[0].Status)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE payment_orders SET pay_amount=12501 WHERE id=$1", bank)
+	require.NoError(t, err)
+	require.ErrorIs(t, billing.IssueEnterpriseInvoice(ctx, admin.ID, id, tag), service.ErrInvoiceChanged)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE payment_orders SET pay_amount=12500 WHERE id=$1", bank)
+	require.NoError(t, err)
 	require.ErrorIs(t, billing.IssueEnterpriseInvoice(ctx, 1, history[0].ID, "  "), service.ErrInvoiceInput)
 	require.NoError(t, billing.IssueEnterpriseInvoice(ctx, 1, history[0].ID, " "+tag+" "))
 	require.ErrorIs(t, billing.IssueEnterpriseInvoice(ctx, 1, history[0].ID, tag+"-again"), service.ErrInvoiceChanged)
+	data, err = billing.FinancePayments(ctx, admin.ID, query)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &payments))
+	require.Equal(t, "issued", payments.Selected[0].Status)
+	require.Equal(t, tag, payments.Selected[0].Number)
+	require.Equal(t, "unissued", payments.Items[0].Status)
+	summary, err = ticketRepo.Summary(ctx, ticket.Actor{ID: admin.ID, Admin: true})
+	require.NoError(t, err)
+	require.Equal(t, before.Finance, summary.Finance)
+	require.Equal(t, before.Managed, summary.Managed)
 	require.NoError(t, billing.SaveEnterpriseInvoiceProfile(ctx, owner, service.EnterpriseInvoiceProfile{ID: profile.ID, Revision: profile.Revision, EnterpriseInvoiceDetails: service.EnterpriseInvoiceDetails{Title: "新抬头", TaxID: "T123", Email: account.Email}}, false))
 	_, err = billing.SubmitEnterpriseInvoice(ctx, owner, input)
 	require.ErrorIs(t, err, service.ErrInvoiceChanged)
@@ -189,7 +267,7 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrInvoiceChanged)
 	otherReceipt := receipt
 	otherReceipt.RequestID = tag + "-personal"
-	_, err = billing.RegisterEnterpriseBankReceipt(ctx, 1, otherReceipt)
+	_, err = billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, otherReceipt)
 	require.ErrorIs(t, err, service.ErrEnterpriseForbidden)
 	_, err = repo.OpenEnterprise(ctx, owner.UserID, "New name", "fixture-password", "")
 	require.NoError(t, err)
@@ -199,7 +277,7 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 	require.Equal(t, history[0].ID, got[0].ID)
 	require.Equal(t, "issued", got[0].Status)
 	require.Equal(t, tag, got[0].Number)
-	require.Equal(t, receipt.EnterpriseInvoiceDetails, got[0].EnterpriseInvoiceDetails)
+	require.Equal(t, details, got[0].EnterpriseInvoiceDetails)
 	hidden, count, err = billing.EnterpriseInvoices(ctx, service.EnterpriseIdentity{UserID: owner.UserID, CompanyID: owner.CompanyID + 1, Role: service.EnterpriseAdmin}, false, 1, 10)
 	require.NoError(t, err)
 	require.Empty(t, hidden)
@@ -217,7 +295,7 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 	require.Equal(t, 10000.0, ledger.Income)
 	require.Len(t, ledger.Items, 3)
 	_, err = client.PaymentOrder.UpdateOneID(order.ID).SetStatus(service.OrderStatusPartiallyRefunded).
-		SetAmount(140).SetRefundAmount(139.99).Save(ctx)
+		SetAmount(100).SetRefundAmount(99.99).Save(ctx)
 	require.NoError(t, err)
 	preview, err = billing.EnterpriseInvoiceSources(ctx, owner)
 	require.NoError(t, err)
@@ -228,10 +306,44 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 
 	// Another registration can legitimately have the same company and amounts.
 	receipt.RequestID = tag + "-second"
-	another, err := billing.RegisterEnterpriseBankReceipt(ctx, 1, receipt)
+	receipt.InvoiceStatus = "issued"
+	receipt.Number = tag + "-direct"
+	receipt.Revision = profile.Revision
+	another, err := billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, receipt)
 	require.NoError(t, err)
-	require.NotEqual(t, bank, another)
+	require.NotEqual(t, bank, another.ID)
+	require.Equal(t, "issued", another.InvoiceStatus)
+	require.Equal(t, receipt.Number, another.Number)
+	mismatch := receipt
+	mismatch.Number = tag + "-other"
+	again, err := billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, mismatch)
+	require.NoError(t, err)
+	require.Equal(t, receipt.Number, again.Number)
+	require.NotEmpty(t, again.Warning)
 	balance(19980)
+	t.Run("duplicate_invoice_does_not_reverse_credit", func(t *testing.T) {
+		duplicate := receipt
+		duplicate.RequestID = tag + "-another"
+		duplicate.Credit = decimal.NewFromInt(80)
+		duplicate.Paid = decimal.NewFromInt(100)
+		saved, err := billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, duplicate)
+		require.NoError(t, err)
+		require.NotEmpty(t, saved.Warning)
+		require.Equal(t, "unissued", saved.InvoiceStatus)
+		balance(20060)
+		duplicate.Number = tag + "-new"
+		again, err := billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, duplicate)
+		require.NoError(t, err)
+		require.Equal(t, saved.ID, again.ID)
+		require.Equal(t, "unissued", again.InvoiceStatus)
+		balance(20060)
+		_, err = integrationDB.ExecContext(ctx, "UPDATE payment_orders SET status='FAILED' WHERE id=$1", saved.ID)
+		require.NoError(t, err)
+		_, err = repo.RestorePersonal(ctx, owner.UserID)
+		require.ErrorIs(t, err, service.ErrEnterprisePendingBank)
+		_, err = integrationDB.ExecContext(ctx, "UPDATE payment_orders SET status='REFUNDED' WHERE id=$1", saved.ID)
+		require.NoError(t, err)
+	})
 	t.Run("personal_orders_are_owner_only", func(t *testing.T) {
 		invitee := &service.User{Email: tag + "-admin@example.test", Role: service.RoleUser, Status: service.StatusActive, EnterpriseID: account.ID, EnterpriseRole: service.EnterpriseAdmin}
 		require.NoError(t, invitee.SetPassword("fixture-password"))
@@ -294,6 +406,52 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		visible, err := billing.EnterpriseInvoiceSources(ctx, manager)
 		require.NoError(t, err)
 		require.Empty(t, visible.Items)
-		balance(19980)
+		balance(20060)
+	})
+	t.Run("main_site_combines_only_the_selected_company_orders", func(t *testing.T) {
+		var ids []int64
+		for i := 0; i < 3; i++ {
+			ref := fmt.Sprintf("%s-group-%d", tag, i)
+			o, err := client.PaymentOrder.Create().SetUserID(account.ID).SetUserEmail(account.Email).SetUserName("test").
+				SetOrderType(payment.OrderTypeBalance).SetPaymentType(payment.TypeAlipay).SetPaymentTradeNo("").SetStatus(service.OrderStatusCompleted).
+				SetAmount(100).SetPayAmount(100).SetPaidAt(time.Now()).SetExpiresAt(now).
+				SetOutTradeNo(ref).SetRechargeCode("PAY-" + ref).SetClientIP("").SetSrcHost("").Save(ctx)
+			require.NoError(t, err)
+			ids = append(ids, o.ID)
+		}
+		request := service.EnterpriseInvoiceRequest{ProfileID: profile.ID, Revision: profile.Revision, Source: "order", IDs: ids[:2], Amount: decimal.NewFromInt(200),
+			FeePercent: decimal.NewFromInt(6), Fee: decimal.NewFromInt(12)}
+		_, err = billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, request, tag)
+		require.ErrorIs(t, err, service.ErrInvoiceDuplicate)
+		balance(20060)
+		id, err := billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, request, "")
+		require.NoError(t, err)
+		balance(20048)
+		_, err = billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, request, "")
+		require.ErrorIs(t, err, service.ErrInvoiceChanged)
+		require.NoError(t, billing.IssueEnterpriseInvoice(ctx, admin.ID, id, tag+"-group"))
+		query := service.FinancePaymentQuery{CompanyID: account.ID, InvoiceID: id, Page: 1, Size: 1, Status: "unissued", SelectAll: "order"}
+		data, err := billing.FinancePayments(ctx, admin.ID, query)
+		require.NoError(t, err)
+		var list struct {
+			Selected, Items, Matches []struct {
+				ID     int64
+				Number string
+				Status string `json:"invoice_status"`
+			}
+		}
+		require.NoError(t, json.Unmarshal(data, &list))
+		require.Len(t, list.Selected, 2)
+		for i, row := range list.Selected {
+			require.Equal(t, ids[i], row.ID)
+			require.Equal(t, tag+"-group", row.Number)
+			require.Equal(t, "issued", row.Status)
+		}
+		require.Len(t, list.Items, 1)
+		require.Equal(t, ids[2], list.Items[0].ID)
+		require.Equal(t, "unissued", list.Items[0].Status)
+		require.Len(t, list.Matches, 1)
+		require.Equal(t, ids[2], list.Matches[0].ID)
+		balance(20048)
 	})
 }

@@ -31,10 +31,12 @@ const items = computed(() => preview.value?.items.filter(item => {
   if (start.value && date < new Date(start.value + 'T00:00:00')) return false
   if (end.value && date > new Date(end.value + 'T23:59:59.999')) return false
   const keyword = search.value.trim().toLowerCase()
-  return (!filter.value || item.source === filter.value) &&
-    (!keyword || String(item.id).includes(keyword) || item.reference.toLowerCase().includes(keyword))
+  const match = keyword.startsWith('#') ? item.source !== 'redeem' && '#' + item.id === keyword :
+    !keyword || String(item.id).includes(keyword) || item.reference.toLowerCase().includes(keyword)
+  return (!filter.value || item.source === filter.value) && match
 }) ?? [])
 const orders = computed(() => items.value.filter(item => item.source === 'order'))
+const bankOrders = computed(() => items.value.filter(item => item.source === 'bank'))
 function clearSelection() {
   ids.value = []
   paid.value = undefined
@@ -51,10 +53,10 @@ function select(item: InvoiceSource, checked: boolean) {
     if (!ids.value.length) clearSelection()
   }
 }
-function selectAll() {
-  if (!orders.value.length || (ids.value.length && source.value === 'redeem')) return
-  source.value = 'order'
-  ids.value = orders.value.map(item => item.id)
+function selectAll(kind: 'bank' | 'order' = 'order') {
+  if (ids.value.length && source.value !== kind) return
+  source.value = kind
+  ids.value = items.value.filter(item => item.source === kind).map(item => item.id)
 }
 const reference = ref('')
 const paid = ref<number>()
@@ -64,10 +66,10 @@ const amount = computed(() => {
   if (source.value === 'redeem') return Number(paid.value) || 0
   return (preview.value?.items ?? []).reduce((sum, item) => item.source === source.value && selected.value.has(item.id) ? sum + Math.round(Number(item.amount) * 100) : sum, 0) / 100
 })
-const fee = computed(() => preview.value ? invoiceFee(amount.value, preview.value) : 0)
-const shortage = computed(() => Math.max(0, Number((fee.value - Number(preview.value?.balance ?? 0)).toFixed(8))))
-const canSubmit = computed(() => ids.value.length && amount.value > 0 && fee.value > 0 && !shortage.value &&
-  profile.value && (source.value === 'order' || reference.value.trim()))
+const fee = computed(() => preview.value && source.value !== 'bank' ? invoiceFee(amount.value, preview.value) : 0)
+const shortage = computed(() => source.value === 'bank' ? 0 : Math.max(0, Number((fee.value - Number(preview.value?.balance ?? 0)).toFixed(8))))
+const canSubmit = computed(() => ids.value.length && amount.value > 0 && (source.value === 'bank' || fee.value > 0) && !shortage.value &&
+  profile.value && (source.value !== 'redeem' || reference.value.trim()))
 
 async function load() {
   issue.value = ''
@@ -90,9 +92,9 @@ async function submit() {
     await invoices.submit({
       source: source.value, ids: ids.value, purchase_ref: source.value === 'redeem' ? reference.value : '',
       profile_id: profile.value.id, revision: profile.value.revision, amount: amount.value,
-      fee_percent: preview.value.fee_percent, fee: fee.value,
+      fee_percent: source.value === 'bank' ? '0' : preview.value.fee_percent, fee: fee.value,
     })
-    app.showSuccess(t('enterprise.invoiceSubmitted'))
+    app.showSuccess(t(source.value === 'bank' ? 'enterprise.bankSubmitted' : 'enterprise.invoiceSubmitted'))
     emit('submitted')
   } catch (error) {
     issue.value = errorText(error, t('enterprise.failed'))
@@ -109,6 +111,7 @@ async function submit() {
       <UAlert color="neutral" variant="soft">
         <template #description>
           <p>{{ t('enterprise.invoiceNote', { rate: preview.fee_percent }) }}</p>
+          <p>{{ t('enterprise.bankInvoiceNote') }}</p>
           <p v-if="Number(preview.multiplier) !== 1">{{ t('enterprise.invoiceConversion', { multiplier: preview.multiplier }) }}</p>
           <p>{{ t('enterprise.invoiceItem') }} {{ invoiceItem }}</p>
           <p>{{ t('enterprise.invoiceDelivery') }}</p>
@@ -134,6 +137,7 @@ async function submit() {
           <select v-model="filter" class="input min-h-10 w-auto max-w-[55%] py-0" :aria-label="t('enterprise.source')" @change="clearSelection">
             <option value="">{{ t('enterprise.all') }}</option>
             <option value="order">{{ t('enterprise.invoiceOrders') }}</option>
+            <option value="bank">{{ t('enterprise.transfer') }}</option>
             <option value="redeem">{{ t('enterprise.invoiceCodes') }}</option>
           </select>
         </div>
@@ -145,7 +149,8 @@ async function submit() {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <UBadge :color="ids.length ? 'primary' : 'neutral'" :label="t('enterprise.invoiceSelected', { count: ids.length })" />
           <div class="flex flex-wrap gap-1">
-            <UButton v-if="orders.length" size="sm" variant="soft" :label="t('enterprise.selectOrders')" :disabled="!!ids.length && source === 'redeem'" @click="selectAll" />
+            <UButton v-if="orders.length" size="sm" variant="soft" :label="t('enterprise.selectOrders')" :disabled="!!ids.length && source !== 'order'" @click="selectAll()" />
+            <UButton v-if="bankOrders.length" size="sm" variant="soft" :label="t('enterprise.selectBank')" :disabled="!!ids.length && source !== 'bank'" @click="selectAll('bank')" />
             <UButton size="sm" variant="ghost" color="neutral" :label="t('enterprise.clearSelection')" :disabled="!ids.length" @click="clearSelection" />
           </div>
         </div>
@@ -165,7 +170,7 @@ async function submit() {
                 <span class="font-medium">{{ t('enterprise.invoiceSource.' + item.source) }} #{{ item.id }}</span>
                 <span class="ent-sub tabular-nums">{{ formatDateTimeToMinute(item.time) }}</span>
               </span>
-              <span class="block break-all font-mono text-xs text-gray-500 dark:text-gray-400">{{ item.method ? item.reference : '…' + item.reference }}</span>
+              <span class="block break-all font-mono text-xs text-gray-500 dark:text-gray-400">{{ item.source === 'bank' ? t('enterprise.bankInvoiceNote') : item.method ? item.reference : '…' + item.reference }}</span>
             </span>
             <span class="shrink-0 text-right font-semibold tabular-nums">
               {{ money(Number(item.amount)) }}
@@ -185,7 +190,7 @@ async function submit() {
       <div class="w-full space-y-3">
         <div v-if="ids.length" class="grid gap-1 text-sm tabular-nums sm:grid-cols-3">
           <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t('enterprise.invoiceAmount') }}</span><b>{{ money(amount) }}</b></div>
-          <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t('enterprise.fee') }} · {{ preview.fee_percent }}%</span><b>{{ money(fee) }}</b></div>
+          <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t('enterprise.fee') }} · {{ source === 'bank' ? 0 : preview.fee_percent }}%</span><b>{{ money(fee) }}</b></div>
           <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t('enterprise.balance') }}</span><b>{{ money(Number(preview.balance)) }}</b></div>
         </div>
         <p v-if="issue" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ issue }}</p>

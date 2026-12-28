@@ -4,6 +4,8 @@ import { createI18n } from 'vue-i18n'
 import zh from '@/i18n/locales/zh/enterprise'
 import InvoiceApplication from '../InvoiceApplication.vue'
 import InvoiceHistory from '../InvoiceHistory.vue'
+import FinanceTickets from '../FinanceTickets.vue'
+import FinancePayments from '../FinancePayments.vue'
 import BankReceipt from '../BankReceipt.vue'
 import { invoices, invoiceFee, bankCredit, type InvoiceSource } from '../invoice'
 import { apiClient } from '@/api/client'
@@ -12,7 +14,7 @@ import type { AdminUser } from '@/types'
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: vi.fn() }) }))
 vi.mock('@/stores', () => ({
   useAppStore: () => ({ showSuccess: vi.fn() }),
-  useAuthStore: () => ({ user: { email: 'company@example.test' } }),
+  useAuthStore: () => ({ user: { email: 'company@example.test' }, updateFinance: vi.fn(), tickets: { finance: 1 } }),
 }))
 
 const preview = {
@@ -87,7 +89,7 @@ describe('Invoice application', () => {
     const send = vi.fn()
       .mockResolvedValueOnce({ data: { name: 'Test company', bank_credit_percent: 80 }, status: 200, headers: {} })
       .mockRejectedValueOnce(new Error('Connection lost'))
-      .mockResolvedValueOnce({ data: { id: 12 }, status: 200, headers: {} })
+      .mockResolvedValueOnce({ data: { id: 12, invoice_status: 'unissued' }, status: 200, headers: {} })
     apiClient.defaults.adapter = send
     const user = { id: 3, enterprise_role: 'owner', email: 'company@example.test' } as AdminUser
     const view = mount(BankReceipt, { props: { user }, global: {
@@ -98,16 +100,14 @@ describe('Invoice application', () => {
       const inputs = view.findAll('input')
       expect(send.mock.calls[0][0].url).toBe('/admin/users/3/enterprise')
       expect(inputs).toHaveLength(5)
-      expect(inputs[2].element.value).toBe('')
-      expect(inputs[3].element.value).toBe('')
-      expect(inputs[4].element.value).toBe('company@example.test')
+      expect(view.find('input[type=email]').exists()).toBe(false)
+      expect(view.find('input[type=text]').exists()).toBe(false)
+      expect(view.get('input[value=unissued]').element).toHaveProperty('checked', true)
       await inputs[0].setValue('12500')
       expect(inputs[1].element.value).toBe('10000')
       await inputs[0].setValue('')
       expect(inputs[1].element.value).toBe('')
       await inputs[0].setValue('12500')
-      await inputs[2].setValue('Test company')
-      await inputs[3].setValue('TEST123')
       await view.get('form').trigger('submit')
       await flushPromises()
       await view.get('form').trigger('submit')
@@ -115,11 +115,49 @@ describe('Invoice application', () => {
       const first = send.mock.calls[1][0]
       const retry = send.mock.calls[2][0]
       expect(JSON.parse(first.data)).toEqual({
-        company_id: 3, paid: 12500, credit: 10000, title: 'Test company', tax_id: 'TEST123', email: 'company@example.test',
+        company_id: 3, paid: 12500, credit: 10000,
       })
       expect(first.headers.get('Idempotency-Key')).toBeTruthy()
       expect(retry.headers.get('Idempotency-Key')).toBe(first.headers.get('Idempotency-Key'))
       expect(view.emitted('saved')).toHaveLength(1)
+    } finally {
+      view.unmount()
+      apiClient.defaults.adapter = previous
+    }
+  })
+
+  it('lets the company apply later without deducting a fee when the balance is negative', async () => {
+    const view = await open('-3.20', [{ ...preview.items[0], source: 'bank', id: 42, amount: '12500', method: 'enterprise_bank' }])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(invoices.submit).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'bank', ids: [42], amount: 12500, fee: 0, fee_percent: '0', profile_id: 5,
+    }))
+    expect(view.text()).not.toContain('还差')
+    view.unmount()
+  })
+
+  it('sends the saved profile and number, never editable company fields, for an already issued receipt', async () => {
+    const previous = apiClient.defaults.adapter
+    const send = vi.fn().mockResolvedValueOnce({ data: { name: '星河科技', bank_credit_percent: 80, profiles: preview.profiles }, status: 200, headers: {} })
+      .mockResolvedValueOnce({ data: { id: 42, invoice_status: 'issued', number: 'INV-042' }, status: 200, headers: {} })
+    apiClient.defaults.adapter = send
+    const user = { id: 3, enterprise_role: 'owner', email: 'company@example.test' } as AdminUser
+    const view = mount(BankReceipt, { props: { user }, global: {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
+    } })
+    try {
+      await flushPromises()
+      await view.get('input[type=number]').setValue('12500')
+      await view.get('input[value=issued]').setValue(true)
+      expect(view.get('select').text()).toContain('星河科技')
+      expect(view.text()).toContain('TEST123')
+      await view.get('input[required]:not([type=number])').setValue('INV-042')
+      await view.get('form').trigger('submit')
+      await flushPromises()
+      expect(JSON.parse(send.mock.calls[1][0].data)).toEqual({
+        company_id: 3, paid: 12500, credit: 10000, invoice_status: 'issued', profile_id: 5, revision: 1, number: 'INV-042',
+      })
     } finally {
       view.unmount()
       apiClient.defaults.adapter = previous
@@ -139,10 +177,11 @@ describe('Invoice application', () => {
       number: admin ? '' : 'DEMO-001', note: '', created_at: '2026-12-27T00:00:00Z', has_pdf: true,
     }
     vi.spyOn(invoices, 'list').mockResolvedValue({ items: [invoice], total: 1, page: 1, page_size: 10, pages: 1 })
-    const view = mount(InvoiceHistory, { props: { admin }, global: {
+    const global = {
       plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
-      stubs: { BaseDialog: { template: '<div><slot /></div>' }, Pagination: true },
-    } })
+      stubs: { BaseDialog: { template: '<div><slot /></div>' } },
+    }
+    const view = admin ? mount(FinanceTickets, { global }) : mount(InvoiceHistory, { global })
     await flushPromises()
     return view
   }
@@ -156,22 +195,111 @@ describe('Invoice application', () => {
     view.unmount()
   })
 
+  it.each([false, true])('uses the visible payment filter on select all and locks the issue choice while saving (issued=%s)', async issued => {
+    const row = { id: 42, paid: 100, net: 100, credit: 100, refund: 0, method: 'alipay', payer: 'owner@example.test',
+      status: 'COMPLETED', paid_at: '2026-12-27T00:00:00Z', completed_at: '2026-12-27T00:00:00Z', created_at: '2026-12-27T00:00:00Z',
+      reference: 'trade', invoice_status: 'unissued' as const, invoice_id: 0, number: '' }
+    const page = { ...preview, company: '星河科技', email: 'company@example.test', company_id: 3, active: true, balance: 100,
+      selected: [], items: [row, { ...row, id: 43 }], total: 2 }
+    vi.spyOn(invoices, 'payments').mockResolvedValueOnce(page).mockResolvedValueOnce({ ...page, items: [row], matches: [row], total: 1 })
+      .mockResolvedValueOnce({ ...page, items: [], total: 0 })
+    let finish!: (result: { id: number }) => void
+    vi.spyOn(invoices, 'applyForCompany').mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const view = mount(FinancePayments, { props: { companyId: 3, reload: 0, busy: false }, global: {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
+      stubs: { Pagination: true },
+    } })
+    await flushPromises()
+    await view.get('input[type=search]').setValue('#42')
+    await view.findAll('button').find(button => button.text() === zh.selectOrders)!.trigger('click')
+    await flushPromises()
+    expect(invoices.payments).toHaveBeenLastCalledWith(expect.objectContaining({ search: '#42', select_all: 'order' }))
+    expect(view.text()).toContain('已选 1 笔')
+    const form = view.get('form:has(input[type=checkbox])')
+    if (issued) {
+      await form.get('input[type=checkbox]').setValue(true)
+      await form.get('input[required]').setValue('INV-42')
+    }
+    await form.trigger('submit')
+    expect(form.get('input[type=checkbox]').attributes('disabled')).toBeDefined()
+    expect(invoices.applyForCompany).toHaveBeenCalledWith(expect.objectContaining({ ids: [42], fee: 6, number: issued ? 'INV-42' : '' }))
+    finish({ id: 46 })
+    await flushPromises()
+    expect(view.emitted('submitted')).toEqual([[issued]])
+    view.unmount()
+  })
+
+  it('selects matching payments across pages and submits one combined invoice', async () => {
+    const row = { id: 20, paid: 100, net: 100, credit: 100, refund: 0, method: 'alipay', payer: 'owner@example.test',
+      status: 'COMPLETED', paid_at: '2026-12-27T00:00:00Z', completed_at: '2026-12-27T00:00:00Z', created_at: '2026-12-27T00:00:00Z',
+      reference: 'trade', invoice_status: 'unissued' as const, invoice_id: 0, number: '' }
+    const page = { ...preview, company: '星河科技', email: 'company@example.test', company_id: 3, active: true, balance: 100,
+      selected: [], items: [row], total: 12 }
+    const matches = Array.from({ length: 12 }, (_, i) => ({ id: 20 + i, method: 'alipay', net: 100 }))
+    vi.spyOn(invoices, 'payments').mockResolvedValueOnce(page).mockResolvedValueOnce({ ...page, matches })
+      .mockResolvedValueOnce({ ...page, items: [], total: 0 })
+    vi.spyOn(invoices, 'applyForCompany').mockResolvedValue({ id: 32 })
+    const view = mount(FinancePayments, { props: { companyId: 3, reload: 0, busy: false }, global: {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
+      stubs: { Pagination: true },
+    } })
+    await flushPromises()
+    await view.findAll('button').find(button => button.text() === zh.selectOrders)!.trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('已选 12 笔')
+    expect(view.text()).toContain('¥72.00')
+    await view.get('form:has(input[type=checkbox])').trigger('submit')
+    await flushPromises()
+    expect(invoices.applyForCompany).toHaveBeenCalledWith({
+      company_id: 3, source: 'order', ids: matches.map(item => item.id), amount: 1200, fee_percent: '6', fee: 72,
+      profile_id: 5, revision: 1, number: '',
+    })
+    expect(view.emitted('submitted')).toEqual([[false]])
+    expect(view.text()).not.toContain('已选 12 笔')
+    view.unmount()
+  })
+
   it('records the invoice number without a file upload', async () => {
-    const send = vi.fn().mockResolvedValue({ data: null, status: 200, headers: {} })
+    let finish!: () => void
+    const send = vi.fn().mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ data: null, status: 200, headers: {} })
+    }))
     const previous = apiClient.defaults.adapter
     apiClient.defaults.adapter = send
     const view = await openHistory(true)
     try {
-      await view.findAll('button').find(button => button.text() === '登记发票')!.trigger('click')
+      const row = { id: 6, paid: 1000, net: 1000, credit: 800, refund: 0, method: 'enterprise_bank', payer: '',
+        status: 'COMPLETED', paid_at: '2026-12-27T00:00:00Z', completed_at: '2026-12-27T00:00:00Z', created_at: '2026-12-27T00:00:00Z',
+        reference: '', invoice_status: 'pending' as const, invoice_id: 10, number: '' }
+      const payments = { ...preview, company: '星河科技', email: 'company@example.test', company_id: 1, active: true, balance: 50,
+        selected: [row], items: [{ ...row, id: 7, invoice_status: 'unissued' as const, invoice_id: 0 }], total: 11 }
+      const fetchPayments = vi.spyOn(invoices, 'payments').mockResolvedValueOnce(payments).mockResolvedValueOnce({
+        ...payments, selected: [{ ...row, invoice_status: 'issued', number: '123' }],
+      })
+      await view.findAll('button').find(button => button.text().includes('办理'))!.trigger('click')
+      await flushPromises()
+      expect(view.text()).toContain('本次申请的付款')
+      expect(view.text()).toContain('公司付款记录')
+      expect(view.text()).toContain('未开票')
+      expect(view.find('input[type=checkbox]').exists()).toBe(false)
       expect(view.find('input[type=file]').exists()).toBe(false)
       expect(view.text()).not.toContain('PDF')
-      await view.get('form input').setValue('123')
-      await view.get('form').trigger('submit')
+      await view.get('form input[required]').setValue('123')
+      await view.get('form:has(input[required])').trigger('submit')
       await flushPromises()
+      const next = view.get('nav[aria-label="Pagination"] button:last-child')
+      await next.trigger('click')
+      expect(fetchPayments).toHaveBeenCalledTimes(1)
+      finish()
+      await flushPromises()
+      expect(fetchPayments).toHaveBeenCalledTimes(2)
       const [config] = send.mock.calls[0]
       expect(config.url).toBe('/admin/payment/enterprise/invoices/10/issue')
       expect(config.headers.get('Content-Type')).toContain('application/json')
       expect(JSON.parse(config.data)).toEqual({ number: '123' })
+      expect(view.text()).toContain('已开票')
+      expect(view.text()).toContain('未开票')
+      expect(view.text()).toContain('123')
     } finally {
       view.unmount()
       apiClient.defaults.adapter = previous

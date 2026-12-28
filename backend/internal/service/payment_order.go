@@ -150,7 +150,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 
 func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*dbent.SubscriptionPlan, error) {
 	if strings.EqualFold(strings.TrimSpace(req.PaymentType), enterpriseBankType) {
-		return nil, infraerrors.Forbidden("ENTERPRISE_BANK_ONLY", "对公转账请联系官方客服。客服确认收款后，由主站登记到账金额和开票信息")
+		return nil, infraerrors.Forbidden("ENTERPRISE_BANK_ONLY", "对公转账请联系官方客服。客服确认收款后，由主站登记到账金额。需要发票时可在企业财务申请")
 	}
 	// 订单类型必须走白名单：未知类型会跳过充值开关与倍率计算，履约时却仍按余额到账。
 	switch req.OrderType {

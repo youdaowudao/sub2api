@@ -52,14 +52,14 @@ func WantsEnterpriseStatus(ctx context.Context) bool {
 }
 
 type EnterpriseControls struct {
-	Name              string                    `json:"name"`
-	BankCreditPercent float64                   `json:"bank_credit_percent"`
-	Invoice           *EnterpriseInvoiceDetails `json:"invoice,omitempty"`
-	CompanyDisabled   bool                      `json:"company_disabled"`
-	OwnerAPIDisabled  bool                      `json:"owner_api_disabled"`
-	Limit             int                       `json:"concurrency_limit"`
-	MemberDefault     int                       `json:"member_default"`
-	Remaining         int                       `json:"remaining"`
+	Name              string                     `json:"name"`
+	BankCreditPercent float64                    `json:"bank_credit_percent"`
+	Profiles          []EnterpriseInvoiceProfile `json:"profiles"`
+	CompanyDisabled   bool                       `json:"company_disabled"`
+	OwnerAPIDisabled  bool                       `json:"owner_api_disabled"`
+	Limit             int                        `json:"concurrency_limit"`
+	MemberDefault     int                        `json:"member_default"`
+	Remaining         int                        `json:"remaining"`
 }
 
 type EnterpriseControlChange struct {

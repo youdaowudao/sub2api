@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import type { AdminUser } from '@/types'
 import { enterprise, errorText } from './api'
-import { bankCredit, invoiceItem, invoices } from './invoice'
+import { bankCredit, invoiceItem, invoices, type InvoiceProfile } from './invoice'
 import UButton from './ui/UButton.vue'
 
 const props = defineProps<{ user: AdminUser }>()
@@ -16,13 +16,15 @@ const app = useAppStore()
 const requestId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
 const paid = ref<number>()
 const credit = ref<number>()
-const title = ref('')
-const tax = ref('')
-const email = ref('')
+const profiles = ref<InvoiceProfile[]>([])
+const selected = ref(0)
+const profile = computed(() => profiles.value.find(item => item.id === selected.value))
+const mode = ref<'unissued' | 'pending' | 'issued'>('unissued')
+const number = ref('')
+const ready = computed(() => mode.value === 'unissued' || (profile.value && (mode.value !== 'issued' || number.value.trim())))
 const issue = ref('')
 const percent = ref<number>()
 const companyName = ref(props.user.enterprise_name)
-const hasInvoice = ref(false)
 const registered = ref(false)
 
 onMounted(async () => {
@@ -30,13 +32,10 @@ onMounted(async () => {
     const details = await enterprise.adminControls(props.user.id)
     companyName.value = details.name
     percent.value = details.bank_credit_percent
-    hasInvoice.value = !!details.invoice
-    tax.value ||= details.invoice?.tax_id ?? ''
-    title.value ||= details.invoice?.title ?? ''
-    email.value ||= details.invoice?.email ?? props.user.email
+    profiles.value = details.profiles ?? []
+    selected.value = profiles.value[0]?.id ?? 0
   } catch (error) {
     issue.value = errorText(error, t('enterprise.failed'))
-    email.value ||= props.user.email
   }
 })
 watch([paid, percent], ([amount, rate], [previous]) => {
@@ -45,19 +44,31 @@ watch([paid, percent], ([amount, rate], [previous]) => {
 })
 
 async function register() {
-  if (busy.value || registered.value || !paid.value || !credit.value) return
+  if (busy.value || registered.value || !paid.value || !credit.value || !ready.value) return
   busy.value = true
   issue.value = ''
   try {
     const order = await invoices.register({
       company_id: props.user.id,
-      paid: paid.value, credit: credit.value, title: title.value, tax_id: tax.value, email: email.value,
+      paid: paid.value, credit: credit.value,
+      ...(mode.value !== 'unissued' && profile.value ? {
+        invoice_status: mode.value, profile_id: profile.value.id, revision: profile.value.revision,
+        ...(mode.value === 'issued' ? { number: number.value.trim() } : {}),
+      } : {}),
     }, requestId)
-    app.showSuccess(t('enterprise.bankRegistered', { id: order.id }))
+    const message = t('enterprise.bankRegistered', { id: order.id }) + ' ' + t('enterprise.invoiceStatus.' + order.invoice_status) +
+      (order.number ? ' · ' + t('enterprise.invoiceNumber') + ' ' + order.number : '')
+    if (order.warning || order.invoice_status !== mode.value || (mode.value === 'issued' && order.number !== number.value.trim())) {
+      registered.value = true
+      issue.value = message + '。' + (order.warning || t('enterprise.bankReview'))
+      emit('registered')
+      return
+    }
+    app.showSuccess(message)
     emit('saved')
   } catch (error) {
     registered.value = (error as { reason?: string })?.reason === 'ENTERPRISE_BANK_RETRY'
-    if (registered.value) emit('registered')
+    emit('registered')
     issue.value = errorText(error, t('enterprise.failed'))
   } finally {
     busy.value = false
@@ -76,14 +87,30 @@ async function register() {
     <fieldset :disabled="busy || registered" class="grid gap-3 sm:grid-cols-2">
       <label>{{ t('enterprise.payment') }}<input v-model.number="paid" class="input mt-1" required type="number" min="0.01" step="0.01" /></label>
       <label>{{ t('enterprise.credit') }}<input v-model.number="credit" class="input mt-1" required type="number" min="0.01" step="0.01" :max="paid" /></label>
-      <p class="sm:col-span-2 text-sm text-gray-600 dark:text-dark-300">{{ t(hasInvoice ? 'enterprise.previousInvoiceHint' : 'enterprise.firstInvoiceHint') }}</p>
-      <label class="sm:col-span-2">{{ t('enterprise.title') }}<input v-model.trim="title" class="input mt-1" required /></label>
-      <label>{{ t('enterprise.tax') }}<input v-model.trim="tax" class="input mt-1" required /></label>
-      <label>{{ t('enterprise.invoiceEmail') }}<input v-model.trim="email" class="input mt-1" required type="email" /></label>
+      <div class="sm:col-span-2 space-y-2 border-t pt-3 dark:border-dark-600">
+        <div class="flex flex-wrap gap-3 text-sm">
+          <label class="flex items-center gap-1.5"><input v-model="mode" type="radio" value="unissued" />{{ t('enterprise.invoiceStatus.unissued') }}</label>
+          <label class="flex items-center gap-1.5"><input v-model="mode" type="radio" value="pending" />{{ t('enterprise.applyTogether') }}</label>
+          <label class="flex items-center gap-1.5"><input v-model="mode" type="radio" value="issued" />{{ t('enterprise.invoiceStatus.issued') }}</label>
+        </div>
+        <template v-if="mode !== 'unissued'">
+          <p v-if="!profile" class="text-sm text-amber-700 dark:text-amber-300">{{ t('enterprise.bankNoProfile') }}</p>
+          <template v-else>
+            <label class="block">{{ t('enterprise.title') }}
+              <select v-model="selected" class="input mt-1">
+                <option v-for="item in profiles" :key="item.id" :value="item.id">{{ item.title }}</option>
+              </select>
+            </label>
+            <p class="break-all text-sm">{{ t('enterprise.tax') }} {{ profile.tax_id }}</p>
+            <p class="break-all text-sm">{{ t('enterprise.invoiceEmail') }} {{ profile.email }}</p>
+            <label v-if="mode === 'issued'" class="block">{{ t('enterprise.invoiceNumber') }}<input v-model.trim="number" class="input mt-1" required /></label>
+            <p class="ent-sub">{{ t('enterprise.invoiceItem') }} {{ invoiceItem }}</p>
+            <p v-if="paid && paid > 0" class="text-sm font-medium">{{ t('enterprise.invoiceAmount') }} ¥{{ Number(paid).toFixed(2) }} · {{ t('enterprise.fee') }} ¥0.00</p>
+          </template>
+        </template>
+      </div>
     </fieldset>
-    <p class="ent-sub">{{ t('enterprise.invoiceItem') }} {{ invoiceItem }}</p>
-    <p v-if="paid && paid > 0" class="text-sm font-medium">{{ t('enterprise.invoiceAmount') }} ¥{{ Number(paid).toFixed(2) }} · {{ t('enterprise.fee') }} ¥0.00</p>
     <p v-if="issue" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ issue }}</p>
-    <UButton type="submit" :loading="busy" :disabled="registered" :label="t('enterprise.registerBank')" block />
+    <UButton type="submit" :loading="busy" :disabled="registered || !ready" :label="t('enterprise.registerBank')" block />
   </form>
 </template>

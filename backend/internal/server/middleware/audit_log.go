@@ -155,6 +155,7 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"PUT /api/v1/payment/enterprise/invoice-profiles":           {},
 	"DELETE /api/v1/payment/enterprise/invoice-profiles":        {},
 	"POST /api/v1/payment/enterprise/invoices":                  {},
+	"POST /api/v1/admin/payment/enterprise/invoices":            {},
 	"POST /api/v1/admin/payment/enterprise/bank":                {},
 	"POST /api/v1/admin/payment/enterprise/invoices/:id/issue":  {},
 	"POST /api/v1/admin/payment/enterprise/invoices/:id/reject": {},

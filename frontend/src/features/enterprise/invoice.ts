@@ -12,7 +12,7 @@ export interface InvoiceProfile {
 export interface InvoiceSource {
   reference: string
   method: string
-  source: 'order' | 'redeem'
+  source: 'order' | 'redeem' | 'bank'
   id: number
   time: string
   amount: string
@@ -31,7 +31,8 @@ export interface Invoice {
   id: number
   company: string
   company_id: number
-  source: InvoiceSource['source'] | 'bank'
+  applicant?: string
+  source: InvoiceSource['source']
   ids: number[]
   purchase_ref: string
   title: string
@@ -44,6 +45,37 @@ export interface Invoice {
   number: string
   note: string
   created_at: string
+}
+
+export type InvoiceStatus = Invoice['status'] | 'unissued' | 'na'
+export interface FinancePayment {
+  id: number
+  method: string
+  reference: string
+  status: string
+  payer: string
+  created_at: string
+  paid_at: string | null
+  completed_at: string | null
+  paid: number
+  credit: number
+  refund: number
+  net: number
+  invoice_status: InvoiceStatus
+  number: string
+  invoice_id: number
+}
+
+export interface FinancePayments extends Omit<InvoicePreview, 'items' | 'balance'> {
+  company_id: number
+  company: string
+  email: string
+  active: boolean
+  balance: number
+  total: number
+  items: FinancePayment[]
+  selected: FinancePayment[]
+  matches?: Pick<FinancePayment, 'id' | 'net' | 'method'>[]
 }
 
 const path = '/payment/enterprise/invoices'
@@ -69,9 +101,18 @@ export const invoices = {
   }) {
     return (await apiClient.post<{ id: number }>(path, input)).data
   },
-  async list(admin: boolean, page: number) {
-    const params = { page, page_size: 10 }
+  async list(admin: boolean, page: number, status = '', search = '') {
+    const params = { page, page_size: 10, status, search }
     return (await apiClient.get<BasePaginationResponse<Invoice>>(admin ? adminPath : path, { params })).data
+  },
+  async payments(params: { company_id?: number; invoice_id?: number; page: number; status: string; search: string; select_all?: 'bank' | 'order' }) {
+    return (await apiClient.get<FinancePayments>('/admin/payment/enterprise/payments', { params: { ...params, page_size: 10 } })).data
+  },
+  async applyForCompany(input: {
+    company_id: number; source: 'bank' | 'order'; ids: number[]; amount: number
+    fee_percent: string; fee: number; profile_id: number; revision: number; number: string
+  }) {
+    return (await apiClient.post<{ id: number }>(adminPath, input)).data
   },
   async reject(id: number, note: string) {
     await apiClient.post(`${adminPath}/${id}/reject`, { note })
@@ -81,9 +122,9 @@ export const invoices = {
   },
   async register(input: {
     company_id: number; paid: number; credit: number
-    title: string; tax_id: string; email: string
+    invoice_status?: 'pending' | 'issued'; profile_id?: number; revision?: number; number?: string
   }, requestId: string) {
-    return (await apiClient.post<{ id: number }>('/admin/payment/enterprise/bank', input, {
+    return (await apiClient.post<{ id: number; invoice_status: InvoiceStatus; number?: string; warning?: string }>('/admin/payment/enterprise/bank', input, {
       headers: { 'Idempotency-Key': requestId },
     })).data
   },
@@ -96,7 +137,7 @@ export function bankCredit(paid: number, percent: number) {
 }
 
 // Round the fee up to a whole cent before converting to wallet units.
-export function invoiceFee(amount: number, preview: InvoicePreview) {
+export function invoiceFee(amount: number, preview: Pick<InvoicePreview, 'fee_percent' | 'multiplier'>) {
   const cents = Math.round(amount * 100)
   const feeCents = Math.ceil(Number((cents * Number(preview.fee_percent) / 100).toPrecision(15)))
   return Number((feeCents / 100 * Number(preview.multiplier)).toFixed(8))
