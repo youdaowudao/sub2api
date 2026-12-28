@@ -197,6 +197,8 @@
 </template>
 
 <script setup lang="ts">
+import { visibleCustomMenuItems } from '@/utils/customMenuVisibility'
+import { enterprisePermissions } from '@/features/enterprise/permissions'
 import { sidebarTourId } from './sidebarTourId'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { usePluginEntriesStore } from '@/stores/pluginEntries'
@@ -210,6 +212,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
+import { canRechargeBalance } from '@/utils/balanceRecharge'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import AffiliatePromoCard from './AffiliatePromoCard.vue'
@@ -722,7 +725,7 @@ const flagRedeemPage = makeSidebarFlag(FeatureFlags.redeemPage)
 
 // 购买入口文案随站点计费模式切换：仅充值 → 「充值」，仅订阅 → 「订阅」，否则「充值/订阅」。
 const purchaseNavLabel = computed(() => {
-  if (authStore.user?.enterprise_role === 'owner') return t('nav.recharge')
+  if (authStore.user?.enterprise_id) return t('nav.recharge')
   switch (resolveSiteBillingMode(appStore.cachedPublicSettings)) {
     case 'recharge_only':
       return t('nav.recharge')
@@ -754,8 +757,8 @@ function channelNavItems(): NavItem[] {
 function buildSelfNavItems(): NavItem[] {
   const items: NavItem[] = [
     { path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
-    ...(authStore.user?.enterprise_role === 'owner' || authStore.user?.enterprise_role === 'admin'
-      ? [{ path: '/enterprise', label: t('enterprise.enterprise'), icon: UsersIcon }] : []),
+    ...(enterprisePermissions(authStore.user?.enterprise_role).manageCompany
+      ? [{ path: '/enterprise', label: t('enterprise.management'), icon: UsersIcon }] : []),
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
     { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/my-videos', label: t('nav.myVideos'), icon: OrderListIcon },
@@ -780,7 +783,8 @@ function buildSelfNavItems(): NavItem[] {
   if (!role) return items
   return items.filter(item => {
     if (item.path === '/affiliate' || item.path === '/subscriptions') return false
-    return role === 'owner' || !['/purchase', '/orders', '/redeem'].includes(item.path)
+    if (item.path === '/purchase' && !canRechargeBalance(appStore.cachedPublicSettings)) return false
+    return item.path !== '/redeem' || enterprisePermissions(role).manageCompany
   })
 }
 
@@ -798,7 +802,7 @@ const personalNavItems = userNavItems
 
 // Custom menu items filtered by visibility
 const customMenuItemsForUser = computed(() => {
-  const items = appStore.cachedPublicSettings?.custom_menu_items ?? []
+  const items = visibleCustomMenuItems(appStore.cachedPublicSettings?.custom_menu_items, authStore.user)
   return items
     .filter((item) => item.visibility === 'user')
     .sort((a, b) => a.sort_order - b.sort_order)
@@ -866,13 +870,17 @@ const adminNavItems = computed((): NavItem[] => {
         { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: CreditCardIcon },
       ],
     },
-    {
+    !flagAdminPayment() ? {
+      path: '/admin/orders',
+      label: t('enterprise.billingTitle'),
+      icon: OrderIcon,
+      hideInSimpleMode: true,
+    } : {
       path: '/admin/orders',
       label: t('nav.orderManagement'),
       icon: OrderIcon,
       hideInSimpleMode: true,
       expandOnly: true,
-      featureFlag: flagAdminPayment,
       children: [
         { path: '/admin/orders/dashboard', label: t('nav.paymentDashboard'), icon: ChartIcon },
         { path: '/admin/orders', label: t('nav.orderManagement'), icon: OrderIcon },

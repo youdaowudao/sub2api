@@ -1,7 +1,8 @@
 <template>
   <DataTable :admin-layout-key="adminLayoutKey" :columns="columns" :data="orders" :loading="loading">
-    <template #cell-id="{ value }">
+    <template #cell-id="{ value, row }">
       <span class="font-mono text-sm">#{{ value }}</span>
+      <p v-if="row.operator_email" class="whitespace-normal break-all text-xs text-gray-500 dark:text-dark-300">{{ t('enterprise.operator') }} {{ row.operator_email }}</p>
     </template>
     <template #cell-out_trade_no="{ value }">
       <span class="text-sm text-gray-900 dark:text-white">{{ value }}</span>
@@ -19,7 +20,7 @@
           ({{ t('payment.orders.fee') }} {{ row.fee_rate }}%)
         </span>
         <div v-if="row.amount !== row.pay_amount || (row.bonus_amount ?? 0) > 0" class="text-xs text-gray-500">
-          {{ t('payment.orders.creditedAmount') }}: {{ creditedAmountSymbol }}{{ row.amount.toFixed(2) }}
+          {{ t('payment.orders.creditedAmount') }}: {{ row.payment_type === 'enterprise_bank' ? '¥' : creditedAmountSymbol }}{{ row.amount.toFixed(2) }}
           <span v-if="(row.bonus_amount ?? 0) > 0" class="ml-1 text-amber-600 dark:text-amber-400">
             ({{ t('payment.orders.bonusIncluded', { amount: creditedAmountSymbol + (row.bonus_amount ?? 0).toFixed(2) }) }})
           </span>
@@ -52,7 +53,8 @@ import { currencySymbol } from '@/components/payment/currency'
 
 const { t } = useI18n()
 
-const props = defineProps<{ adminLayoutKey?: string;
+const props = defineProps<{
+  company?: boolean; adminLayoutKey?: string;
   orders: PaymentOrder[]
   loading: boolean
   showUser?: boolean
@@ -60,7 +62,7 @@ const props = defineProps<{ adminLayoutKey?: string;
 
 function formatDate(dateStr: string) { return new Date(dateStr).toLocaleString() }
 
-const creditedAmountSymbol = currencySymbol('USD')
+const creditedAmountSymbol = computed(() => props.company ? '¥' : currencySymbol('USD'))
 
 function paymentAmountSymbol(order: PaymentOrder): string {
   return currencySymbol(order.currency)

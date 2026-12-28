@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -50,4 +51,24 @@ func TestAdminUserList_ParsesAPIKeyGroupID(t *testing.T) {
 			require.Equal(t, tc.want, stub.captured.APIKeyGroupID)
 		})
 	}
+}
+
+func TestAdminUserListCompanySearch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := &listUsersFilterStub{AdminService: newStubAdminService()}
+	r := gin.New()
+	r.GET("/admin/users", NewUserHandler(stub, nil, nil, nil, nil, nil, nil).List)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/admin/users?search=Example&search_company=true", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "Example", stub.captured.Search)
+	require.True(t, stub.captured.SearchCompany)
+
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/admin/users?search=Example&search_company=true", nil)
+	principal := &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{"users.read"}}}
+	r.ServeHTTP(w, req.WithContext(adminaccess.WithPrincipal(req.Context(), principal)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "Example", stub.captured.Search)
+	require.False(t, stub.captured.SearchCompany)
 }

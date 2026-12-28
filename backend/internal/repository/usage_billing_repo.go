@@ -233,12 +233,12 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 	}
 
 	if cmd.BalanceCost > 0 {
-		if payerID := cmd.BalancePayerID(); payerID != cmd.UserID {
+		if payerID := cmd.BalancePayerID(); cmd.PayerID > 0 {
 			amount := usageBillingAmount(cmd.BalanceCost)
 			members := map[int64]*usageBillingAmountGroup{cmd.UserID: {sum: amount}}
-			balance, exhausted, err := deductEnterpriseBalance(ctx, tx, payerID, amount, members, true)
+			balance, exhausted, alert, err := deductEnterpriseBalance(ctx, tx, payerID, amount, members, true)
 			if errors.Is(err, sql.ErrNoRows) {
-				balance, exhausted, err = deductEnterpriseBalance(ctx, tx, payerID, amount, members, false)
+				balance, exhausted, alert, err = deductEnterpriseBalance(ctx, tx, payerID, amount, members, false)
 				result.BalanceOverdrafted = true
 			}
 			if err != nil {
@@ -247,6 +247,7 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 			value := balance.InexactFloat64()
 			result.NewBalance = &value
 			result.EnterpriseQuotaExhausted = len(exhausted) != 0
+			result.EnterpriseAlert = alert
 		} else {
 			newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
 			if err != nil {
@@ -405,7 +406,9 @@ func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 // Reuse the original capture statement for both legacy floating amounts and
 // the locked, validated NUMERIC text of a partial video settlement.
 func captureUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, userID int64, holdAmount, actualAmount any) (*service.BatchImageBalanceHoldResult, error) {
-	var balance, frozen float64
+	var balance, frozen, cost float64
+	var company int64
+	var wallet enterpriseAlertWallet
 	err := tx.QueryRowContext(ctx, `
 		UPDATE users
 		SET balance = balance
@@ -414,10 +417,11 @@ func captureUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, userID int6
 			frozen_balance = COALESCE(frozen_balance, 0) - $1,
 			updated_at = NOW()
 		WHERE id = $3 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
-		RETURNING balance, frozen_balance
-	`, holdAmount, actualAmount, userID).Scan(&balance, &frozen)
+		RETURNING balance, frozen_balance, COALESCE(enterprise_id,0),balance_notify_threshold,balance_notify_threshold_type,total_recharged,$2::numeric
+	`, holdAmount, actualAmount, userID).Scan(&balance, &frozen, &company, &wallet.threshold, &wallet.kind, &wallet.recharged, &cost)
 	if err == nil {
-		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+		wallet.frozen = frozen
+		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen, EnterpriseAlert: wallet.alert(company, balance, cost)}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err

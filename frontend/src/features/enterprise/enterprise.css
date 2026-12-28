@@ -91,6 +91,7 @@ button.ent-row:hover .ent-link { text-decoration: underline; }
 .ent-report .ent-card { background-color: var(--card); border-color: var(--line); }
 button.ent-row:hover, a.ent-row:hover { background-color: rgb(var(--p500) / .05); }
 .ent-filters .input, .ent-filters .btn { height: 2.5rem; }
+.enterprise-page select.input, .ent-filters select.input { min-height: 2.5rem; padding-block: 0; line-height: normal; }
 .ent-card .ent-pagination { padding-inline: 0; background: transparent; }
 .ent-row.rounded-xl { padding-inline: .75rem; }
 @media (max-width: 800px) {

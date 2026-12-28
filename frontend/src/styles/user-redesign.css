@@ -562,6 +562,9 @@ html:not(.dark) .redesign .binding-row .binding-ic { background: var(--well); co
 .redesign .profile-passkey-list form { margin: 0 22px 10px 80px; }
 .redesign .profile-recharge .pager { flex-wrap: wrap; }
 .redesign .input { height: 40px; border-radius: 11px; border-color: var(--line); background: var(--card); color: var(--tx); }
+.redesign .input.enterprise-name { color: var(--bad); }
+.redesign .hero .enterprise-name { color: var(--bad); background: var(--card); }
+.redesign select.input { padding-block: 0; line-height: normal; }
 .redesign .input-label { font-size: 12.5px; color: var(--tx2); font-weight: 400; }
 .redesign .btn-sec, .redesign .btn-secondary { background: var(--card); color: var(--tx); border: 1px solid var(--line); border-radius: 11px; }
 .redesign .btn-sm { height: 30px; padding: 0 11px; border-radius: 9px; font-size: 13px; }

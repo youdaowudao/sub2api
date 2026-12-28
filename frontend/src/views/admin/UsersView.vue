@@ -1,8 +1,24 @@
 <template>
   <AppLayout>
     <TablePageLayout>
+      <template #actions>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" :class="view === 'users' ? 'btn btn-primary' : 'btn btn-secondary'" @click="setView('users')">{{ t('enterprise.usersView') }}</button>
+          <button type="button" :class="view === 'companies' ? 'btn btn-primary' : 'btn btn-secondary'" @click="setView('companies')">{{ t('enterprise.companiesView') }}</button>
+          <router-link v-if="subsitePath" class="btn btn-secondary" :to="subsitePath">{{ t('enterprise.subsitesView') }}</router-link>
+          <button v-else type="button" class="btn btn-secondary" disabled :title="t('enterprise.subsitesPending')">{{ t('enterprise.subsitesView') }}</button>
+          <template v-if="company">
+            <button type="button" class="btn btn-secondary" @click="setView('companies')">{{ t('enterprise.backToCompanies') }}</button>
+            <strong><span class="enterprise-name">{{ company.enterprise_name }}</span> · {{ t('enterprise.members') }}</strong>
+          </template>
+        </div>
+      </template>
       <!-- Single Row: Search, Filters, and Actions -->
       <template #filters>
+        <div v-if="companyList" class="flex flex-wrap items-center gap-3">
+          <input v-model="searchQuery" type="text" class="input w-full sm:w-80" :placeholder="t('enterprise.companySearch')" @input="handleSearch" />
+        </div>
+        <template v-else>
         <div class="flex flex-wrap items-center gap-3">
           <!-- Left: Search + Active Filters -->
           <div class="flex min-w-0 max-w-full flex-1 basis-full flex-wrap items-center gap-3 md:basis-0">
@@ -16,7 +32,7 @@
               <input
                 v-model="searchQuery"
                 type="text"
-                :placeholder="t('admin.users.searchUsers')"
+                :placeholder="t('admin.users.searchUsersOrCompany')"
                 class="input pl-10"
                 @input="handleSearch"
               />
@@ -276,11 +292,33 @@
             </button>
           </div>
         </div>
+        </template>
       </template>
 
       <!-- Users Table -->
       <template #table>
-        <DataTable admin-layout-key="users"
+        <DataTable v-if="companyList" :columns="companyColumns" :data="users" :loading="loading" row-key="id">
+          <template #cell-enterprise_name="{ row }">
+            <button class="enterprise-name text-left font-medium hover:underline" @click="setView('companies', row)">{{ row.enterprise_name }}</button>
+            <span class="ml-2 text-xs text-gray-500">#{{ row.id }}</span>
+            <p v-if="row.enterprise_short_name" class="text-xs text-gray-500 dark:text-dark-300">
+              {{ t('enterprise.shortName') }} <span class="enterprise-name">{{ row.enterprise_short_name }}</span>
+            </p>
+          </template>
+          <template #cell-company_info="{ row }">{{ row.company_info?.members ?? '—' }}</template>
+          <template #cell-status="{ row }">
+            {{ t(row.company_info?.disabled ? 'enterprise.companySuspended' : 'common.active') }}
+            <p v-if="row.company_info?.owner_api_disabled" class="text-sm text-amber-600">{{ t('enterprise.ownerRestricted') }}</p>
+          </template>
+          <template #cell-actions="{ row }">
+            <div class="flex flex-wrap gap-2">
+              <button class="btn btn-sm btn-secondary" @click="setView('companies', row)">{{ t('enterprise.members') }}</button>
+              <button class="btn btn-sm btn-secondary" @click="enterpriseUser = row">{{ t('enterprise.controls') }}</button>
+              <button class="btn btn-sm btn-primary" @click="handleDeposit(row)">{{ t('enterprise.topup') }}</button>
+            </div>
+          </template>
+        </DataTable>
+        <DataTable v-else admin-layout-key="users"
           ref="userTableRef"
           :columns="columns"
           :data="users"
@@ -298,7 +336,7 @@
           @sort="handleSort"
           @update:selected-keys="handleSelectedKeysUpdate"
         >
-          <template #cell-email="{ value }">
+          <template #cell-email="{ value, row }">
             <div class="flex items-center gap-2">
               <div
                 class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 dark:bg-primary-900/30"
@@ -307,7 +345,18 @@
                   {{ value.charAt(0).toUpperCase() }}
                 </span>
               </div>
-              <span class="admin-wrap-text min-w-0 [overflow-wrap:anywhere] font-medium text-gray-900 dark:text-white" :title="value">{{ value }}</span>
+              <div class="min-w-0">
+                <span class="admin-wrap-text min-w-0 [overflow-wrap:anywhere] font-medium text-gray-900 dark:text-white" :title="value">{{ value }}</span>
+                <p v-if="row.enterprise_role" class="whitespace-normal text-xs text-gray-500 dark:text-dark-300 [overflow-wrap:anywhere]">
+                  <span v-if="row.enterprise_name" class="enterprise-name">{{ row.enterprise_name }}</span>
+                  <span v-else>#{{ row.enterprise_id }}</span> · {{ t('enterprise.' + row.enterprise_role) }}
+                </p>
+                <p v-else-if="row.enterprise_name" class="whitespace-normal text-xs text-gray-500 dark:text-dark-300 [overflow-wrap:anywhere]">
+                  <i18n-t keypath="enterprise.formerCompany" scope="global">
+                    <template #name><span class="enterprise-name">{{ row.enterprise_name }}</span></template>
+                  </i18n-t>
+                </p>
+              </div>
             </div>
           </template>
 
@@ -360,7 +409,7 @@
                 class="group/ex inline-flex cursor-pointer items-center gap-1 whitespace-nowrap text-xs"
                 @pointerenter="showGroupTooltip(row, 'exclusive', $event)"
                 @pointerleave="hideGroupTooltip"
-                @click.stop="toggleExpandedGroup(row, $event)"
+                @click="toggleExpandedGroup(row, $event)"
               >
                 <Icon name="shield" size="xs" class="h-3.5 w-3.5 text-purple-500 dark:text-purple-400" />
                 <span class="font-medium text-purple-600 dark:text-purple-400">{{ getUserGroups(row).exclusive.length }}</span>
@@ -369,7 +418,9 @@
               <!-- 公开分组行 -->
               <span
                 v-if="getUserGroups(row).publicGroups.length > 0"
-                class="group/pub inline-flex cursor-default items-center gap-1 whitespace-nowrap text-xs"
+                class="group/pub inline-flex items-center gap-1 whitespace-nowrap text-xs"
+                :class="isCompanyStaff(row) ? 'cursor-pointer' : 'cursor-default'"
+                @click="isCompanyStaff(row) && toggleExpandedGroup(row, $event)"
                 @pointerenter="showGroupTooltip(row, 'publicGroups', $event)"
                 @pointerleave="hideGroupTooltip"
               >
@@ -610,8 +661,14 @@
                 <Icon name="edit" size="sm" />
                 <span class="text-xs">{{ t('enterprise.controls') }}</span>
               </button>
+              <button v-if="!row.enterprise_id && !row.enterprise_name && row.role === 'user' && row.status === 'active'"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-dark-700"
+                @click="transferUser = row">
+                <Icon name="user" size="sm" />
+                <span class="whitespace-nowrap text-xs">{{ t('enterprise.transferMember') }}</span>
+              </button>
               <button
-                v-else-if="row.role !== 'admin'"
+                v-if="row.role !== 'admin' && row.enterprise_role !== 'owner'"
                 @click="handleToggleStatus(row)"
                 :class="[
                   'flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors',
@@ -673,18 +730,24 @@
 
     <Teleport to="body">
       <div
-        v-if="groupReplaceMenu"
-        :key="groupReplaceMenu.user.id"
+        v-if="groupMenu"
+        :key="groupMenu.user.id"
         ref="groupMenuElement"
         class="user-group-replace-menu fixed z-50 w-max min-w-[min(160px,calc(100vw-16px))] max-w-[min(600px,calc(100vw-16px))] overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 text-xs shadow-xl dark:border-dark-600 dark:bg-dark-700"
         :style="groupMenuStyle ?? hiddenGroupPanelStyle"
         @click.stop="closeExpandedGroup"
       >
         <div class="border-b border-gray-100 px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-gray-400 dark:border-dark-600">
-          {{ t('admin.users.clickToReplace') }}
+          {{ t(groupMenu.readOnly ? 'enterprise.groupScope' : 'admin.users.clickToReplace') }}
         </div>
-        <div
-          v-for="group in groupReplaceMenu.groups"
+        <template v-if="groupMenu.readOnly">
+          <div v-for="group in groupMenu.groups" :key="group.id"
+            class="px-3 py-2 text-gray-700 dark:text-dark-200 [overflow-wrap:anywhere]">
+            {{ group.name }}
+          </div>
+        </template>
+        <div v-else
+          v-for="group in groupMenu.groups"
           :key="group.id"
           class="flex cursor-pointer items-center gap-2 px-3 py-2 text-gray-700 transition-colors hover:bg-primary-50 hover:text-primary-600 dark:text-dark-200 dark:hover:bg-primary-900/30 dark:hover:text-primary-400"
           @click.stop="openGroupReplace(group)"
@@ -709,7 +772,7 @@
           <span v-for="group in activeGroupTooltip.groups" :key="group.id" class="shrink-0">{{ group.name }}</span>
         </div>
         <p v-if="groupTooltipOverflow" class="whitespace-normal [overflow-wrap:anywhere]">
-          {{ t('admin.users.groupNamesOverflow') }}
+          {{ t(isCompanyStaff(activeGroupTooltip.user) ? 'admin.users.companyGroupNamesOverflow' : 'admin.users.groupNamesOverflow') }}
         </p>
         <div
           v-if="groupTooltipLayout?.arrow"
@@ -792,7 +855,7 @@
               <div v-if="user.role !== 'admin'" class="my-1 border-t border-gray-100 dark:border-dark-700"></div>
 
               <button
-                v-if="user.role === 'user'"
+                v-if="user.role === 'user' && !user.enterprise_id"
                 data-test="manage-user-inviter"
                 type="button"
                 @click="inviterUser = user; closeActionMenu()"
@@ -804,7 +867,7 @@
 
               <!-- Delete (not for admin) -->
               <button
-                v-if="user.role !== 'admin' && user.enterprise_role !== 'owner'"
+                v-if="user.role !== 'admin' && user.enterprise_role !== 'owner' && (user.enterprise_role || !user.enterprise_name)"
                 @click="handleDelete(user); closeActionMenu()"
                 class="flex w-full items-center gap-2 px-4 py-2 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20"
               >
@@ -832,7 +895,10 @@
     <UserInviterModal v-if="inviterUser" :key="inviterUser.id" :user="inviterUser" @close="inviterUser = null" />
     <ConfirmDialog v-if="siteBanTarget" :show="true" :title="t('enterprise.suspended')" :message="t('enterprise.siteBanHint')"
       :confirm-text="t('admin.users.disable')" danger @confirm="handleToggleStatus(siteBanTarget, true)" @cancel="siteBanTarget = null" />
-    <EnterpriseControls v-if="enterpriseUser" :user-id="enterpriseUser.id" @close="enterpriseUser = null" />
+    <EnterpriseControls v-if="enterpriseUser" :user-id="enterpriseUser.id" @close="enterpriseUser = null" @saved="loadUsers" />
+    <BaseDialog v-if="transferUser" :show="true" :title="t('enterprise.transferTitle')" @close="transferUser = null">
+      <EnterpriseTransfer :user-id="transferUser.id" :email="transferUser.email" @saved="transferUser = null; loadUsers()" />
+    </BaseDialog>
     <UserEditModal :show="showEditModal" :user="editingUser" @close="closeEditModal" @success="loadUsers" />
     <BulkEditUserModal
       :show="showBulkEditModal"
@@ -863,7 +929,7 @@ import { getFloatingPanelPosition, getTooltipPosition } from '@/utils/floatingPa
 
 import { ref, shallowRef, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useTableSelection } from '@/composables/useTableSelection'
@@ -872,6 +938,18 @@ import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
 const route = useRoute()
+const router = useRouter()
+const subsitePath = computed(() => router?.getRoutes?.().find(r => r.path === '/admin/subsites')?.path)
+const view = ref<'users' | 'companies'>('users')
+const company = ref<AdminUser>()
+const companyList = computed(() => view.value === 'companies' && !company.value)
+const companyColumns = computed<Column[]>(() => [
+  { key: 'enterprise_name', label: t('enterprise.company') },
+  { key: 'email', label: t('enterprise.owner') },
+  { key: 'company_info', label: t('enterprise.memberCount') },
+  { key: 'status', label: t('enterprise.status') },
+  { key: 'actions', label: t('admin.users.columns.actions') },
+])
 import { adminAPI } from '@/api/admin'
 import type { AdminUser, AdminGroupOption, UserAttributeDefinition } from '@/types'
 import type { BatchUserUsageStats } from '@/api/admin/dashboard'
@@ -880,6 +958,8 @@ import type { Column } from '@/components/common/types'
 import type { SelectOption } from '@/components/common/Select.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import EnterpriseControls from '@/features/enterprise/EnterpriseControls.vue'
+import EnterpriseTransfer from '@/features/enterprise/EnterpriseTransfer.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -1165,19 +1245,22 @@ const loadAllGroupsForApiKeyFilter = () => {
   }).finally(() => { loadAllGroupsForApiKeyFilterPending = undefined; keyGroupsLoading.value = false })
   return loadAllGroupsForApiKeyFilterPending
 }
-// Resolve user's accessible groups: exclusive groups first, then public groups
+const isCompanyStaff = (user: AdminUser) => user.enterprise_role === 'admin' || user.enterprise_role === 'member'
+
 const getUserGroups = (user: AdminUser) => {
   const exclusive: AdminGroupOption[] = []
   const publicGroups: AdminGroupOption[] = []
+  const staff = isCompanyStaff(user)
+  const access = staff ? user.enterprise_group_access : undefined
+  if (staff && !access) return { exclusive, publicGroups }
+  const grants = access ? access.company_groups : user.allowed_groups
+  const restricted = access ? access.restricted : user.restrict_public_groups
   for (const g of displayAllGroups.value) {
     if (g.status !== 'active' || g.subscription_type !== 'standard') continue
-    if (g.is_exclusive) {
-      if (user.allowed_groups?.includes(g.id)) {
-        exclusive.push(g)
-      }
-    } else {
-      publicGroups.push(g)
-    }
+    if (access?.member_groups && !access.member_groups.includes(g.id)) continue
+    if ((g.is_exclusive || restricted) && !grants?.includes(g.id)) continue
+    if (g.is_exclusive) exclusive.push(g)
+    else publicGroups.push(g)
   }
   return { exclusive, publicGroups }
 }
@@ -1418,6 +1501,7 @@ const showApiKeysModal = ref(false)
 const showAttributesModal = ref(false)
 const showPlatformQuotaModal = ref(false)
 const enterpriseUser = ref<AdminUser | null>(null)
+const transferUser = ref<AdminUser | null>(null)
 const siteBanTarget = ref<AdminUser | null>(null)
 const editingUser = ref<AdminUser | null>(null)
 const deletingUser = ref<AdminUser | null>(null)
@@ -1615,7 +1699,7 @@ const handleClickOutside = (event: MouseEvent) => {
 const showAllowedGroupsModal = ref(false)
 const allowedGroupsUser = ref<AdminUser | null>(null)
 const listedGroupsForUser = computed(() => {
-  if (!showAllowedGroupsModal.value || !allowedGroupsUser.value) return undefined
+  if (!showAllowedGroupsModal.value || !allowedGroupsUser.value || isCompanyStaff(allowedGroupsUser.value)) return undefined
   const { exclusive, publicGroups } = getUserGroups(allowedGroupsUser.value)
   return [...exclusive, ...publicGroups]
 })
@@ -1640,16 +1724,18 @@ let groupLayoutFrame: number | null = null
 
 const activeGroupTooltip = computed(() => {
   const hover = groupHover.value
-  if (!hover || (hover.kind === 'exclusive' && expandedGroup.value?.user.id === hover.user.id)) return null
+  if (!hover || expandedGroup.value?.user.id === hover.user.id) return null
   const groups = getUserGroups(hover.user)[hover.kind]
   return groups.length ? { ...hover, groups } : null
 })
 
-const groupReplaceMenu = computed(() => {
+const groupMenu = computed(() => {
   const anchor = expandedGroup.value
   if (!anchor) return null
-  const groups = getUserGroups(anchor.user).exclusive
-  return groups.length ? { ...anchor, groups } : null
+  const { exclusive, publicGroups } = getUserGroups(anchor.user)
+  const readOnly = isCompanyStaff(anchor.user)
+  const groups = readOnly ? [...exclusive, ...publicGroups] : exclusive
+  return groups.length ? { ...anchor, groups, readOnly } : null
 })
 
 const closeGroupTooltip = () => {
@@ -1675,6 +1761,7 @@ const closeExpandedGroup = () => {
 }
 
 const toggleExpandedGroup = (user: AdminUser, event: MouseEvent) => {
+  event.stopPropagation()
   if (expandedGroup.value?.user.id === user.id) {
     closeExpandedGroup()
   } else if (event.currentTarget instanceof HTMLElement) {
@@ -1744,7 +1831,7 @@ const updateGroupTooltipLayout = () => {
 }
 
 const updateGroupMenuLayout = () => {
-  const active = groupReplaceMenu.value
+  const active = groupMenu.value
   const menu = groupMenuElement.value
   if (!active || !menu) {
     if (expandedGroup.value && !active) closeExpandedGroup()
@@ -1788,7 +1875,7 @@ const scheduleGroupPanelLayout = () => {
   })
 }
 
-watch([activeGroupTooltip, groupReplaceMenu, groupTooltipOverflow], updateGroupPanels, { flush: 'post' })
+watch([activeGroupTooltip, groupMenu, groupTooltipOverflow], updateGroupPanels, { flush: 'post' })
 watch([loading, hasVisibleGroupsColumn], ([isLoading, showsGroups]) => {
   if (!isLoading && showsGroups) return
   closeGroupTooltip()
@@ -1838,6 +1925,7 @@ const loadUsers = async () => {
   abortController = currentAbortController
   const { signal } = currentAbortController
   const requestedSort = { ...requestedUserSort.value }
+  const listing = companyList.value
   userSortFailed.value = false
   loading.value = true
   try {
@@ -1853,16 +1941,19 @@ const loadUsers = async () => {
       pagination.page,
       pagination.page_size,
       {
-        role: filters.role as any,
-        status: filters.status as any,
+        role: listing ? undefined : filters.role as any,
+        status: listing ? undefined : filters.status as any,
+        company_list: listing || undefined,
+        company_id: company.value?.id,
         search: searchQuery.value || undefined,
-        group_name: filters.group || undefined,
-        api_key_group_id: filters.apiKeyGroup ?? undefined,
-        attributes: Object.keys(attrFilters).length > 0 ? attrFilters : undefined,
+        search_company: true,
+        group_name: listing ? undefined : filters.group || undefined,
+        api_key_group_id: listing ? undefined : filters.apiKeyGroup ?? undefined,
+        attributes: !listing && Object.keys(attrFilters).length > 0 ? attrFilters : undefined,
         // 始终请求 subscriptions：列隐藏时仍需用于 UserPlatformQuotaModal 的 active-subscription 警示 banner
-        include_subscriptions: true,
-        sort_by: requestedSort.metric ? `${requestedSort.key}_${requestedSort.metric}` : requestedSort.key,
-        sort_order: requestedSort.order
+        include_subscriptions: !listing,
+        sort_by: listing ? 'created_at' : requestedSort.metric ? `${requestedSort.key}_${requestedSort.metric}` : requestedSort.key,
+        sort_order: listing ? 'desc' : requestedSort.order
       },
       { signal }
     )
@@ -1878,7 +1969,7 @@ const loadUsers = async () => {
     platformQuotaStats.value = {}
 
     // Defer heavy secondary data so table can render first.
-    if (response.items.length > 0) {
+    if (!listing && response.items.length > 0) {
       const userIds = response.items.map((u) => u.id)
       const seq = ++secondaryDataSeq
       window.setTimeout(() => {
@@ -1908,6 +1999,24 @@ const handleBulkLimitsSuccess = async () => {
 }
 
 let searchTimeout: ReturnType<typeof setTimeout>
+let companyPosition = { page: 1, search: '' }
+function setView(next: 'users' | 'companies', selected?: AdminUser) {
+  if (next === view.value && selected?.id === company.value?.id) return
+  clearTimeout(searchTimeout)
+  clearSelection()
+  if (companyList.value) companyPosition = { page: pagination.page, search: searchQuery.value }
+  const returning = next === 'companies' && !selected && !!company.value
+  view.value = next
+  company.value = selected
+  searchQuery.value = returning ? companyPosition.search : ''
+  pagination.page = returning ? companyPosition.page : 1
+  if (selected) {
+    Object.assign(filters, { role: '', status: '', group: '', apiKeyGroup: null })
+    for (const key of Object.keys(activeAttributeFilters)) delete activeAttributeFilters[Number(key)]
+  }
+  users.value = []
+  void loadUsers()
+}
 const handleSearch = () => {
   clearTimeout(searchTimeout)
   searchTimeout = setTimeout(() => {
@@ -2050,7 +2159,7 @@ const closeAllowedGroupsModal = () => {
 
 const openGroupReplace = (group: { id: number; name: string }) => {
   const user = expandedGroup.value?.user
-  if (!user) return
+  if (!user || isCompanyStaff(user)) return
   closeExpandedGroup()
   groupReplaceUser.value = user
   groupReplaceOldGroup.value = group

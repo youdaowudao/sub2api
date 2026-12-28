@@ -1,17 +1,23 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatQuotaAmount, remainingQuota } from './quota'
 import { useAuthStore } from '@/stores/auth'
+import { useAppStore } from '@/stores/app'
+import { canRechargeBalance } from '@/utils/balanceRecharge'
 import { enterprise, type Summary } from './api'
+import { enterprisePermissions } from './permissions'
 import UBadge from './ui/UBadge.vue'
 import EnterpriseNotices from './EnterpriseNotices.vue'
 import UButton from './ui/UButton.vue'
 
 defineProps<{ compact?: boolean }>()
+const emit = defineEmits<{ company: [string] }>()
 
 const { t } = useI18n()
 const auth = useAuthStore()
+const app = useAppStore()
+const canRecharge = computed(() => !auth.isSimpleMode && canRechargeBalance(app.cachedPublicSettings))
 const info = ref<Summary>()
 const failed = ref(false)
 const money = (amount: number | null) => amount == null ? t('enterprise.unlimited') : formatQuotaAmount(amount)
@@ -24,20 +30,30 @@ const quotas = computed(() => {
   const self = info.value?.self
   if (!self) return []
   return [
-    { label: t('enterprise.totalLimit'), amount: money(self.total_limit), details: quotaDetails(self.total_limit, self.total_used, self.held) },
+    { label: t(self.monthly_reset === false ? 'enterprise.totalLimit' : 'enterprise.monthlyQuotaLimit'), amount: money(self.total_limit), details: quotaDetails(self.total_limit, self.total_used, self.held) },
     { label: t('enterprise.dailyLimit'), amount: money(self.daily_limit), details: quotaDetails(self.daily_limit, self.daily_used, self.held) },
   ]
 })
 let generation = 0
+onBeforeUnmount(() => { generation++ })
 async function load() {
   const current = ++generation
   info.value = undefined
+  emit('company', '')
   failed.value = false
   if (!auth.user?.enterprise_id) return
+  const account = auth.user.id
   try {
     const data = await enterprise.summary()
-    if (current !== generation) return
+    if (current !== generation || account !== auth.user?.id) return
     info.value = data
+    auth.user.enterprise_name = data.name
+    auth.user.enterprise_short_name = data.short_name
+    if (data.self.role !== 'owner') {
+      const { daily_limit, daily_used, held } = data.self
+      auth.user.enterprise_daily = { daily_limit, daily_used, held: held ?? 0 }
+    }
+    emit('company', data.name)
   } catch {
     if (current === generation) failed.value = true
   }
@@ -50,7 +66,7 @@ watch([() => auth.user?.id, () => auth.user?.enterprise_id, () => auth.user?.ent
     <template v-if="compact && info && info.self.role !== 'owner'">
       <div class="hero-l flex-wrap">
         <span class="font-medium">{{ t('enterprise.quota') }}</span>
-        <span class="[overflow-wrap:anywhere]">{{ info.name }}</span>
+        <span class="enterprise-name rounded-md px-1.5 py-0.5 font-semibold">{{ info.short_name || info.name }}</span>
       </div>
       <p v-if="info.self.held" class="text-xs">{{ t('enterprise.held') }} {{ money(info.self.held) }}</p>
       <div class="grid grid-cols-2 gap-3 text-sm">
@@ -62,18 +78,19 @@ watch([() => auth.user?.id, () => auth.user?.enterprise_id, () => auth.user?.ent
           </div>
         </div>
       </div>
-      <div class="hero-acts items-center justify-between text-sm">
+      <div class="hero-acts flex-wrap items-center justify-between gap-2 text-sm">
         <span>{{ t('enterprise.effectiveConcurrency') }} {{ info.self.effective }}</span>
-        <router-link v-if="info.self.role === 'admin'" to="/enterprise" class="btn btn-o btn-sm">{{ t('enterprise.manage') }}</router-link>
+        <router-link v-if="canRecharge" to="/purchase" class="btn btn-w btn-sm">{{ t('dashboard.quickStart.step2') }}</router-link>
+        <router-link v-if="enterprisePermissions(info.self.role).manageCompany" to="/enterprise" class="btn btn-o btn-sm">{{ t('enterprise.manage') }}</router-link>
         <router-link v-else to="/usage" class="btn btn-o btn-sm">{{ t('enterprise.selfUsage') }}</router-link>
       </div>
     </template>
     <div v-else-if="info" class="space-y-4">
       <div class="flex flex-wrap items-center gap-3">
-        <h2 class="[overflow-wrap:anywhere] text-lg font-semibold text-gray-900 dark:text-white">{{ info.name }}</h2>
+        <h2 class="enterprise-name text-lg font-semibold">{{ info.short_name || info.name }}</h2>
         <UBadge :label="t('enterprise.' + info.self.role)" />
         <span v-if="info.self.role === 'owner'" class="text-sm">{{ t('enterprise.effectiveConcurrency') }} {{ info.self.effective }}</span>
-        <UButton v-if="info.self.role !== 'member'" class="ml-auto" to="/enterprise" :label="t('enterprise.manage')" />
+        <UButton v-if="enterprisePermissions(info.self.role).manageCompany" class="ml-auto" to="/enterprise" :label="t('enterprise.manage')" />
       </div>
       <!-- 公司停用、本人受限和登录验证待补设的提示位 -->
       <EnterpriseNotices :status="info" />

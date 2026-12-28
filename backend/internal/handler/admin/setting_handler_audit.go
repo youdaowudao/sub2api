@@ -375,6 +375,27 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.QuickImportTextModelID != after.QuickImportTextModelID {
 		changed = append(changed, service.SettingKeyQuickImportTextModelID)
 	}
+	if before.EnterpriseConcurrency != after.EnterpriseConcurrency {
+		changed = append(changed, "enterprise_concurrency")
+	}
+	if before.EnterpriseMemberConcurrency != after.EnterpriseMemberConcurrency {
+		changed = append(changed, "enterprise_member_concurrency")
+	}
+	if before.EnterpriseMemberDailyLimit != after.EnterpriseMemberDailyLimit {
+		changed = append(changed, "enterprise_member_daily_limit")
+	}
+	if before.EnterpriseMemberTotalLimit != after.EnterpriseMemberTotalLimit {
+		changed = append(changed, "enterprise_member_total_limit")
+	}
+	if before.EnterpriseTransferPersonalLimit != after.EnterpriseTransferPersonalLimit {
+		changed = append(changed, "enterprise_transfer_personal_limit")
+	}
+	if before.EnterpriseTransferCompanyLimit != after.EnterpriseTransferCompanyLimit {
+		changed = append(changed, "enterprise_transfer_company_limit")
+	}
+	if before.EnterpriseBilling != after.EnterpriseBilling {
+		changed = append(changed, "enterprise_billing")
+	}
 	if before.DefaultConcurrency != after.DefaultConcurrency {
 		changed = append(changed, "default_concurrency")
 	}

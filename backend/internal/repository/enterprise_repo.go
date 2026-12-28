@@ -55,41 +55,152 @@ func (r *userRepository) enterpriseWrite(ctx context.Context, query string, args
 	return nil
 }
 
-func (r *userRepository) OpenEnterprise(ctx context.Context, id int64, name, password string) error {
-	raw, err := r.enterpriseRow(ctx, `SELECT password_hash FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL AND enterprise_id IS NULL`, id)
-	hash := string(raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return service.ErrEnterpriseForbidden
+// Reopening keeps the original company, including its name, settings and
+// opening date. Only the intervening time spent as an individual is excluded.
+func (r *userRepository) OpenEnterprise(ctx context.Context, id int64, name, password, shortName string) (service.EnterpriseOpening, error) {
+	var opening service.EnterpriseOpening
+	verified := service.VerifiedEnterpriseSwitch(ctx, id)
+	var hash string
+	var err error
+	if verified != nil {
+		hash = verified.PasswordHash
+	} else {
+		raw, err := r.enterpriseRow(ctx, `SELECT password_hash FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL AND enterprise_id IS NULL`, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return opening, service.ErrEnterpriseForbidden
+		}
+		if err != nil {
+			return opening, err
+		}
+		hash = string(raw)
+		if hash == "" {
+			return opening, service.ErrEnterpriseNoPassword
+		}
+		if !(&service.User{PasswordHash: hash}).CheckPassword(password) {
+			return opening, service.ErrEnterprisePassword
+		}
 	}
-	if err != nil {
-		return err
-	}
-	if hash == "" {
-		return service.ErrEnterpriseNoPassword
-	}
-	if !(&service.User{PasswordHash: hash}).CheckPassword(password) {
-		return service.ErrEnterprisePassword
-	}
-	return r.WithUserProfileIdentityTx(ctx, func(tx context.Context) error {
-		if err := r.enterpriseWrite(tx, `INSERT INTO enterprises(owner_id,name) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, name); err != nil {
-			// A simultaneous conversion may already have established this company.
-			if errors.Is(err, service.ErrEnterpriseForbidden) {
-				return nil
-			}
+	err = r.WithUserProfileIdentityTx(ctx, func(tx context.Context) error {
+		err := r.enterpriseRead(tx, &opening, `INSERT INTO enterprises(owner_id,name,concurrency_limit,member_concurrency,personal_notify_enabled,short_name)
+ SELECT u.id,$2,COALESCE((SELECT value::int FROM settings WHERE key='enterprise_concurrency' AND value ~ '^[1-9][0-9]*$'),500),
+ COALESCE((SELECT value::int FROM settings WHERE key='enterprise_member_concurrency' AND value ~ '^[1-9][0-9]*$'),50),
+ u.balance_notify_enabled,NULLIF($3,'') FROM users u WHERE u.id=$1 AND u.enterprise_id IS NULL AND u.deleted_at IS NULL
+ ON CONFLICT(owner_id) DO UPDATE SET
+ personal_periods=enterprises.personal_periods-tstzmultirange(tstzrange(clock_timestamp(),NULL)),
+ personal_notify_enabled=EXCLUDED.personal_notify_enabled
+ WHERE upper_inf(enterprises.personal_periods)
+ RETURNING jsonb_build_object('name',name,'short_name',short_name,'login_required',login_required,'balance_notify_enabled',company_notify_enabled)`, id, name, strings.TrimSpace(shortName))
+		if err != nil {
 			return err
 		}
-		return r.enterpriseWrite(tx, `UPDATE users SET enterprise_id=id,enterprise_role='owner',updated_at=now()
-   WHERE id=$1 AND enterprise_id IS NULL AND password_hash=$2 AND status='active' AND deleted_at IS NULL`, id, hash)
+		if verified != nil && opening.LoginRequired != verified.EnterpriseLoginRequired {
+			return service.ErrEnterpriseVerificationExpired
+		}
+		// A personal login must not bypass an existing company login policy.
+		return r.enterpriseWrite(tx, `UPDATE users SET enterprise_id=id,enterprise_role='owner',balance_notify_enabled=$4,
+ token_version=token_version+CASE WHEN $3 THEN 1 ELSE 0 END,updated_at=now()
+ WHERE id=$1 AND enterprise_id IS NULL AND password_hash=$2 AND status='active' AND deleted_at IS NULL
+ AND ($5::bigint IS NULL OR (token_version=$5 AND totp_enabled=$6))`, id, hash, opening.LoginRequired, opening.NotifyEnabled,
+			switchVersion(verified), verified != nil && verified.TotpEnabled)
 	})
+	return opening, err
 }
 
-func (r *userRepository) RenameEnterprise(ctx context.Context, actor service.EnterpriseIdentity, name string) error {
+func switchVersion(user *service.User) any {
+	if user == nil {
+		return nil
+	}
+	return user.TokenVersion
+}
+
+func (r *userRepository) RestorePersonal(ctx context.Context, id int64) (bool, error) {
+	var notify bool
+	verified := service.VerifiedEnterpriseSwitch(ctx, id)
+	var hash, policy, totp, version any
+	if verified != nil {
+		hash, policy, totp, version = verified.PasswordHash, verified.EnterpriseLoginRequired, verified.TotpEnabled, verified.TokenVersion
+	}
+	err := r.withEnterpriseLock(ctx, id, func(tx context.Context) error {
+		// Recheck after taking the company lock. Registration, invoice submission
+		// and bank registration all take a conflicting lock on this same row.
+		var state struct {
+			Restricted bool   `json:"restricted"`
+			Members    bool   `json:"members"`
+			Pending    string `json:"pending"`
+			Notify     bool   `json:"notify"`
+		}
+		err := r.enterpriseRead(tx, &state, `SELECT jsonb_build_object(
+ 'restricted',e.company_disabled OR e.owner_api_disabled,
+ 'members',EXISTS(SELECT 1 FROM users m WHERE m.enterprise_id=e.owner_id AND m.id<>e.owner_id AND m.deleted_at IS NULL),
+ 'pending',(SELECT i.source FROM enterprise_invoices i WHERE i.company_id=e.owner_id AND i.status='pending'
+            ORDER BY (i.source='bank') DESC LIMIT 1),
+ 'notify',COALESCE(e.personal_notify_enabled,u.balance_notify_enabled))
+ FROM enterprises e JOIN users u ON u.id=e.owner_id
+ WHERE e.owner_id=$1 AND u.enterprise_id=u.id AND u.enterprise_role='owner'
+ AND u.status='active' AND u.deleted_at IS NULL AND NOT upper_inf(e.personal_periods)
+ AND ($2::text IS NULL OR (u.password_hash=$2 AND e.login_required=$3 AND u.totp_enabled=$4 AND u.token_version=$5))
+ FOR UPDATE OF u`, id, hash, policy, totp, version)
+		if errors.Is(err, service.ErrEnterpriseForbidden) && verified != nil {
+			return service.ErrEnterpriseVerificationExpired
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case state.Restricted:
+			return service.ErrEnterpriseRestricted
+		case state.Members:
+			return service.ErrEnterpriseHasMembers
+		case state.Pending == "bank":
+			return service.ErrEnterprisePendingBank
+		case state.Pending != "":
+			return service.ErrEnterprisePendingInvoice
+		}
+		notify = state.Notify
+		if err := r.enterpriseWrite(tx, `UPDATE enterprises e SET personal_periods=
+ e.personal_periods+tstzmultirange(tstzrange(clock_timestamp(),NULL)),company_notify_enabled=u.balance_notify_enabled
+ FROM users u WHERE e.owner_id=$1 AND u.id=e.owner_id`, id); err != nil {
+			return err
+		}
+		// Migration 285 only enqueues a change to a non-null enterprise ID.
+		if err := r.enterpriseWrite(tx, `WITH switched AS (
+ UPDATE users SET enterprise_id=NULL,enterprise_role=NULL,balance_notify_enabled=$2,updated_at=now()
+ WHERE id=$1 AND enterprise_id=id AND enterprise_role='owner' RETURNING id
+ ), invalidated AS (
+ INSERT INTO auth_cache_invalidation_outbox(cache_key)
+ SELECT encode(sha256(convert_to(k.key,'UTF8')),'hex') FROM switched s JOIN api_keys k ON k.user_id=s.id
+ WHERE k.deleted_at IS NULL AND k.key<>''
+ )
+ SELECT id FROM switched`, id, notify); err != nil {
+			return err
+		}
+		exec, err := r.userProfileIdentitySQL(tx)
+		if err != nil {
+			return err
+		}
+		_, err = exec.ExecContext(tx, `UPDATE enterprise_invitations SET revoked_at=clock_timestamp()
+ WHERE enterprise_id=$1 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND used<max_uses`, id)
+		return err
+	})
+	return notify, err
+}
+
+func (r *userRepository) RenameEnterprise(ctx context.Context, actor service.EnterpriseIdentity, name string, shortName *string) error {
+	if !actor.Manager() {
+		return service.ErrEnterpriseForbidden
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return service.ErrEnterpriseConfig
 	}
-	return r.enterpriseWrite(ctx, `UPDATE enterprises SET name=$2 WHERE owner_id=$1
- AND EXISTS (SELECT 1 FROM users WHERE id=$1 AND enterprise_id=$1 AND enterprise_role='owner' AND status='active' AND deleted_at IS NULL)`, actor.UserID, name)
+	// A name-only request from an older client retains the existing short name.
+	var updated *string
+	if shortName != nil {
+		trimmed := strings.TrimSpace(*shortName)
+		updated = &trimmed
+	}
+	return r.enterpriseWrite(ctx, `UPDATE enterprises SET name=$3,short_name=CASE WHEN $4::text IS NULL THEN short_name ELSE NULLIF($4,'') END
+ WHERE owner_id=$1 AND EXISTS (`+enterpriseManagers+`)`, actor.CompanyID, actor.UserID, name, updated)
 }
 
 // Lock just the company. At READ COMMITTED the next statement must re-read
@@ -114,6 +225,10 @@ func (r *userRepository) withEnterpriseLock(ctx context.Context, company int64, 
 const enterpriseManagers = `SELECT 1 FROM users a WHERE a.id=$2 AND a.enterprise_id=$1
  AND a.enterprise_role IN ('owner','admin') AND a.status='active' AND a.deleted_at IS NULL`
 
+// The target is an invited account. Only the owner can manage other administrators.
+const enterpriseManagesMember = enterpriseManagers + ` AND u.enterprise_role IN ('admin','member')
+ AND (a.enterprise_role='owner' OR u.enterprise_role='member')`
+
 const enterpriseAllocated = `COALESCE((
  SELECT sum(COALESCE(NULLIF(m.concurrency,0), e.member_concurrency))
  FROM users u JOIN enterprise_members m ON m.user_id=u.id
@@ -121,6 +236,12 @@ const enterpriseAllocated = `COALESCE((
  ),0)`
 
 const enterpriseRemaining = `e.concurrency_limit - ` + enterpriseAllocated
+
+// Read the site limits in the existing members and enrollment queries. The
+// effective values are copied at enrollment, never looked up on a model call.
+const siteMemberAmount = ` AND value ~ '^[0-9]{1,12}([.][0-9]{1,8})?$')`
+const siteMemberDaily = `COALESCE((SELECT value::numeric FROM settings WHERE key='` + service.SettingKeyEnterpriseMemberDailyLimit + `'` + siteMemberAmount + `,100)`
+const siteMemberTotal = `COALESCE((SELECT value::numeric FROM settings WHERE key='` + service.SettingKeyEnterpriseMemberTotalLimit + `'` + siteMemberAmount + `,3000)`
 
 const enterprisePerson = `jsonb_build_object('id',u.id,'email',u.email,'role',u.enterprise_role,
  'suspended_by_company',COALESCE(m.suspended_by_company,false),
@@ -137,12 +258,17 @@ func (r *userRepository) EnterpriseSummary(ctx context.Context, actor service.En
 	query := `WITH company AS (
  SELECT e.*, ` + enterpriseRemaining + ` AS remaining FROM enterprises e WHERE e.owner_id=$1
  )
- SELECT jsonb_build_object('name',e.name,'created_at',e.created_at,'member_default',e.member_concurrency,
+ SELECT jsonb_build_object('name',e.name,'short_name',e.short_name,'created_at',e.created_at,'member_default',e.member_concurrency,
    'company_disabled',e.company_disabled,'owner_api_disabled',u.id=e.owner_id AND e.owner_api_disabled,
    'login_required',e.login_required,
    'self',` + enterprisePerson + `) ||
    CASE WHEN u.enterprise_role IN ('owner','admin') THEN
     jsonb_build_object('owner_email',owner.email,'balance',owner.balance,'frozen',owner.frozen_balance,
+    'allocated',COALESCE((SELECT sum(GREATEST(m.total_limit-(` + enterpriseTotalUsed + `)-m.held,0))
+     FROM enterprise_members m JOIN users member ON member.id=m.user_id
+     WHERE member.enterprise_id=e.owner_id AND member.deleted_at IS NULL AND m.total_limit IS NOT NULL),0),
+    'without_limit',(SELECT count(*) FROM enterprise_members m JOIN users member ON member.id=m.user_id
+     WHERE member.enterprise_id=e.owner_id AND member.deleted_at IS NULL AND m.total_limit IS NULL),
     'concurrency_limit',e.concurrency_limit,'remaining',e.remaining,'counts',(
      SELECT jsonb_object_agg(role,n) FROM (
       SELECT enterprise_role role, count(*) n FROM users WHERE enterprise_id=e.owner_id AND deleted_at IS NULL GROUP BY enterprise_role
@@ -184,16 +310,20 @@ func (r *userRepository) EnterpriseMembers(ctx context.Context, actor service.En
 	query := `WITH company AS (
  SELECT e.*,` + enterpriseRemaining + ` AS remaining FROM enterprises e WHERE owner_id=$1 AND EXISTS (` + enterpriseManagers + `)
  ), filtered AS (
- SELECT u.id, ` + enterprisePerson + ` AS person FROM company e JOIN users u ON u.enterprise_id=e.owner_id
+ SELECT u.id, CASE u.enterprise_role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END AS rank,
+ ` + enterprisePerson + ` AS person FROM company e JOIN users u ON u.enterprise_id=e.owner_id
  LEFT JOIN enterprise_members m ON m.user_id=u.id
  WHERE u.deleted_at IS NULL AND ($3='' OR strpos(lower(u.email),lower($3))>0)
  AND ($4='' OR u.enterprise_role=$4) AND ($5='' OR u.status=$5)
  AND ($6::bigint=0 OR m.group_ids IS NULL OR $6=ANY(m.group_ids))
  )
  SELECT jsonb_build_object('name',name,'member_default',member_concurrency,'remaining',remaining,
+ 'concurrency_limit',concurrency_limit,'site_daily_limit',` + siteMemberDaily + `,'site_total_limit',` + siteMemberTotal + `,
+ 'member_defaults',jsonb_build_object('daily_limit',member_daily_limit,'total_limit',member_total_limit,
+    'monthly_reset',member_monthly_reset,'concurrency',new_member_concurrency,'group_ids',member_group_ids),
  'company_disabled',company_disabled,'owner_api_disabled',owner_id=$2 AND owner_api_disabled,
  'total',(SELECT count(*) FROM filtered),
- 'items',COALESCE((SELECT jsonb_agg(person ORDER BY id) FROM (SELECT * FROM filtered ORDER BY id LIMIT $7 OFFSET $8) p),'[]'::jsonb))
+ 'items',COALESCE((SELECT jsonb_agg(person ORDER BY rank,id) FROM (SELECT * FROM filtered ORDER BY rank,id LIMIT $7 OFFSET $8) p),'[]'::jsonb))
  FROM company`
 	var members service.EnterpriseMembers
 	err := r.enterpriseRead(ctx, &members, query, actor.CompanyID, actor.UserID, page.Email, page.Role, page.Status, page.Group, page.Size, (page.Page-1)*page.Size)
@@ -204,6 +334,48 @@ func (r *userRepository) EnterpriseMembers(ctx context.Context, actor service.En
 }
 
 const groupAllowed = `EXISTS(SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=owner.id AND ug.group_id=g.id)`
+
+func (r *userRepository) SaveEnterpriseMemberDefaults(ctx context.Context, actor service.EnterpriseIdentity, defaults service.EnterpriseMemberDefaults) error {
+	if !actor.Manager() {
+		return service.ErrEnterpriseForbidden
+	}
+	if !defaults.Valid() {
+		return service.ErrEnterpriseConfig
+	}
+	// The update locks the same company row as enrollment. Validate every
+	// explicitly selected group against the owner's current access in this write.
+	const query = `WITH saved AS (
+ UPDATE enterprises e SET member_daily_limit=$3,member_total_limit=$4,member_monthly_reset=$5,
+   new_member_concurrency=$6,member_group_ids=$7
+ WHERE e.owner_id=$1 AND NOT upper_inf(e.personal_periods) AND EXISTS (` + enterpriseManagers + `)
+   AND $6<=e.concurrency_limit
+   AND NOT EXISTS (
+     SELECT 1 FROM unnest($7::bigint[]) AS requested(id)
+     WHERE NOT EXISTS (
+       SELECT 1 FROM groups g JOIN users owner ON owner.id=e.owner_id
+       WHERE g.id=requested.id AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type<>'subscription'
+         AND ((NOT g.is_exclusive AND NOT owner.restrict_public_groups) OR ` + groupAllowed + `)))
+ RETURNING owner_id
+ ) SELECT CASE WHEN EXISTS(SELECT 1 FROM saved) THEN 'saved'
+   WHEN NOT EXISTS(` + enterpriseManagers + `) THEN 'forbidden'
+   WHEN $6>(SELECT concurrency_limit FROM enterprises WHERE owner_id=$1) THEN 'capacity'
+   ELSE 'group' END`
+	state, err := r.enterpriseRow(ctx, query, actor.CompanyID, actor.UserID, defaults.Daily, defaults.Total,
+		defaults.Monthly, defaults.Concurrency, pq.Array(defaults.Groups))
+	if err != nil {
+		return err
+	}
+	switch string(state) {
+	case "saved":
+		return nil
+	case "capacity":
+		return service.ErrEnterpriseCapacity
+	case "group":
+		return service.ErrEnterpriseGroup
+	default:
+		return service.ErrEnterpriseForbidden
+	}
+}
 
 type enterpriseGroupFact struct {
 	service.EnterpriseGroup
@@ -273,6 +445,9 @@ func (r *userRepository) enterpriseGroups(ctx context.Context, actor service.Ent
 }
 
 func (r *userRepository) SaveEnterpriseMember(ctx context.Context, actor service.EnterpriseIdentity, id int64, settings service.EnterpriseSettings, beforeCommit func(context.Context, service.EnterpriseQuotaState) error) (*service.EnterpriseSpending, error) {
+	if !actor.CanManageMember(id) {
+		return nil, service.ErrEnterpriseForbidden
+	}
 	var spending *service.EnterpriseSpending
 	err := r.withEnterpriseLock(ctx, actor.CompanyID, func(tx context.Context) error {
 		var ids []int64
@@ -294,8 +469,7 @@ func (r *userRepository) SaveEnterpriseMember(ctx context.Context, actor service
        OR ($4::numeric IS NOT NULL AND m.monthly_reset IS DISTINCT FROM COALESCE($7,true))) AS quota_changed
     FROM enterprises e JOIN users u ON u.enterprise_id=e.owner_id JOIN enterprise_members m ON m.user_id=u.id
     WHERE e.owner_id=$1 AND u.id=$3 AND u.deleted_at IS NULL
-    AND EXISTS (SELECT 1 FROM users a WHERE a.id=$2 AND a.enterprise_id=e.owner_id AND a.status='active' AND a.deleted_at IS NULL
-     AND (a.enterprise_role='owner' OR (a.enterprise_role='admin' AND u.enterprise_role='member')))
+    AND EXISTS (` + enterpriseManagesMember + `)
    ), saved AS (
     UPDATE enterprise_members m SET total_limit=$4,daily_limit=$5,concurrency=$6,
      daily_used=CASE WHEN $5::numeric IS NULL OR m.daily_limit IS NULL THEN 0 ELSE ` + enterpriseDailyUsed + ` END,
@@ -333,7 +507,7 @@ func (r *userRepository) SaveEnterpriseMember(ctx context.Context, actor service
 }
 
 func (r *userRepository) ChangeEnterpriseRole(ctx context.Context, actor service.EnterpriseIdentity, id int64, role string) error {
-	if actor.Role != service.EnterpriseOwner || actor.UserID != actor.CompanyID || id == actor.UserID || (role != service.EnterpriseAdmin && role != service.EnterpriseMember) {
+	if !actor.Owner() || !actor.CanManageMember(id) || (role != service.EnterpriseAdmin && role != service.EnterpriseMember) {
 		return service.ErrEnterpriseForbidden
 	}
 	return r.withEnterpriseLock(ctx, actor.CompanyID, func(tx context.Context) error {

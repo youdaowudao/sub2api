@@ -79,7 +79,7 @@ func (r *userRepository) EnterpriseKeyUsage(ctx context.Context, memberID, keyID
 // The employee update depends on the wallet RETURNING row. The usual
 // sufficient-balance retry can therefore never count a declined attempt.
 // Only pre-filtered, deduplicated charges enter the per-member arrays.
-func deductEnterpriseBalance(ctx context.Context, tx *sql.Tx, payerID int64, amount decimal.Decimal, members map[int64]*usageBillingAmountGroup, requireFunds bool) (decimal.Decimal, []int64, error) {
+func deductEnterpriseBalance(ctx context.Context, tx *sql.Tx, payerID int64, amount decimal.Decimal, members map[int64]*usageBillingAmountGroup, requireFunds bool) (decimal.Decimal, []int64, *service.EnterpriseChargeAlert, error) {
 	ids := make([]int64, 0, len(members))
 	costs := make([]string, 0, len(members))
 	for id, member := range members {
@@ -89,28 +89,34 @@ func deductEnterpriseBalance(ctx context.Context, tx *sql.Tx, payerID int64, amo
 		}
 	}
 	const query = `WITH costs AS (
-		SELECT cost.user_id, cost.amount
+		SELECT cost.user_id, cost.amount, actor.balance_notify_enabled, actor.balance_notify_threshold
 		FROM unnest($4::bigint[], $5::numeric[]) AS cost(user_id, amount)
 		JOIN users actor ON actor.id=cost.user_id AND actor.enterprise_id=$2
 	), paid AS (
 		UPDATE users SET balance=balance-$1, updated_at=NOW()
 		WHERE id=$2 AND deleted_at IS NULL AND (NOT $3::boolean OR balance >= $1)
 		  AND (SELECT count(*) FROM costs)=cardinality($4::bigint[])
-		RETURNING id, balance
+		RETURNING id, balance, frozen_balance, balance_notify_threshold, balance_notify_threshold_type, total_recharged
 	), charged AS (
 		UPDATE enterprise_members m SET ` + enterpriseChargeCounters + `
 		FROM paid CROSS JOIN costs cost
 		WHERE m.user_id=cost.user_id AND (m.daily_limit IS NOT NULL OR m.total_limit IS NOT NULL)
-		RETURNING m.user_id, ` + enterpriseDailyExceeded + ` OR ` + enterpriseTotalExceeded + ` AS exceeded
+		RETURNING m.user_id, ` + enterpriseDailyExceeded + ` OR ` + enterpriseTotalExceeded + ` AS exceeded, ` + memberAlertSQL + ` AS alert
 	)
-	SELECT paid.balance, ARRAY(SELECT user_id FROM charged WHERE exceeded) FROM paid`
+	SELECT paid.balance, ARRAY(SELECT user_id FROM charged WHERE exceeded),
+ paid.frozen_balance,paid.balance_notify_threshold,paid.balance_notify_threshold_type,paid.total_recharged,
+ (SELECT jsonb_agg(alert) FROM charged WHERE alert IS NOT NULL) FROM paid`
 	var balance decimal.Decimal
 	var exhausted pq.Int64Array
-	err := tx.QueryRowContext(ctx, query, amount, payerID, requireFunds, pq.Array(ids), pq.Array(costs)).Scan(&balance, &exhausted)
+	var wallet enterpriseAlertWallet
+	err := tx.QueryRowContext(ctx, query, amount, payerID, requireFunds, pq.Array(ids), pq.Array(costs)).Scan(&balance, &exhausted, &wallet.frozen, &wallet.threshold, &wallet.kind, &wallet.recharged, &wallet.members)
 	if errors.Is(err, sql.ErrNoRows) && !requireFunds {
-		return decimal.Zero, nil, service.ErrUserNotFound
+		return decimal.Zero, nil, nil, service.ErrUserNotFound
 	}
-	return balance, exhausted, err
+	if err != nil {
+		return decimal.Zero, nil, nil, err
+	}
+	return balance, exhausted, wallet.alert(payerID, balance.InexactFloat64(), amount.InexactFloat64()), nil
 }
 
 // The wallet update must precede the member update, as it does in ordinary
@@ -152,22 +158,26 @@ func settleEnterpriseMedia(ctx context.Context, tx *sql.Tx, cmd *service.BatchIm
 		UPDATE users SET balance=balance+$1-$2, frozen_balance=frozen_balance-$1, updated_at=NOW()
 		WHERE id=$3 AND frozen_balance >= $1 AND $2::numeric BETWEEN 0 AND $1::numeric
 		  AND (deleted_at IS NULL OR $2::numeric=0)
-		RETURNING balance, frozen_balance
+		RETURNING balance, frozen_balance, balance_notify_threshold, balance_notify_threshold_type, total_recharged
 	), settled AS (
 		UPDATE enterprise_members m SET held=m.held-$1, ` + enterpriseChargeCounters + `
-		FROM wallet CROSS JOIN (SELECT $2::numeric AS amount) cost
+		FROM wallet CROSS JOIN (SELECT $2::numeric AS amount, balance_notify_enabled, balance_notify_threshold FROM users WHERE id=$4) cost
 		WHERE m.user_id=$4 AND m.held >= $1
-		RETURNING m.user_id
+		RETURNING m.user_id, ` + memberAlertSQL + ` AS alert
 	)
-	SELECT balance,frozen_balance,EXISTS(SELECT 1 FROM settled) FROM wallet`
+	SELECT balance,frozen_balance,EXISTS(SELECT 1 FROM settled),balance_notify_threshold,balance_notify_threshold_type,total_recharged,
+ (SELECT jsonb_agg(alert) FROM settled WHERE alert IS NOT NULL), $2::numeric FROM wallet`
 	var balance, frozen float64
 	var settled bool
-	err := tx.QueryRowContext(ctx, query, hold, actual, cmd.PayerID, cmd.UserID).Scan(&balance, &frozen, &settled)
+	var wallet enterpriseAlertWallet
+	var cost float64
+	err := tx.QueryRowContext(ctx, query, hold, actual, cmd.PayerID, cmd.UserID).Scan(&balance, &frozen, &settled, &wallet.threshold, &wallet.kind, &wallet.recharged, &wallet.members, &cost)
 	if err != nil {
 		return nil, err
 	}
 	if !settled {
 		return nil, errors.New("enterprise member reservation is missing")
 	}
-	return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+	wallet.frozen = frozen
+	return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen, EnterpriseAlert: wallet.alert(cmd.PayerID, balance, cost)}, nil
 }

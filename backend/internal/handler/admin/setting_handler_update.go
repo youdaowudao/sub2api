@@ -182,6 +182,13 @@ type UpdateSettingsRequest struct {
 
 	// 默认配置
 	DefaultConcurrency                        int                               `json:"default_concurrency"`
+	EnterpriseConcurrency                     *int                              `json:"enterprise_concurrency"`
+	EnterpriseMemberConcurrency               *int                              `json:"enterprise_member_concurrency"`
+	EnterpriseMemberDailyLimit                *float64                          `json:"enterprise_member_daily_limit"`
+	EnterpriseMemberTotalLimit                *float64                          `json:"enterprise_member_total_limit"`
+	EnterpriseTransferPersonalLimit           *float64                          `json:"enterprise_transfer_personal_limit"`
+	EnterpriseTransferCompanyLimit            *float64                          `json:"enterprise_transfer_company_limit"`
+	EnterpriseBilling                         *service.EnterpriseBillingRates   `json:"enterprise_billing"`
 	DefaultBalance                            float64                           `json:"default_balance"`
 	AffiliateRebateRate                       *float64                          `json:"affiliate_rebate_rate"`
 	AffiliateRebateFreezeHours                *int                              `json:"affiliate_rebate_freeze_hours"`
@@ -663,6 +670,40 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	// 验证参数
+	billing := previousSettings.EnterpriseBilling
+	if req.EnterpriseBilling != nil {
+		billing = *req.EnterpriseBilling
+		if !billing.Valid() {
+			response.ErrorFrom(c, service.ErrEnterpriseBillingRates)
+			return
+		}
+	}
+	companyLimit, memberLimit := previousSettings.EnterpriseConcurrency, previousSettings.EnterpriseMemberConcurrency
+	memberDaily, memberTotal := previousSettings.EnterpriseMemberDailyLimit, previousSettings.EnterpriseMemberTotalLimit
+	if req.EnterpriseMemberDailyLimit != nil {
+		memberDaily = *req.EnterpriseMemberDailyLimit
+	}
+	if req.EnterpriseMemberTotalLimit != nil {
+		memberTotal = *req.EnterpriseMemberTotalLimit
+	}
+	transferPersonalLimit := previousSettings.EnterpriseTransferPersonalLimit
+	if req.EnterpriseTransferPersonalLimit != nil {
+		transferPersonalLimit = *req.EnterpriseTransferPersonalLimit
+	}
+	transferCompanyLimit := previousSettings.EnterpriseTransferCompanyLimit
+	if req.EnterpriseTransferCompanyLimit != nil {
+		transferCompanyLimit = *req.EnterpriseTransferCompanyLimit
+	}
+	if req.EnterpriseConcurrency != nil {
+		companyLimit = *req.EnterpriseConcurrency
+	}
+	if req.EnterpriseMemberConcurrency != nil {
+		memberLimit = *req.EnterpriseMemberConcurrency
+	}
+	if companyLimit < 1 || memberLimit < 1 || memberLimit > companyLimit || companyLimit > 2147483647 {
+		response.ErrorFrom(c, service.ErrEnterpriseConfig)
+		return
+	}
 	if req.DefaultConcurrency < 1 {
 		req.DefaultConcurrency = 1
 	}
@@ -1799,6 +1840,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CustomMenuItems:                        customMenuJSON,
 		CustomEndpoints:                        customEndpointsJSON,
 		DefaultConcurrency:                     req.DefaultConcurrency,
+		EnterpriseConcurrency:                  companyLimit,
+		EnterpriseMemberConcurrency:            memberLimit,
+		EnterpriseMemberDailyLimit:             memberDaily,
+		EnterpriseMemberTotalLimit:             memberTotal,
+		EnterpriseTransferPersonalLimit:        transferPersonalLimit,
+		EnterpriseTransferCompanyLimit:         transferCompanyLimit,
+		EnterpriseBilling:                      billing,
 		DefaultBalance:                         req.DefaultBalance,
 		AffiliateRebateRate:                    affiliateRebateRate,
 		AffiliateRebateFreezeHours:             affiliateRebateFreezeHours,
@@ -2532,6 +2580,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(updatedSettings.CustomEndpoints),
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,
+		EnterpriseConcurrency:                                  updatedSettings.EnterpriseConcurrency,
+		EnterpriseMemberConcurrency:                            updatedSettings.EnterpriseMemberConcurrency,
+		EnterpriseMemberDailyLimit:                             updatedSettings.EnterpriseMemberDailyLimit,
+		EnterpriseMemberTotalLimit:                             updatedSettings.EnterpriseMemberTotalLimit,
+		EnterpriseTransferPersonalLimit:                        updatedSettings.EnterpriseTransferPersonalLimit,
+		EnterpriseTransferCompanyLimit:                         updatedSettings.EnterpriseTransferCompanyLimit,
+		EnterpriseBilling:                                      updatedSettings.EnterpriseBilling,
 		DefaultBalance:                                         updatedSettings.DefaultBalance,
 		AffiliateRebateRate:                                    updatedSettings.AffiliateRebateRate,
 		AffiliateRebateFreezeHours:                             updatedSettings.AffiliateRebateFreezeHours,

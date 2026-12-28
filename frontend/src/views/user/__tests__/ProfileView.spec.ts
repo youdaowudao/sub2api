@@ -20,7 +20,7 @@ const {
 const { getCheckin, getHistory, replace } = vi.hoisted(() => ({ getCheckin: vi.fn(), getHistory: vi.fn(), replace: vi.fn() }))
 const reactiveAuth = reactive(authState)
 const route = reactive({ query: {} as Record<string,string> })
-vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ replace }) }))
+vi.mock('vue-router', () => ({ RouterLink: { template: '<a><slot /></a>' }, useRoute: () => route, useRouter: () => ({ replace }) }))
 vi.mock('@/api/checkin', () => ({ checkinAPI: { get: getCheckin, records: vi.fn() } }))
 vi.mock('@/api/redeem', () => ({ redeemAPI: { getHistory } }))
 vi.mock('@/stores/auth', () => ({
@@ -93,13 +93,12 @@ describe('ProfileView', () => {
     })
   })
 
-  it('selects the account tab when a converted owner reloads the old opening URL', async () => {
+  it('keeps the enterprise tab for the owner to switch back', async () => {
     reactiveAuth.user = { ...reactiveAuth.user, enterprise_id: 1, enterprise_role: 'owner' }
     route.query = { tab: 'enterprise' }
     const wrapper = mount(ProfileView, { global: { stubs: shellStubs } })
     await flushPromises()
-    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
-    expect(wrapper.text()).not.toContain('enterprise.account')
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('enterprise.account')
     expect(wrapper.text()).toContain('profile.redesign.checkin')
     expect(wrapper.text()).toContain('profile.redesign.recharge')
     expect(getCheckin).toHaveBeenCalledOnce()

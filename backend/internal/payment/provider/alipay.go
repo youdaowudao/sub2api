@@ -356,7 +356,7 @@ func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 		OutRequestNo: outRequestNo,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("alipay TradeRefund: %w", err)
+		return nil, fmt.Errorf("alipay TradeRefund: %w", payment.RefundSubmissionError(err))
 	}
 	if result == nil {
 		return nil, fmt.Errorf("alipay TradeRefund: empty response")

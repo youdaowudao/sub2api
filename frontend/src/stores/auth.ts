@@ -8,6 +8,7 @@ import { ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import { requestAccessToken } from '@/api/client'
 import { sessionIdentity } from '@/utils/authSessionIdentity'
+import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 import type {
   User,
   LoginRequest,
@@ -81,6 +82,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   const user = ref<User | null>(null)
   let balanceSeq = 0
+  let enterpriseSeq = 0
   const logoutVersion = ref(0)
   const isLoggingOut = ref(false)
   const token = ref<string | null>(null)
@@ -302,6 +304,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function setAuthFromResponse(response: AuthResponse): void {
+    if (user.value?.id !== response.user.id) localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
     // Store token and user
     token.value = response.access_token
 
@@ -358,6 +361,7 @@ export const useAuthStore = defineStore('auth', () => {
    */
   async function setToken(newToken: string): Promise<User> {
     // Clear any previous state first (avoid mixing sessions)
+    localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
     stopAutoRefresh()
     stopTokenRefresh()
@@ -416,6 +420,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Clears all authentication state and persisted data
    */
   async function logout(): Promise<void> {
+    sessionStorage.removeItem('enterprise.transfer')
     isLoggingOut.value = true
     const version = ++logoutVersion.value
     try {
@@ -444,9 +449,17 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user.value))
   }
 
-  function applyEnterpriseIdentity(id: number, identity: Pick<User, 'enterprise_id' | 'enterprise_role'>) {
+  function finishAccountTransfer() {
+    sessionStorage.removeItem('enterprise.transfer')
+    logoutVersion.value++
+    clearAuth()
+    sessionStorage.removeItem('register_data')
+  }
+
+  function applyEnterpriseIdentity(id: number, identity: Pick<User, 'enterprise_id' | 'enterprise_role' | 'enterprise_name' | 'enterprise_short_name' | 'balance_notify_enabled'>) {
     if (user.value?.id !== id) return
-    user.value = { ...user.value, ...identity }
+    enterpriseSeq++
+    user.value = { ...user.value, enterprise_name: undefined, enterprise_short_name: undefined, enterprise_daily: undefined, ...identity, company_disabled: false, owner_api_disabled: false }
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user.value))
   }
 
@@ -456,6 +469,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     const requestBalanceSeq = balanceSeq
+    const requestEnterpriseSeq = enterpriseSeq
     const accountID = user.value?.id ?? 0
     const generation = logoutVersion.value
     const startedToken = localStorage.getItem(AUTH_TOKEN_KEY)
@@ -478,6 +492,17 @@ export const useAuthStore = defineStore('auth', () => {
       if (requestBalanceSeq !== balanceSeq && user.value?.id === userData.id) {
         userData.balance = user.value.balance
       }
+      if (requestEnterpriseSeq !== enterpriseSeq && user.value?.id === userData.id) {
+        userData.enterprise_id = user.value.enterprise_id
+        userData.enterprise_role = user.value.enterprise_role
+        userData.enterprise_name = user.value.enterprise_name
+        userData.enterprise_short_name = user.value.enterprise_short_name
+        userData.enterprise_daily = user.value.enterprise_daily
+        userData.company_disabled = user.value.company_disabled
+        userData.owner_api_disabled = user.value.owner_api_disabled
+        userData.balance_notify_enabled = user.value.balance_notify_enabled
+      }
+      if (accountID && userData.id !== accountID) localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
       user.value = userData
 
       // Update localStorage
@@ -509,6 +534,7 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     localStorage.removeItem(AUTH_TOKEN_KEY)
     localStorage.removeItem(AUTH_USER_KEY)
+    localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
     localStorage.removeItem(REFRESH_TOKEN_KEY)
     localStorage.removeItem(TOKEN_EXPIRES_AT_KEY)
 
@@ -545,6 +571,8 @@ export const useAuthStore = defineStore('auth', () => {
     register,
     setToken,
     logout,
+    finishAccountTransfer,
+    clearAuth,
     checkAuth,
     refreshUser,
     applyBalance,

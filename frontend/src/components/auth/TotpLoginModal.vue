@@ -12,7 +12,7 @@
             </svg>
           </div>
           <h3 class="mt-4 text-xl font-semibold text-gray-900 dark:text-white">
-            {{ t('profile.totp.loginTitle') }}
+            {{ t(emailCode ? 'enterprise.verify' : 'profile.totp.loginTitle') }}
           </h3>
           <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
             {{ t(emailCode ? 'enterprise.loginCodeHint' : 'profile.totp.loginHint') }}

@@ -382,7 +382,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		AccountType:        p.Account.Type,
 		RequestPayloadHash: strings.TrimSpace(p.RequestPayloadHash),
 	}
-	if p.User.IsEnterpriseMember() {
+	if p.User.EnterpriseID > 0 {
 		cmd.PayerID = p.User.EnterpriseID
 	}
 	if usageLog != nil {
@@ -602,7 +602,7 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 // When result.NewBalance is available (from DB transaction RETURNING), it is used directly
 // to reconstruct oldBalance, avoiding stale Redis reads and concurrent-deduction races.
 func notifyBalanceLow(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
-	if p != nil && p.User.IsEnterpriseMember() {
+	if p != nil && p.User != nil && p.User.EnterpriseID != 0 {
 		return
 	}
 	defer func() {

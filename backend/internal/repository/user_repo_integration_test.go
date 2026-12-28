@@ -544,6 +544,23 @@ func (s *UserRepoSuite) TestDeductAvailableBalance_ClampsToNonnegativeBalance() 
 	}
 }
 
+func (s *UserRepoSuite) TestDeductRefundBalanceRequiresFullBalanceUnlessForced() {
+	user := s.mustCreateUser(&service.User{Email: "refund-balance@test.com", Balance: 25})
+	deducted, err := s.repo.DeductRefundBalance(s.ctx, user.ID, 100, false)
+	s.Require().NoError(err)
+	s.Require().Zero(deducted)
+	got, err := s.repo.GetByID(s.ctx, user.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(25.0, got.Balance)
+
+	deducted, err = s.repo.DeductRefundBalance(s.ctx, user.ID, 100, true)
+	s.Require().NoError(err)
+	s.Require().Equal(25.0, deducted)
+	got, err = s.repo.GetByID(s.ctx, user.ID)
+	s.Require().NoError(err)
+	s.Require().Zero(got.Balance)
+}
+
 // --- Concurrency ---
 
 func (s *UserRepoSuite) TestUpdateConcurrency() {

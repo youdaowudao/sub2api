@@ -133,19 +133,18 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	}
 
 	// allowedGroups == nil 表示匿名；登录用户恒为非 nil（可能为空集合）。
-	var allowedGroups map[int64]struct{}
-	var restrictPublicGroups bool
+	var visibility service.GroupVisibility
 	var userRates map[int64]float64
 	var err error
 	if authed && subject.EnterpriseID > 0 && subject.EnterpriseID != subject.UserID {
-		allowedGroups, userRates, err = h.apiKeyService.MemberGroupPrices(c.Request.Context(), subject.UserID, subject.EnterpriseID)
+		visibility.Allowed, userRates, err = h.apiKeyService.MemberGroupPrices(c.Request.Context(), subject.UserID, subject.EnterpriseID)
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
-		restrictPublicGroups = true
+		visibility.Restricted = true
 	} else if authed {
-		allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
+		visibility, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
 		if err != nil {
 			// 可见性数据拿不到时不能静默降级成匿名视图（会错漏专属分组），直接报错。
 			response.ErrorFrom(c, err)
@@ -159,8 +158,12 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		}
 	}
 
-	visible, err := h.plazaService.ListGroupsForViewer(c.Request.Context(), func(groupID int64, exclusive bool) bool {
-		return plazaGroupVisible(groupID, exclusive, allowedGroups, restrictPublicGroups)
+	visible, err := h.plazaService.ListGroupsForViewer(c.Request.Context(), func(group *service.Group) bool {
+		if authed && subject.EnterpriseID != 0 && group.IsSubscriptionType() {
+			_, active := visibility.Subscriptions[group.ID]
+			return active
+		}
+		return plazaGroupVisible(group.ID, group.IsExclusive, visibility.Allowed, visibility.Restricted)
 	}, userRates)
 	if err != nil {
 		response.ErrorFrom(c, err)

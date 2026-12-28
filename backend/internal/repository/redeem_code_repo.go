@@ -94,7 +94,12 @@ func (r *redeemCodeRepository) GetByCode(ctx context.Context, code string) (*ser
 }
 
 func (r *redeemCodeRepository) Delete(ctx context.Context, id int64) error {
-	_, err := r.client.RedeemCode.Delete().Where(redeemcode.IDEQ(id)).Exec(ctx)
+	count, err := r.client.RedeemCode.Delete().Where(redeemcode.IDEQ(id), func(sel *entsql.Selector) {
+		sel.Where(entsql.IsNull(sel.C("invoice_id")))
+	}).Exec(ctx)
+	if err == nil && count == 0 {
+		return service.ErrRedeemCodeNotFound
+	}
 	return err
 }
 

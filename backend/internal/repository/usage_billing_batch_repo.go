@@ -352,7 +352,7 @@ func applyUsageBillingBatchBalance(ctx context.Context, tx *sql.Tx, userID int64
 	var err error
 	enterprise := false
 	for _, index := range group.indexes {
-		if cmds[index].UserID != userID {
+		if cmds[index].PayerID > 0 {
 			enterprise = true
 			break
 		}
@@ -362,7 +362,12 @@ func applyUsageBillingBatchBalance(ctx context.Context, tx *sql.Tx, userID int64
 			return cmd.UserID, cmd.BalanceCost, cmd.UserID != userID
 		})
 		var exhausted []int64
-		newBalance, exhausted, err = deductEnterpriseBalance(ctx, tx, userID, group.sum, members, false)
+		var alert *service.EnterpriseChargeAlert
+		newBalance, exhausted, alert, err = deductEnterpriseBalance(ctx, tx, userID, group.sum, members, false)
+		if err != nil {
+			return err
+		}
+		outcomes[group.indexes[len(group.indexes)-1]].Result.EnterpriseAlert = alert
 		for _, id := range exhausted {
 			// One invalidation per affected member, even if several keys
 			// contributed to the charge in this batch.

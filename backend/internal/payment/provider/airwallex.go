@@ -285,7 +285,7 @@ func (a *Airwallex) Refund(ctx context.Context, req payment.RefundRequest) (*pay
 
 	var resp airwallexRefund
 	if err := a.doJSON(ctx, http.MethodPost, "/pa/refunds/create", token, payload, &resp); err != nil {
-		return nil, fmt.Errorf("airwallex refund: %w", err)
+		return nil, fmt.Errorf("airwallex refund: %w", payment.RefundSubmissionError(err))
 	}
 	if strings.TrimSpace(resp.ID) == "" {
 		return nil, fmt.Errorf("airwallex refund: missing refund id")

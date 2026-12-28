@@ -179,6 +179,7 @@ type AccountQuotaState struct {
 }
 
 type UsageBillingApplyResult struct {
+	EnterpriseAlert          *EnterpriseChargeAlert
 	Applied                  bool
 	EnterpriseQuotaExhausted bool
 	APIKeyQuotaExhausted     bool
@@ -247,11 +248,12 @@ func buildBatchImageBalanceHoldFingerprint(c *BatchImageBalanceHoldCommand) stri
 }
 
 type BatchImageBalanceHoldResult struct {
-	Applied       bool
-	NewBalance    *float64
-	FrozenBalance *float64
-	Job           *BatchImageJob
-	QuotaExceeded bool
+	EnterpriseAlert *EnterpriseChargeAlert
+	Applied         bool
+	NewBalance      *float64
+	FrozenBalance   *float64
+	Job             *BatchImageJob
+	QuotaExceeded   bool
 }
 
 type UsageBillingRepository interface {

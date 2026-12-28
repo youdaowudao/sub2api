@@ -3,7 +3,11 @@
     <div class="ov-top" :class="{ simple: isSimple && !companyOwner && !$slots.wallet }">
       <slot v-if="$slots.wallet" name="wallet" />
       <div v-else-if="companyOwner || !isSimple" class="hero">
-        <div class="hero-l"><Icon name="creditCard" size="sm" class="c-emerald" />{{ t(companyOwner ? 'enterprise.balance' : 'profile.accountBalance') }}<span v-if="!companyOwner" class="pill">{{ t('common.available') }}</span></div>
+        <div class="hero-l flex-wrap">
+          <Icon name="creditCard" size="sm" class="c-emerald" />{{ t(companyOwner ? 'enterprise.balance' : 'profile.accountBalance') }}
+          <span v-if="!companyOwner" class="pill">{{ t('common.available') }}</span>
+          <span v-else-if="companyName" class="enterprise-name rounded-md px-1.5 py-0.5 font-semibold">{{ companyName }}</span>
+        </div>
         <div class="hero-amt big num"><small>¥</small>{{ formatBalance(balance) }}</div>
         <div class="hero-acts">
           <router-link v-if="companyOwner" to="/enterprise" class="btn btn-w btn-sm">{{ t('enterprise.manage') }}</router-link>
@@ -52,7 +56,7 @@ import Icon from '@/components/icons/Icon.vue'
 import type { UserDashboardStats } from '@/api/usage'
 import { avgPerRequest, formatBalance, formatNumber, formatTokens, formatDuration } from '@/utils/dashboardMetrics'
 import { canRechargeBalance } from '@/utils/balanceRecharge'
-const props = defineProps<{ stats: UserDashboardStats; balance: number; isSimple: boolean; companyOwner?: boolean }>()
+const props = defineProps<{ stats: UserDashboardStats; balance: number; isSimple: boolean; companyOwner?: boolean; companyName?: string }>()
 const { t } = useI18n()
 const appStore = useAppStore()
 const canRecharge = computed(() => canRechargeBalance(appStore.cachedPublicSettings))

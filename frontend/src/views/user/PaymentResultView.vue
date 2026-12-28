@@ -279,7 +279,7 @@ function restoreRecoverySnapshot(context: {
 
   if (context.resumeToken) {
     return readPaymentRecoverySnapshot(rawSnapshot, {
-      resumeToken: context.resumeToken,
+      resumeToken: context.resumeToken, userId: authStore.user?.id, legacyPersonal: !!authStore.user && !authStore.user.enterprise_id,
     })
   }
 
@@ -287,7 +287,7 @@ function restoreRecoverySnapshot(context: {
     return null
   }
 
-  const restored = readPaymentRecoverySnapshot(rawSnapshot)
+  const restored = readPaymentRecoverySnapshot(rawSnapshot, { userId: authStore.user?.id, legacyPersonal: !!authStore.user && !authStore.user.enterprise_id })
   if (!restored) {
     return null
   }

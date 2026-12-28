@@ -45,6 +45,9 @@ func UserFromService(u *service.User) *User {
 		return nil
 	}
 	out := UserFromServiceShallow(u)
+	out.EnterpriseName = u.EnterpriseName
+	out.EnterpriseShortName = u.EnterpriseShortName
+	out.EnterpriseDaily = u.EnterpriseDaily
 	if len(u.APIKeys) > 0 {
 		out.APIKeys = make([]APIKey, 0, len(u.APIKeys))
 		for i := range u.APIKeys {
@@ -73,11 +76,13 @@ func UserFromServiceAdmin(u *service.User) *AdminUser {
 		return nil
 	}
 	return &AdminUser{
-		User:                 *base,
-		Notes:                u.Notes,
-		LastUsedAt:           u.LastUsedAt,
-		GroupRates:           u.GroupRates,
-		RestrictPublicGroups: u.RestrictPublicGroups,
+		CompanyInfo:           u.CompanyInfo,
+		EnterpriseGroupAccess: u.EnterpriseKeyAccess,
+		User:                  *base,
+		Notes:                 u.Notes,
+		LastUsedAt:            u.LastUsedAt,
+		GroupRates:            u.GroupRates,
+		RestrictPublicGroups:  u.RestrictPublicGroups,
 	}
 }
 

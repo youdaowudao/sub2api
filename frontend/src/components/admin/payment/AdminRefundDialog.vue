@@ -47,8 +47,12 @@
         </div>
       </div>
 
+      <p v-if="order?.operator_email" class="break-words text-sm text-gray-600 dark:text-gray-300">{{ t('enterprise.operator') }} {{ order.operator_email }} · {{ t('enterprise.refundDestination') }}</p>
+      <p v-if="order?.status === 'FAILED'" class="text-sm text-amber-700 dark:text-amber-400">
+        {{ t('enterprise.transferRefundHint') }}
+      </p>
       <!-- Deduct Balance -->
-      <div>
+      <div v-else>
         <div class="flex items-center gap-2">
           <input
             id="deduct-balance"
@@ -92,7 +96,7 @@
       </div>
 
       <!-- Refund Amount -->
-      <div>
+      <div v-if="order?.status !== 'FAILED'">
         <label class="input-label">{{ t('payment.admin.refundAmount') }}</label>
         <div class="relative">
           <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">{{ creditedAmountSymbol }}</span>
@@ -226,7 +230,7 @@ watch(() => props.show, (val) => {
       form.amount = maxRefundable.value
     }
     form.reason = props.order.refund_request_reason || ''
-    form.deduct_balance = true
+    form.deduct_balance = props.order.status !== 'FAILED'
     form.force = false
   }
 })

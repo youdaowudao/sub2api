@@ -279,6 +279,7 @@ func (s *AuthService) RegisterEmail(ctx context.Context, email, password, verify
 
 	if enterpriseID > 0 {
 		user.EnterpriseID = enterpriseID
+		user.BalanceNotifyEnabled = true
 		user.EnterpriseRegistrationVerified = attempt.emailVerified
 		user.EnterpriseRole = EnterpriseMember
 	}
@@ -1688,23 +1689,23 @@ func (s *AuthService) IsPasswordResetEnabled(ctx context.Context) bool {
 // preparePasswordReset validates the password reset request and returns necessary data
 // Returns (siteName, resetURL, shouldProceed)
 // shouldProceed is false when we should silently return success (to prevent enumeration)
-func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendBaseURL string) (string, string, bool) {
+func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendBaseURL string) (string, string, int64) {
 	// Check if user exists (but don't reveal this to the caller)
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			// Security: Log but don't reveal that user doesn't exist
 			logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for non-existent email: %s", email)
-			return "", "", false
+			return "", "", 0
 		}
 		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email for password reset: %v", err)
-		return "", "", false
+		return "", "", 0
 	}
 
 	// Check if user is active
 	if !user.IsActive() {
 		logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for inactive user: %s", email)
-		return "", "", false
+		return "", "", 0
 	}
 
 	// Get site name
@@ -1716,7 +1717,7 @@ func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendB
 	// Build reset URL base
 	resetURL := fmt.Sprintf("%s/reset-password", strings.TrimSuffix(frontendBaseURL, "/"))
 
-	return siteName, resetURL, true
+	return siteName, resetURL, user.ID
 }
 
 // RequestPasswordReset 请求密码重置（同步发送）
@@ -1729,12 +1730,12 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, email, frontendB
 		return ErrServiceUnavailable
 	}
 
-	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
-	if !shouldProceed {
+	siteName, resetURL, userID := s.preparePasswordReset(ctx, email, frontendBaseURL)
+	if userID == 0 {
 		return nil // Silent success to prevent enumeration
 	}
 
-	if err := s.emailService.SendPasswordResetEmail(ctx, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
+	if err := s.emailService.sendPasswordResetEmail(ctx, userID, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to send password reset email to %s: %v", email, err)
 		return nil // Silent success to prevent enumeration
 	}
@@ -1753,12 +1754,12 @@ func (s *AuthService) RequestPasswordResetAsync(ctx context.Context, email, fron
 		return ErrServiceUnavailable
 	}
 
-	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
-	if !shouldProceed {
+	siteName, resetURL, userID := s.preparePasswordReset(ctx, email, frontendBaseURL)
+	if userID == 0 {
 		return nil // Silent success to prevent enumeration
 	}
 
-	if err := s.emailQueueService.EnqueuePasswordReset(email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
+	if err := s.emailQueueService.enqueuePasswordReset(userID, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue password reset email for %s: %v", email, err)
 		return nil // Silent success to prevent enumeration
 	}
@@ -1779,12 +1780,8 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 		return ErrServiceUnavailable
 	}
 
-	// Verify and consume the reset token (one-time use)
-	if err := s.emailService.ConsumePasswordResetToken(ctx, email, token); err != nil {
-		return err
-	}
-
-	// Get user
+	// Resolve the current account before consuming the one-time proof. An
+	// email can now belong to a different user after an enterprise transfer.
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
@@ -1792,6 +1789,10 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 		}
 		logger.LegacyPrintf("service.auth", "[Auth] Database error getting user for password reset: %v", err)
 		return ErrServiceUnavailable
+	}
+
+	if err := s.emailService.consumePasswordResetToken(ctx, email, token, user); err != nil {
+		return err
 	}
 
 	// Check if user is active

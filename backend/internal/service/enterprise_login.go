@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"strings"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -57,7 +58,29 @@ const (
 	EnterpriseEnableLogin  = "enable"
 	EnterpriseDisableLogin = "disable"
 	EnterpriseChangeEmail  = "email"
+	EnterpriseOpenAccount  = "open_company"
+	EnterpriseCloseAccount = "restore_personal"
 )
+
+// The account snapshot is only trusted within the request that verified it.
+// The repository checks the password and policy again under the company lock.
+type enterpriseSwitchAccountKey struct{}
+
+func WithVerifiedEnterpriseSwitch(ctx context.Context, user *User) context.Context {
+	return context.WithValue(ctx, enterpriseSwitchAccountKey{}, user)
+}
+
+func (u *User) MatchesTokenVersion(version int64) bool {
+	return resolvedTokenVersion(u) == version
+}
+
+func VerifiedEnterpriseSwitch(ctx context.Context, id int64) *User {
+	user, _ := ctx.Value(enterpriseSwitchAccountKey{}).(*User)
+	if user == nil || user.ID != id {
+		return nil
+	}
+	return user
+}
 
 type EnterpriseVerification struct {
 	LoginRequired bool
@@ -74,7 +97,9 @@ type enterpriseVerificationCache interface {
 }
 
 func (s *TotpService) StartEnterpriseVerification(ctx context.Context, user *User, purpose string, email bool) (string, error) {
-	if s == nil || user.EnterpriseID == 0 || !user.IsActive() {
+	transfer := strings.HasPrefix(purpose, "transfer:")
+	personal := transfer || purpose == EnterpriseOpenAccount
+	if s == nil || user == nil || !user.IsActive() || (user.EnterpriseID == 0) != personal || transfer && user.Role != RoleUser {
 		return "", ErrEnterpriseForbidden
 	}
 	cache, ok := s.cache.(enterpriseVerificationCache)
@@ -129,7 +154,8 @@ func (s *TotpService) VerifyEnterpriseSession(ctx context.Context, session *Totp
 	verification := session.Enterprise
 	if verification.TotpEnabled != user.TotpEnabled || (verification.TotpEnabledAt == nil) != (user.TotpEnabledAt == nil) ||
 		(verification.TotpEnabledAt != nil && !verification.TotpEnabledAt.Equal(*user.TotpEnabledAt)) ||
-		(purpose == EnterpriseLogin && verification.LoginRequired != user.EnterpriseLoginRequired) {
+		((purpose == EnterpriseLogin || purpose == EnterpriseOpenAccount || purpose == EnterpriseCloseAccount) &&
+			verification.LoginRequired != user.EnterpriseLoginRequired) {
 		return ErrEnterpriseVerificationExpired
 	}
 	cache, ok := s.cache.(enterpriseVerificationCache)

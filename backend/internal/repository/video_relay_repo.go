@@ -913,6 +913,7 @@ func (r *videoRelayRepository) charge(ctx context.Context, tx *sql.Tx, task *ser
 		return err
 	}
 	result.NewBalance = hold.NewBalance
+	result.EnterpriseAlert = hold.EnterpriseAlert
 	if err := r.billing.applyUsageBillingEffects(ctx, tx, &cmd, result); err != nil {
 		return err
 	}

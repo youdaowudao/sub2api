@@ -70,6 +70,7 @@ func generateRandomString(n int) string {
 
 type CreateOrderRequest struct {
 	UserID          int64
+	Actor           EnterpriseIdentity
 	Amount          float64
 	PaymentType     string
 	OpenID          string
@@ -121,6 +122,7 @@ type OrderListParams struct {
 }
 
 type RefundPlan struct {
+	uncredited      bool
 	OrderID         int64
 	Order           *dbent.PaymentOrder
 	RefundAmount    float64
@@ -134,6 +136,8 @@ type RefundPlan struct {
 	SubscriptionID  int64
 	// deductionHeld 表示扣减已在进入 REFUND_PENDING 前执行并保留，终态收敛时不再重复扣减。
 	deductionHeld bool
+	// 同一轮重试的待确认和失败记录共用后缀，首轮为空。
+	auditSuffix string
 }
 
 type RefundResult struct {

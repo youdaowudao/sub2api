@@ -117,18 +117,27 @@ describe('ProfileInfoCard', () => {
     expect(wrapper.get('[data-testid="profile-auth-bindings-panel"]').exists()).toBe(true)
   })
 
-  it.each(['member', 'admin'] as const)('shows the enterprise identity and hides balance and recharge for %s', role => {
-    const wrapper = mount(ProfileInfoCard, {
+  it.each(['member', 'admin'] as const)('shows recharge and personal orders without exposing the company balance for %s', role => {
+    const open = () => mount(ProfileInfoCard, {
       props: { user: createUser({ enterprise_id: 12, enterprise_role: role }) },
-      global: { stubs: { Icon: true } }
+      global: { stubs: { Icon: true, RouterLink: { props: ['to'], template: '<a :href="to"><slot/></a>' } } }
     })
+    const wrapper = open()
     expect(wrapper.text()).toContain('Enterprise User')
     expect(wrapper.get('[data-testid="profile-overview-metric-member-since"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="profile-basics-panel"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="profile-auth-bindings-panel"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('Personal User')
     expect(wrapper.find('[data-testid="profile-overview-metric-balance"]').exists()).toBe(false)
-    expect(wrapper.find('a[href="/purchase"]').exists()).toBe(false)
+    expect(wrapper.find('a[href="/purchase"]').exists()).toBe(true)
+    expect(wrapper.find('a[href="/orders"]').exists()).toBe(true)
+    wrapper.unmount()
+    paymentSettings.payment_balance_disabled = true
+    const disabled = open()
+    paymentSettings.payment_balance_disabled = false
+    expect(disabled.find('a[href="/purchase"]').exists()).toBe(false)
+    expect(disabled.find('a[href="/orders"]').exists()).toBe(true)
+    disabled.unmount()
   })
 
   it('renders third-party source hints from profile sources', () => {

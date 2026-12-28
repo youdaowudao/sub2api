@@ -14,6 +14,33 @@ func (r *userRepository) EnterpriseLoginRequired(ctx context.Context, company in
 	return required, err
 }
 
+// A personal account can still have a company with a login policy from a
+// previous opening. Read that policy together with the current credentials.
+func (r *userRepository) EnterpriseSwitchAccount(ctx context.Context, id int64) (*service.User, error) {
+	exec, err := r.userProfileIdentitySQL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := exec.QueryContext(ctx, `SELECT u.email,u.password_hash,u.status,u.token_version,
+ u.totp_enabled,u.totp_enabled_at,COALESCE(u.enterprise_id,0),COALESCE(u.enterprise_role,''),
+ COALESCE(e.login_required,false)
+ FROM users u LEFT JOIN enterprises e ON e.owner_id=u.id WHERE u.id=$1 AND u.deleted_at IS NULL`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, service.ErrEnterpriseForbidden
+	}
+	user := &service.User{ID: id}
+	err = rows.Scan(&user.Email, &user.PasswordHash, &user.Status, &user.TokenVersion, &user.TotpEnabled,
+		&user.TotpEnabledAt, &user.EnterpriseID, &user.EnterpriseRole, &user.EnterpriseLoginRequired)
+	return user, err
+}
+
 func (r *userRepository) SetEnterpriseLoginRequired(ctx context.Context, owner int64, required bool) error {
 	return r.withEnterpriseLock(ctx, owner, func(tx context.Context) error {
 		return r.enterpriseWrite(tx, `WITH policy AS (
@@ -28,11 +55,15 @@ func (r *userRepository) SetEnterpriseLoginRequired(ctx context.Context, owner i
 func (r *userRepository) EnterpriseControls(ctx context.Context, id int64) (*service.EnterpriseControls, error) {
 	var controls service.EnterpriseControls
 	err := r.enterpriseRead(ctx, &controls, `SELECT jsonb_build_object('name',e.name,
+		'bank_credit_percent',COALESCE((SELECT NULLIF(value,'') FROM settings WHERE key=$2),'80')::numeric,
+		'invoice',(SELECT jsonb_build_object('title',i.title,'tax_id',i.tax_id,'email',i.email)
+			FROM enterprise_invoice_profiles i WHERE i.company_id=e.owner_id
+            ORDER BY i.slot LIMIT 1),
 		'company_disabled',e.company_disabled,'owner_api_disabled',e.owner_api_disabled,
 		'concurrency_limit',e.concurrency_limit,'member_default',e.member_concurrency,
 		'remaining',`+enterpriseRemaining+`)
 		FROM enterprises e JOIN users u ON u.id=e.owner_id
-		WHERE e.owner_id=$1 AND u.enterprise_role='owner' AND u.deleted_at IS NULL`, id)
+		WHERE e.owner_id=$1 AND u.enterprise_role='owner' AND u.deleted_at IS NULL`, id, service.SettingKeyEnterpriseBankCreditPercent)
 	return &controls, err
 }
 
@@ -74,16 +105,14 @@ func (r *userRepository) SaveEnterpriseControls(ctx context.Context, id int64, c
 }
 
 func (r *userRepository) SetEnterpriseMemberSuspended(ctx context.Context, actor service.EnterpriseIdentity, id int64, suspend bool) error {
-	if !actor.Manager() || id == actor.UserID || id == actor.CompanyID {
+	if !actor.CanManageMember(id) {
 		return service.ErrEnterpriseForbidden
 	}
 	return r.withEnterpriseLock(ctx, actor.CompanyID, func(tx context.Context) error {
 		// Lock the user before
 		// reading the marker so a concurrent ban cannot be undone by a stale read.
 		_, err := r.enterpriseRow(tx, `SELECT u.id::text FROM users u WHERE u.id=$3 AND u.enterprise_id=$1
-			AND u.deleted_at IS NULL AND u.role<>'admin' AND u.enterprise_role IN ('admin','member')
-			AND EXISTS(SELECT 1 FROM users a WHERE a.id=$2 AND a.enterprise_id=$1 AND a.deleted_at IS NULL AND a.status='active'
-				AND (a.enterprise_role='owner' OR (a.enterprise_role='admin' AND u.enterprise_role='member')))
+			AND u.deleted_at IS NULL AND u.role<>'admin' AND EXISTS(`+enterpriseManagesMember+`)
 			FOR UPDATE OF u`, actor.CompanyID, actor.UserID, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrEnterpriseForbidden

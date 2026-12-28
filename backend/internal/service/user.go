@@ -11,6 +11,11 @@ type User struct {
 	ID                             int64
 	EnterpriseID                   int64
 	EnterpriseRole                 string
+	EnterpriseName                 string
+	EnterpriseShortName            string
+	EnterpriseDaily                *EnterpriseDaily
+	CompanyInfo                    *EnterpriseListInfo
+	CompanyNotifyEnabled           *bool
 	EnterpriseKeyAccess            *EnterpriseKeyAccess
 	EnterpriseLoginRequired        bool
 	CompanyDisabled                bool

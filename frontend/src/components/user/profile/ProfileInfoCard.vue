@@ -13,6 +13,10 @@
       <div class="bal-amt big num"><small>¥</small>{{ formatBalance(user?.balance || 0) }}</div>
       <div class="hero-acts"><router-link v-if="canRecharge" class="btn btn-primary btn-sm" to="/purchase">{{ t('dashboard.quickStart.step2') }}</router-link><slot name="balance-actions" /></div>
     </div>
+    <div v-else-if="showOrders" class="hero-acts flex-wrap">
+      <router-link v-if="canRecharge" class="btn btn-primary btn-sm" to="/purchase">{{ t('dashboard.quickStart.step2') }}</router-link>
+      <router-link class="btn btn-secondary btn-sm" to="/orders">{{ t('nav.myOrders') }}</router-link>
+    </div>
     <div class="id-facts" :class="{ 'enterprise-facts': user?.enterprise_id }">
       <div v-if="!user?.enterprise_id" class="fact" data-testid="profile-overview-metric-concurrency"><span>{{ t('profile.concurrencyLimit') }}</span><b>{{ user?.concurrency || 0 }}</b></div>
       <div class="fact" data-testid="profile-overview-metric-member-since"><span>{{ t('profile.memberSince') }}</span><b class="num">{{ memberSinceLabel }}<small v-if="memberDays !== null">{{ t('profile.redesign.joinedDays', { days: memberDays }) }}</small></b></div>
@@ -36,6 +40,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useClipboard } from '@/composables/useClipboard'
 import { canRechargeBalance } from '@/utils/balanceRecharge'
 import { isEmailBound } from '@/utils/profileEmailBound'
@@ -75,7 +80,9 @@ const { t } = useI18n()
 const avatarUrl = computed(() => resolveAvatar(props.user))
 const avatarOpen = ref(false)
 const appStore = useAppStore()
-const canRecharge = computed(() => canRechargeBalance(appStore.cachedPublicSettings))
+const auth = useAuthStore()
+const showOrders = computed(() => !auth.isSimpleMode && appStore.cachedPublicSettings?.payment_enabled === true)
+const canRecharge = computed(() => (!props.user?.enterprise_id || !auth.isSimpleMode) && canRechargeBalance(appStore.cachedPublicSettings))
 const { copyToClipboard } = useClipboard()
 const showBalance = computed(() => !props.user?.enterprise_role || props.user.enterprise_role === 'owner')
 const displayName = computed(() => props.user?.username?.trim() || props.user?.email?.trim() || t('profile.user'))

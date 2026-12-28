@@ -109,7 +109,7 @@ func (h *PasskeyHandler) FinishLogin(c *gin.Context) {
 		return
 	}
 	credentialRequest := cloneRequestWithJSON(c.Request, req.Credential)
-	user, err := h.passkeys.FinishLogin(c.Request.Context(), req.SessionToken, credentialRequest)
+	user, err := h.passkeys.FinishLogin(service.WithEnterpriseStatus(c.Request.Context()), req.SessionToken, credentialRequest)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

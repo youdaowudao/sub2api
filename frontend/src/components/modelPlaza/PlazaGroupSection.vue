@@ -19,6 +19,7 @@
           :peak-rate-multiplier="group.peak_rate_multiplier"
           always-show-rate
         />
+        <span v-if="enterprise" class="text-xs text-gray-500 dark:text-dark-300">{{ t('enterprise.rateExcludingTax') }}</span>
         <span
           v-if="group.is_exclusive"
           class="inline-flex items-center gap-1 rounded-md bg-purple-50 px-2 py-0.5 text-xs font-medium text-purple-600 dark:bg-purple-900/20 dark:text-purple-400"
@@ -63,6 +64,7 @@
       <PlazaModelPricingTable
         v-if="group.models.length > 0"
         :models="group.models"
+        :enterprise="enterprise"
         :platform="group.platform"
         :accent-platform="groupPlazaPlatform(group)"
         :rate-multiplier="group.rate_multiplier"
@@ -96,6 +98,7 @@ import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
   group: ModelPlazaGroup
+  enterprise?: boolean
 }>()
 
 const { t } = useI18n()

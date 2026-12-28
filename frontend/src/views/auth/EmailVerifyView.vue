@@ -4,7 +4,10 @@
       <!-- Title -->
       <div class="text-center">
         <h2 class="[overflow-wrap:anywhere] text-2xl font-bold text-gray-900 dark:text-white">
-          {{ enterpriseName ? t('enterprise.join', { company: enterpriseName }) : t('auth.verifyYourEmail') }}
+          <i18n-t v-if="enterpriseName" keypath="enterprise.join" scope="global">
+            <template #company><span class="enterprise-name">{{ enterpriseName }}</span></template>
+          </i18n-t>
+          <template v-else>{{ t('auth.verifyYourEmail') }}</template>
         </h2>
         <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
           {{ t('auth.sendCodeDesc') }}
@@ -13,6 +16,8 @@
       </div>
 
       <!-- No Data Warning -->
+      <button v-if="enterpriseCode" type="button" class="btn btn-secondary w-full"
+        @click="router.push(transferLogin(enterpriseCode))">{{ t('enterprise.signInToTransfer') }}</button>
       <div
         v-if="!hasRegisterData"
         class="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-800/50 dark:bg-amber-900/20"
@@ -194,7 +199,7 @@ import { autoConnectPath } from '@/features/brand/autoConnectRequest'
 import { captchaConfiguredFlags, captchaSceneFlags } from '@/utils/captchaScenes'
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { invitationPath } from '@/features/enterprise/api'
+import { invitationPath, transferLogin } from '@/features/enterprise/api'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import Icon from '@/components/icons/Icon.vue'

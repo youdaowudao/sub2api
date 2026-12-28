@@ -374,7 +374,7 @@ func TestCaptureUsageBillingBatchImageBalance_ReleasesRemainder(t *testing.T) {
 	require.NoError(t, err)
 	mock.ExpectQuery(captureBatchImageHoldSQL).
 		WithArgs(1.0, 0.25, int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(9.75, 0.0))
+		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "enterprise_id", "threshold", "kind", "recharged", "cost"}).AddRow(9.75, 0.0, 0, nil, "fixed", 0.0, 0.25))
 	mock.ExpectCommit()
 
 	result, err := captureUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{UserID: 42, HoldAmount: 1, ActualAmount: 0.25})

@@ -4,11 +4,57 @@ import MemberSettings from '../MemberSettings.vue'
 import { formatQuotaAmount, remainingQuota } from '../quota'
 import type { Member } from '../api'
 
-const saveMember = vi.hoisted(() => vi.fn())
-vi.mock('../api', () => ({ enterprise: { saveMember }, errorText: vi.fn() }))
+const { saveMember, saveMemberDefaults } = vi.hoisted(() => ({ saveMember: vi.fn(), saveMemberDefaults: vi.fn() }))
+vi.mock('../api', () => ({ enterprise: { saveMember, saveMemberDefaults }, errorText: vi.fn() }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 
 describe('enterprise member settings', () => {
+  it('replaces an unavailable default group without granting access to all company groups', async () => {
+    const defaults = {
+      name: 'Example', items: [], total: 0, remaining: 200, member_default: 50, concurrency_limit: 500,
+      site_daily_limit: 100, site_total_limit: 3000,
+      member_defaults: { daily_limit: 10, total_limit: null, monthly_reset: true, concurrency: 0, group_ids: [4] },
+    }
+    const dialog = mount(MemberSettings, {
+      props: { defaults, remaining: 200, memberDefault: 50, groups: [{ id: 5, name: 'Current', platform: 'openai' }] },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' } } },
+    })
+    expect(dialog.text()).toContain('#4')
+    const boxes = dialog.findAll('input[type="checkbox"]')
+    await boxes[1]!.setValue(false)
+    await boxes[2]!.setValue(true)
+    await dialog.get('form').trigger('submit')
+    await flushPromises()
+    expect(saveMemberDefaults).toHaveBeenLastCalledWith(expect.objectContaining({ group_ids: [5] }))
+    dialog.unmount()
+  })
+
+  it('saves a zero daily limit and inherits the monthly limit for future employees only', async () => {
+    const defaults = {
+      name: 'Example', items: [], total: 0, remaining: 20, member_default: 50, concurrency_limit: 500,
+      site_daily_limit: 100, site_total_limit: 3000,
+      member_defaults: { daily_limit: null, total_limit: 500, monthly_reset: true, concurrency: 0, group_ids: null },
+    }
+    const dialog = mount(MemberSettings, {
+      props: { defaults, remaining: 20, memberDefault: 50, groups: [] },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' } } },
+    })
+    const inputs = dialog.findAll('input[type="number"]')
+    await inputs[0]!.setValue('')
+    await inputs[1]!.setValue('0')
+    await inputs[2]!.setValue('30')
+    await dialog.get('input[type="checkbox"]').setValue(false)
+    expect(dialog.find('select').exists()).toBe(true)
+    await dialog.get('form').trigger('submit')
+    await flushPromises()
+    const expected = { total_limit: null, daily_limit: 0, monthly_reset: true, concurrency: 30, group_ids: [] }
+    expect(saveMemberDefaults).toHaveBeenCalledWith(expected)
+    expect(dialog.emitted('defaultsSaved')?.[0]?.[0]).toEqual(expected)
+    expect(dialog.emitted('saved')).toBeUndefined()
+    expect(dialog.emitted('suspend')).toBeUndefined()
+    dialog.unmount()
+  })
+
   it('keeps sub-cent limits and spending distinct from zero', () => {
     expect(formatQuotaAmount(0.001)).toBe('¥0.001')
     expect(formatQuotaAmount(0.0005)).toBe('¥0.0005')

@@ -44,19 +44,25 @@ func RegisterPaymentRoutes(
 	authenticated.Use(panelRateLimiter.Global())
 	{
 		authenticated.GET("/config", paymentHandler.GetPaymentConfig)
-		authenticated.GET("/checkout-info", walletFeatures, paymentHandler.GetCheckoutInfo)
+		authenticated.GET("/checkout-info", paymentHandler.GetCheckoutInfo)
 		authenticated.GET("/plans", personalFeatures, paymentHandler.GetPlans)
 		authenticated.GET("/limits", paymentHandler.GetLimits)
+		authenticated.GET("/enterprise/invoice-profiles", paymentHandler.EnterpriseInvoiceProfiles)
+		authenticated.PUT("/enterprise/invoice-profiles", paymentHandler.EnterpriseInvoiceProfiles)
+		authenticated.DELETE("/enterprise/invoice-profiles", paymentHandler.EnterpriseInvoiceProfiles)
+		authenticated.GET("/enterprise/invoice-sources", paymentHandler.EnterpriseInvoiceSources)
+		authenticated.GET("/enterprise/invoices", paymentHandler.EnterpriseInvoices)
+		authenticated.POST("/enterprise/invoices", paymentHandler.SubmitEnterpriseInvoice)
 
-		orders := authenticated.Group("/orders", walletFeatures)
+		orders := authenticated.Group("/orders")
 		{
 			orders.POST("", paymentHandler.CreateOrder)
 			orders.POST("/verify", paymentHandler.VerifyOrder)
 			orders.GET("/my", paymentHandler.GetMyOrders)
 			orders.GET("/:id", paymentHandler.GetOrder)
 			orders.POST("/:id/cancel", paymentHandler.CancelOrder)
-			orders.POST("/:id/refund-request", paymentHandler.RequestRefund)
-			orders.GET("/refund-eligible-providers", paymentHandler.GetRefundEligibleProviders)
+			orders.POST("/:id/refund-request", walletFeatures, paymentHandler.RequestRefund)
+			orders.GET("/refund-eligible-providers", walletFeatures, paymentHandler.GetRefundEligibleProviders)
 		}
 	}
 
@@ -96,6 +102,10 @@ func RegisterPaymentRoutes(
 	{
 		// Dashboard
 		adminGroup.GET("/dashboard", adminPaymentHandler.GetDashboard)
+		adminGroup.POST("/enterprise/bank", adminPaymentHandler.RegisterEnterpriseBankReceipt)
+		adminGroup.GET("/enterprise/invoices", adminPaymentHandler.EnterpriseInvoices)
+		adminGroup.POST("/enterprise/invoices/:id/issue", adminPaymentHandler.IssueEnterpriseInvoice)
+		adminGroup.POST("/enterprise/invoices/:id/reject", adminPaymentHandler.RejectEnterpriseInvoice)
 
 		// Config
 		adminGroup.GET("/config", adminPaymentHandler.GetConfig)

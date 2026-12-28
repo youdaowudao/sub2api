@@ -1090,11 +1090,15 @@ func (s *VideoRelayService) settleVideoRelayForCustomer(ctx context.Context, tas
 }
 
 func (s *VideoRelayService) videoRelayBillingParams(task *VideoRelayTask, sources *VideoRelayBillingSources, amounts VideoRelaySettlementAmounts) *postUsageBillingParams {
-	return &postUsageBillingParams{
+	params := &postUsageBillingParams{
 		Cost: &CostBreakdown{ActualCost: amounts.ActualCost, TotalCost: amounts.TotalCost},
 		User: &sources.User, APIKey: &sources.Key, Account: &sources.Account, APIKeyService: s.keys,
 		AccountRateMultiplier: sources.Account.BillingRateMultiplier(), Platform: PlatformOpenAI,
 	}
+	if sources.User.EnterpriseID != 0 {
+		params.DeductionKey = balanceNotifyDeductionKey(task.APIKeyID, task.UsageRequestID())
+	}
+	return params
 }
 
 func (s *VideoRelayService) settleVideoRelay(ctx, cleanup context.Context, task *VideoRelayTask, change VideoRelaySettlement) (*VideoRelayTask, *UsageBillingApplyResult, error) {

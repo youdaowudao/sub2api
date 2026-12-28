@@ -33,7 +33,7 @@ func TestEnterprisePersonalFeatureAccess(t *testing.T) {
 		}
 		paths := []string{"/user/aff", "/user/aff/rate", "/subscriptions/active", "/payment/plans"}
 		if role != service.EnterpriseOwner {
-			paths = append(paths, "/user/checkin", "/redeem/history", "/payment/checkout-info", "/payment/orders/my")
+			paths = append(paths, "/user/checkin", "/redeem/history", "/payment/orders/refund-eligible-providers")
 		}
 		for _, path := range paths {
 			w := httptest.NewRecorder()
@@ -45,14 +45,9 @@ func TestEnterprisePersonalFeatureAccess(t *testing.T) {
 			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/user/notify-email/send-code", strings.NewReader("{}")))
 			require.Equal(t, http.StatusForbidden, w.Code, role)
 		}
-		for _, body := range []string{`{"payment_type":"alipay","order_type":"subscription","plan_id":1}`, `{"payment_type":"alipay","order_type":"balance","amount":10}`} {
-			if role == service.EnterpriseOwner && strings.Contains(body, "balance") {
-				continue
-			}
-			w := httptest.NewRecorder()
-			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/payment/orders", strings.NewReader(body)))
-			require.Equal(t, http.StatusForbidden, w.Code, "%s %s", role, body)
-			require.Contains(t, w.Body.String(), "ENTERPRISE_FORBIDDEN")
-		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/payment/orders", strings.NewReader(`{"payment_type":"alipay","order_type":"subscription","plan_id":1}`)))
+		require.Equal(t, http.StatusForbidden, w.Code, role)
+		require.Contains(t, w.Body.String(), "ENTERPRISE_FORBIDDEN")
 	}
 }

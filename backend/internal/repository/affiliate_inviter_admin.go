@@ -11,17 +11,18 @@ import (
 
 func (r *affiliateRepository) LookupInviter(ctx context.Context, lookup service.InviterLookup) (*service.InviterAccount, error) {
 	const projection = "SELECT u.id, u.email, u.username, u.status FROM users u "
+	const personal = "WHERE u.deleted_at IS NULL AND u.enterprise_id IS NULL AND "
 	var query string
 	var arg any
 	switch {
 	case lookup.ID > 0:
-		query = projection + "WHERE u.deleted_at IS NULL AND u.id = $1"
+		query = projection + personal + "u.id = $1"
 		arg = lookup.ID
 	case lookup.Email != "":
-		query = projection + "WHERE u.deleted_at IS NULL AND LOWER(TRIM(u.email)) = $1 LIMIT 2"
+		query = projection + personal + "LOWER(TRIM(u.email)) = $1 LIMIT 2"
 		arg = normalizeEmailLookupValue(lookup.Email)
 	case lookup.Code != "":
-		query = projection + "JOIN user_affiliates a ON a.user_id = u.id WHERE u.deleted_at IS NULL AND a.aff_code = $1"
+		query = projection + "JOIN user_affiliates a ON a.user_id = u.id " + personal + "a.aff_code = $1"
 		arg = lookup.Code
 	default:
 		return nil, service.ErrInvalidInviterInput
@@ -58,7 +59,7 @@ SELECT COALESCE(a.inviter_id, 0), COALESCE(inviter.email, ''), COALESCE(inviter.
 FROM users u
 LEFT JOIN user_affiliates a ON a.user_id = u.id
 LEFT JOIN users inviter ON inviter.id = a.inviter_id AND inviter.deleted_at IS NULL AND inviter.status = $3
-WHERE u.id = $1 AND u.deleted_at IS NULL AND u.role = $2`, userID, service.RoleUser, service.StatusActive)
+WHERE u.id = $1 AND u.deleted_at IS NULL AND u.role = $2 AND u.enterprise_id IS NULL`, userID, service.RoleUser, service.StatusActive)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +104,7 @@ type inviterParticipant struct {
 	service.InviterAccount
 	role         string
 	status       string
+	enterprise   bool
 	affiliate    bool
 	currentOwner int64
 }
@@ -110,7 +112,7 @@ type inviterParticipant struct {
 func loadInviterParticipants(ctx context.Context, client *dbent.Client, userID, inviterID int64) (inviterParticipant, inviterParticipant, error) {
 	var target, inviter inviterParticipant
 	rows, err := client.QueryContext(ctx, `
-SELECT u.id, u.email, u.username, u.role, u.status, a.user_id IS NOT NULL, COALESCE(a.inviter_id, 0)
+SELECT u.id, u.email, u.username, u.role, u.status, u.enterprise_id IS NOT NULL, a.user_id IS NOT NULL, COALESCE(a.inviter_id, 0)
 FROM users u
 LEFT JOIN user_affiliates a ON a.user_id = u.id
 WHERE u.id IN ($1, $2) AND u.deleted_at IS NULL`, userID, inviterID)
@@ -121,7 +123,7 @@ WHERE u.id IN ($1, $2) AND u.deleted_at IS NULL`, userID, inviterID)
 	for rows.Next() {
 		var account inviterParticipant
 		if err := rows.Scan(&account.ID, &account.Email, &account.Username, &account.role,
-			&account.status, &account.affiliate, &account.currentOwner); err != nil {
+			&account.status, &account.enterprise, &account.affiliate, &account.currentOwner); err != nil {
 			return target, inviter, err
 		}
 		if account.ID == userID {
@@ -141,7 +143,7 @@ func setUserInviter(ctx context.Context, client *dbent.Client, userID, expectedI
 	if target.ID == 0 {
 		return nil, service.ErrUserNotFound
 	}
-	if target.role != service.RoleUser {
+	if target.role != service.RoleUser || target.enterprise {
 		return nil, service.ErrInviterRequiresUserRole
 	}
 	if target.currentOwner != inviterID && target.currentOwner != expectedID {
@@ -149,7 +151,7 @@ func setUserInviter(ctx context.Context, client *dbent.Client, userID, expectedI
 	}
 	result := &service.InviterChange{PreviousID: target.currentOwner}
 	if inviterID != 0 {
-		if inviter.status == service.StatusActive {
+		if inviter.status == service.StatusActive && !inviter.enterprise {
 			result.Inviter = &inviter.InviterAccount
 		} else if target.currentOwner == inviterID {
 			result.Inviter = &service.InviterAccount{ID: inviterID}
@@ -174,7 +176,9 @@ func setUserInviter(ctx context.Context, client *dbent.Client, userID, expectedI
 	updated, err := client.ExecContext(ctx, `
 UPDATE user_affiliates
 SET inviter_id = NULLIF($2::bigint, 0), updated_at = NOW()
-WHERE user_id = $1 AND inviter_id IS NOT DISTINCT FROM NULLIF($3::bigint, 0)`, userID, inviterID, expectedID)
+WHERE user_id = $1 AND inviter_id IS NOT DISTINCT FROM NULLIF($3::bigint, 0)
+  AND EXISTS (SELECT 1 FROM users WHERE id=$1 AND enterprise_id IS NULL AND deleted_at IS NULL)
+  AND ($2::bigint=0 OR EXISTS (SELECT 1 FROM users WHERE id=$2 AND enterprise_id IS NULL AND deleted_at IS NULL))`, userID, inviterID, expectedID)
 	if err != nil {
 		return nil, fmt.Errorf("save inviter: %w", err)
 	}

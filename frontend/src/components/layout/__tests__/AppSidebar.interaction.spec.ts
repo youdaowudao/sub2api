@@ -59,7 +59,8 @@ describe('sidebar referral promotion integration', () => {
       expect(wrapper.find('a[href="' + path + '"]').exists(), path).toBe(true)
     }
     expect(wrapper.find('a[href="/enterprise"]').exists()).toBe(role !== 'member')
-    expect(wrapper.find('a[href="/redeem"]').exists()).toBe(role === 'owner')
+    if (role !== 'member') expect(wrapper.get('a[href="/enterprise"]').text()).toBe('企业管理')
+    expect(wrapper.find('a[href="/redeem"]').exists()).toBe(role !== 'member')
     expect(wrapper.find('a[href="/subscriptions"]').exists()).toBe(false)
     expect(wrapper.find('a[href="/affiliate"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid=affiliate-promo-card]').exists()).toBe(false)

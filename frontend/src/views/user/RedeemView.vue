@@ -9,11 +9,12 @@
           >
             <Icon name="creditCard" size="xl" class="text-white" />
           </div>
-          <p class="text-sm font-medium text-primary-100">{{ t(user?.enterprise_role === 'owner' ? 'enterprise.balance' : 'redeem.currentBalance') }}</p>
-          <p class="mt-2 text-4xl font-bold text-white">
+          <p v-if="user?.enterprise_role === 'admin'" class="text-lg font-medium text-white">{{ t('enterprise.companyRedeem') }}</p>
+          <p v-else class="text-sm font-medium text-primary-100">{{ t(user?.enterprise_role === 'owner' ? 'enterprise.balance' : 'redeem.currentBalance') }}</p>
+          <p v-if="user?.enterprise_role !== 'admin'" class="mt-2 text-4xl font-bold text-white">
             ¥{{ user?.balance?.toFixed(2) || '0.00' }}
           </p>
-          <p class="mt-2 text-sm text-primary-100">
+          <p v-if="!user?.enterprise_id" class="mt-2 text-sm text-primary-100">
             {{ t('redeem.concurrency') }}: {{ user?.concurrency || 0 }} {{ t('redeem.requests') }}
           </p>
         </div>
@@ -198,8 +199,9 @@
         </div>
       </div>
 
+      <router-link v-if="user?.enterprise_role === 'admin'" to="/enterprise?tab=finance" class="inline-block text-primary-600 dark:text-primary-400">{{ t('enterprise.ledger') }} →</router-link>
       <!-- Recent Activity -->
-      <div class="card">
+      <div v-else class="card">
         <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
           <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
             {{ t('redeem.recentActivity') }}
@@ -507,8 +509,7 @@ const handleRedeem = async () => {
     // Clear the input
     redeemCode.value = ''
 
-    // Refresh history
-    await fetchHistory()
+    if (user.value?.enterprise_role !== 'admin') await fetchHistory()
 
     // Show success toast
     appStore.showSuccess(t('redeem.codeRedeemSuccess'))
@@ -522,7 +523,7 @@ const handleRedeem = async () => {
 }
 
 onMounted(async () => {
-  fetchHistory()
+  if (user.value?.enterprise_role !== 'admin') fetchHistory()
   try {
     const settings = await authAPI.getPublicSettings()
     contactInfo.value = settings.contact_info || ''

@@ -556,7 +556,12 @@
         </fieldset>
 
         <div>
-          <label class="input-label" for="key-form-group">{{ t('keys.groupLabel') }}</label>
+          <label class="input-label" for="key-form-group">
+            {{ t('keys.groupLabel') }}
+            <span v-if="authStore.user?.enterprise_id" class="ml-2 text-xs font-normal text-gray-500 dark:text-dark-300">
+              {{ t('enterprise.rateExcludingTax') }}
+            </span>
+          </label>
           <Select
             :key="showEditModal ? 'edit' : createProvider"
             id="key-form-group"
@@ -1225,6 +1230,9 @@
             {{ (section.category === 'other' ? t('keys.groupPickerOther') : groupCategoryLabel(section.category)) }} {{ section.groups.length }}
           </button>
         </div>
+        <p v-if="authStore.user?.enterprise_id" class="px-4 py-2 text-xs text-gray-500 dark:text-dark-300">
+          {{ t('enterprise.rateExcludingTax') }}
+        </p>
         <!-- Group list -->
         <div
           ref="groupPickerListRef"

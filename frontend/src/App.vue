@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { visibleCustomMenuItems } from '@/utils/customMenuVisibility'
 import { RouterView, useRouter, useRoute } from 'vue-router'
 import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
@@ -22,11 +23,11 @@ const adminSettingsStore = useAdminSettingsStore()
 
 function updateDocumentTitle() {
   const customMenuItems = [
-    ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
-    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
+    ...(visibleCustomMenuItems(appStore.cachedPublicSettings?.custom_menu_items, authStore.user)),
+    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin') : []),
   ]
   document.title = resolveRouteDocumentTitle(route, appStore.siteName, customMenuItems, {
-    billingMode: authStore.user?.enterprise_role === 'owner' ? 'recharge_only' : resolveSiteBillingMode(appStore.cachedPublicSettings),
+    billingMode: authStore.user?.enterprise_id ? 'recharge_only' : resolveSiteBillingMode(appStore.cachedPublicSettings),
   })
 }
 

@@ -77,16 +77,20 @@ func TestEnterpriseEnrollmentAndPermissions(t *testing.T) {
 		require.NoError(t, account.SetPassword("example-password"))
 		require.NoError(t, repo.Create(ctx, account))
 		actor := service.EnterpriseIdentity{UserID: account.ID}
-		require.ErrorIs(t, users.OpenEnterprise(ctx, actor, "Example", "wrong"), service.ErrEnterprisePassword)
-		require.NoError(t, users.OpenEnterprise(ctx, actor, "Example", "example-password"))
+		_, err := users.OpenEnterprise(ctx, actor, "Example", "wrong", "")
+		require.ErrorIs(t, err, service.ErrEnterprisePassword)
+		_, err = users.OpenEnterprise(ctx, actor, "Example", "example-password", "")
+		require.NoError(t, err)
 		actor.CompanyID = actor.UserID
 		actor.Role = service.EnterpriseOwner
-		require.NoError(t, users.OpenEnterprise(ctx, actor, "Other", "example-password"))
+		_, err = users.OpenEnterprise(ctx, actor, "Other", "example-password", "")
+		require.NoError(t, err)
 		return actor
 	}
 	t.Cleanup(func() {
 		for _, query := range []string{
 			`DELETE FROM usage_logs WHERE request_id LIKE $1 OR user_id IN (SELECT id FROM users WHERE email LIKE $1)`,
+			`DELETE FROM redeem_codes WHERE code LIKE $1`,
 			`DELETE FROM usage_billing_dedup WHERE request_id LIKE $1 OR api_key_id IN (SELECT id FROM api_keys WHERE user_id IN (SELECT id FROM users WHERE email LIKE $1))`,
 			`DELETE FROM user_group_rate_multipliers WHERE user_id IN (SELECT id FROM users WHERE email LIKE $1)`,
 			`DELETE FROM user_allowed_groups WHERE user_id IN (SELECT id FROM users WHERE email LIKE $1)`,
@@ -106,6 +110,324 @@ func TestEnterpriseEnrollmentAndPermissions(t *testing.T) {
 	})
 	owner := create(1)
 	other := create(2)
+	t.Run("company_names", func(t *testing.T) {
+		account := &service.User{Email: email(4010), Role: service.RoleUser, Status: service.StatusActive, Concurrency: 5}
+		require.NoError(t, account.SetPassword("example-password"))
+		require.NoError(t, repo.Create(ctx, account))
+		full := tag + "-full"
+		short := tag + "-short%_"
+		opening, err := users.OpenEnterprise(ctx, service.EnterpriseIdentity{UserID: account.ID}, full, "example-password", " "+short+" ")
+		require.NoError(t, err)
+		require.Equal(t, full, opening.Name)
+		require.Equal(t, short, opening.ShortName)
+		actor := service.EnterpriseIdentity{UserID: account.ID, CompanyID: account.ID, Role: service.EnterpriseOwner}
+		summary, err := repo.EnterpriseSummary(ctx, actor)
+		require.NoError(t, err)
+		require.Equal(t, short, summary.ShortName)
+		_, profile, err := auth.Login(service.WithEnterpriseStatus(ctx), account.Email, "example-password")
+		require.NoError(t, err)
+		require.Equal(t, full, profile.EnterpriseName)
+		require.Equal(t, short, profile.EnterpriseShortName)
+		page := pagination.PaginationParams{Page: 1, PageSize: 20}
+		for _, term := range []string{full, short} {
+			found, result, err := repo.ListWithFilters(ctx, page, service.UserListFilters{Search: term, SearchCompany: true})
+			require.NoError(t, err)
+			require.Len(t, found, 1)
+			require.EqualValues(t, 1, result.Total)
+			require.Equal(t, account.ID, found[0].ID)
+			require.Equal(t, full, found[0].EnterpriseName)
+			require.Equal(t, short, found[0].EnterpriseShortName)
+		}
+		require.NoError(t, repo.RenameEnterprise(ctx, actor, full+"-renamed", nil))
+		summary, err = repo.EnterpriseSummary(ctx, actor)
+		require.NoError(t, err)
+		require.Equal(t, short, summary.ShortName)
+		empty := " "
+		require.NoError(t, repo.RenameEnterprise(ctx, actor, full, &empty))
+		summary, err = repo.EnterpriseSummary(ctx, actor)
+		require.NoError(t, err)
+		require.Empty(t, summary.ShortName)
+	})
+	t.Run("member_defaults", func(t *testing.T) {
+		company := create(400)
+		link, err := users.SaveEnterpriseInvitation(ctx, company, service.EnterpriseInvitationSettings{Uses: 3, Hours: 1}, false)
+		require.NoError(t, err)
+		join := func(n int) service.EnterpriseIdentity {
+			_, user, err := auth.RegisterEmail(ctx, email(n), "fixture-password", "", "", "", "", link.Code, service.OAuthRegistrationCaptcha{})
+			require.NoError(t, err)
+			return service.EnterpriseIdentity{UserID: user.ID, CompanyID: company.CompanyID, Role: service.EnterpriseMember}
+		}
+		manager := join(401)
+		initial, err := repo.EnterpriseMembers(ctx, company, service.EnterprisePage{Page: 1, Size: 20})
+		require.NoError(t, err)
+		require.Equal(t, 100.0, initial.SiteDaily)
+		require.Equal(t, 3000.0, initial.SiteTotal)
+		require.Nil(t, initial.MemberDefaults.Daily)
+		require.Nil(t, initial.MemberDefaults.Total)
+		require.True(t, initial.Items[1].Monthly)
+		require.Equal(t, initial.SiteDaily, *initial.Items[1].Daily)
+		require.Equal(t, initial.SiteTotal, *initial.Items[1].Total)
+
+		// The header uses the signed-in account's own day, including held funds.
+		headerCtx := service.WithEnterpriseStatus(ctx)
+		_, signedIn, err := auth.Login(headerCtx, email(401), "fixture-password")
+		require.NoError(t, err)
+		require.Equal(t, initial.Name, signedIn.EnterpriseName)
+		require.NotNil(t, signedIn.EnterpriseDaily)
+		require.Equal(t, 100.0, *signedIn.EnterpriseDaily.Limit)
+		ownerProfile, err := repo.GetByID(headerCtx, company.UserID)
+		require.NoError(t, err)
+		require.Equal(t, initial.Name, ownerProfile.EnterpriseName)
+		require.Nil(t, ownerProfile.EnterpriseDaily)
+		_, err = integrationDB.ExecContext(ctx, `UPDATE enterprise_members SET daily_start=current_date, daily_used=2.125, held=1.5 WHERE user_id=$1`, manager.UserID)
+		require.NoError(t, err)
+		profile, err := repo.GetByID(headerCtx, manager.UserID)
+		require.NoError(t, err)
+		require.Equal(t, 2.125, profile.EnterpriseDaily.Used)
+		require.Equal(t, 1.5, profile.EnterpriseDaily.Held)
+		_, err = integrationDB.ExecContext(ctx, `UPDATE enterprise_members SET daily_start=current_date-1 WHERE user_id=$1`, manager.UserID)
+		require.NoError(t, err)
+		profile, err = repo.GetByID(headerCtx, manager.UserID)
+		require.NoError(t, err)
+		require.Zero(t, profile.EnterpriseDaily.Used)
+		require.Equal(t, 1.5, profile.EnterpriseDaily.Held)
+
+		zero := 0.0
+		policy := service.EnterpriseMemberDefaults{Daily: &zero, Monthly: true, Concurrency: 4, Groups: []int64{}}
+		require.ErrorIs(t, repo.SaveEnterpriseMemberDefaults(ctx, manager, policy), service.ErrEnterpriseForbidden)
+		require.NoError(t, repo.ChangeEnterpriseRole(ctx, company, manager.UserID, service.EnterpriseAdmin))
+		manager.Role = service.EnterpriseAdmin
+		foreign := manager
+		foreign.CompanyID = other.CompanyID
+		require.ErrorIs(t, repo.SaveEnterpriseMemberDefaults(ctx, foreign, policy), service.ErrEnterpriseForbidden)
+		require.NoError(t, repo.SaveEnterpriseMemberDefaults(ctx, manager, policy))
+		employee := join(402)
+		quota, err := repo.EnterpriseQuota(ctx, employee.UserID)
+		require.NoError(t, err)
+		require.True(t, quota.Exceeded)
+		page, err := repo.EnterpriseMembers(ctx, manager, service.EnterprisePage{Page: 1, Size: 20})
+		require.NoError(t, err)
+		require.Equal(t, policy, page.MemberDefaults)
+		require.Equal(t, 100.0, *page.Items[1].Daily)
+		require.Equal(t, 0.0, *page.Items[2].Daily)
+		require.Equal(t, 3000.0, *page.Items[2].Total)
+		require.Equal(t, 4, page.Items[2].Effective)
+		require.Equal(t, []int64{}, page.Items[2].Groups)
+
+		policy.Groups = []int64{-1}
+		require.ErrorIs(t, repo.SaveEnterpriseMemberDefaults(ctx, company, policy), service.ErrEnterpriseGroup)
+		policy.Groups = nil
+		policy.Concurrency = page.Limit + 1
+		require.ErrorIs(t, repo.SaveEnterpriseMemberDefaults(ctx, company, policy), service.ErrEnterpriseCapacity)
+		monthly := 123.45
+		require.NoError(t, repo.SaveEnterpriseMemberDefaults(ctx, company, service.EnterpriseMemberDefaults{Total: &monthly, Monthly: true}))
+		next := join(403)
+		spending, err := repo.EnterpriseSpending(ctx, next.UserID)
+		require.NoError(t, err)
+		require.Equal(t, 100.0, *spending.Daily)
+		require.Equal(t, monthly, *spending.Total)
+		quota, err = repo.EnterpriseQuota(ctx, employee.UserID)
+		require.NoError(t, err)
+		require.True(t, quota.Exceeded)
+	})
+	t.Run("admin_group_access", func(t *testing.T) {
+		company := create(404)
+		invitation, err := users.SaveEnterpriseInvitation(ctx, company, service.EnterpriseInvitationSettings{Uses: 2, Hours: 1}, false)
+		require.NoError(t, err)
+		join := func(n int) int64 {
+			_, user, err := auth.RegisterEmail(ctx, email(n), "fixture-password", "", "", "", "", invitation.Code, service.OAuthRegistrationCaptcha{})
+			require.NoError(t, err)
+			return user.ID
+		}
+		manager, employee := join(405), join(406)
+		require.NoError(t, repo.ChangeEnterpriseRole(ctx, company, manager, service.EnterpriseAdmin))
+		private := mustCreateGroup(t, client, &service.Group{Name: tag + "-admin-scope", IsExclusive: true, RateMultiplier: 1})
+		public := mustCreateGroup(t, client, &service.Group{Name: tag + "-admin-public", RateMultiplier: 1})
+		require.NoError(t, repo.AddGroupToAllowedGroups(ctx, company.UserID, private.ID))
+		_, err = integrationDB.ExecContext(ctx, "UPDATE users SET restrict_public_groups=true WHERE id=$1", company.UserID)
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(ctx, "UPDATE enterprise_members SET group_ids=ARRAY[]::bigint[] WHERE user_id=$1", employee)
+		require.NoError(t, err)
+
+		// A filtered page only contains the manager. The owner is on another page.
+		page := pagination.PaginationParams{Page: 1, PageSize: 1}
+		filters := service.UserListFilters{SearchCompany: true, Search: email(405)}
+		listed, _, err := repo.ListWithFilters(ctx, page, filters)
+		require.NoError(t, err)
+		require.Len(t, listed, 1)
+		require.Equal(t, manager, listed[0].ID)
+		require.Empty(t, listed[0].AllowedGroups)
+		require.True(t, listed[0].CanUseKeyGroup(private))
+		require.False(t, listed[0].CanUseKeyGroup(public))
+		require.Nil(t, listed[0].EnterpriseKeyAccess.MemberGroups)
+		filters.SearchCompany = false
+		personal, _, err := repo.ListWithFilters(ctx, page, filters)
+		require.NoError(t, err)
+		require.Nil(t, personal[0].EnterpriseKeyAccess)
+
+		page.PageSize = 10
+		filters = service.UserListFilters{CompanyID: company.UserID, GroupName: private.Name}
+		staff, total, err := repo.ListWithFilters(ctx, page, filters)
+		require.NoError(t, err)
+		require.Equal(t, int64(2), total.Total)
+		require.Len(t, staff, 2)
+		require.ElementsMatch(t, []int64{company.UserID, manager}, []int64{staff[0].ID, staff[1].ID})
+		// A free-text search also finds explicitly granted public groups.
+		require.NoError(t, repo.AddGroupToAllowedGroups(ctx, company.UserID, public.ID))
+		filters.GroupName = tag + "-admin-pub"
+		staff, total, err = repo.ListWithFilters(ctx, page, filters)
+		require.NoError(t, err)
+		require.Equal(t, int64(2), total.Total)
+		require.Len(t, staff, 2)
+		require.ElementsMatch(t, []int64{company.UserID, manager}, []int64{staff[0].ID, staff[1].ID})
+		filters.GroupName = ""
+		staff, _, err = repo.ListWithFilters(ctx, page, filters)
+		require.NoError(t, err)
+		require.Len(t, staff, 3)
+		for i := range staff {
+			row := &staff[i]
+			if row.ID == employee {
+				require.Equal(t, []int64{}, row.EnterpriseKeyAccess.MemberGroups)
+				require.False(t, row.CanUseKeyGroup(private))
+				require.False(t, row.CanUseKeyGroup(public))
+			}
+			if row.ID == company.UserID {
+				require.Nil(t, row.EnterpriseKeyAccess)
+				require.True(t, row.CanUseKeyGroup(private))
+				require.True(t, row.CanUseKeyGroup(public))
+			}
+		}
+	})
+	t.Run("personal_round_trip", func(t *testing.T) {
+		solo := create(9)
+		personal := service.EnterpriseIdentity{UserID: solo.UserID}
+		first, err := repo.EnterpriseSummary(ctx, solo)
+		require.NoError(t, err)
+		short := tag + "-short"
+		require.NoError(t, repo.RenameEnterprise(ctx, solo, tag+"-solo", &short))
+		link, err := users.SaveEnterpriseInvitation(ctx, solo, service.EnterpriseInvitationSettings{Uses: 1, Hours: 24}, false)
+		require.NoError(t, err)
+		key := mustCreateApiKey(t, client, &service.APIKey{UserID: solo.UserID, Key: tag + "-solo"})
+		keyHash := fmt.Sprintf("%x", sha256.Sum256([]byte(key.Key)))
+		clear := func() {
+			_, err := integrationDB.ExecContext(ctx, "DELETE FROM auth_cache_invalidation_outbox WHERE cache_key=$1", keyHash)
+			require.NoError(t, err)
+		}
+		t.Cleanup(clear)
+		account := mustCreateAccount(t, client, &service.Account{Name: tag + "-solo", Type: service.AccountTypeAPIKey, Platform: service.PlatformAnthropic})
+		ledger := NewUsageBillingRepository(client, integrationDB)
+		codes := NewRedeemCodeRepository(client)
+		redeem := service.NewRedeemService(codes, repo, nil, nil, nil, client, nil, nil)
+		record := func(actor service.EnterpriseIdentity, suffix string, amount float64) {
+			id := tag + "-" + suffix
+			code := &service.RedeemCode{Code: id, Type: service.RedeemTypeBalance, Value: amount, Status: service.StatusUnused}
+			require.NoError(t, codes.Create(ctx, code))
+			_, err := redeem.RedeemForActor(ctx, actor, id)
+			require.NoError(t, err)
+			paid, err := ledger.Apply(ctx, &service.UsageBillingCommand{UserID: solo.UserID, PayerID: actor.CompanyID, APIKeyID: key.ID, RequestID: id, BalanceCost: amount})
+			require.NoError(t, err)
+			require.True(t, paid.Applied)
+			_, err = integrationDB.ExecContext(ctx, `INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,model,actual_cost,billing_type,created_at)
+			 VALUES($1,$2,$3,$4,'fixture',$5,0,clock_timestamp())`, solo.UserID, key.ID, account.ID, id, amount)
+			require.NoError(t, err)
+		}
+		record(solo, "a", 100)
+		on, off := true, false
+		require.NoError(t, repo.SaveEnterpriseControls(ctx, solo.UserID, service.EnterpriseControlChange{OwnerAPIDisabled: &on}))
+		_, err = users.RestorePersonal(ctx, solo)
+		require.ErrorIs(t, err, service.ErrEnterpriseRestricted)
+		require.NoError(t, repo.SaveEnterpriseControls(ctx, solo.UserID, service.EnterpriseControlChange{OwnerAPIDisabled: &off}))
+		_, err = integrationDB.ExecContext(ctx, "UPDATE users SET balance_notify_enabled=false WHERE id=$1", solo.UserID)
+		require.NoError(t, err)
+		clear()
+		enabled, err := users.RestorePersonal(ctx, solo)
+		require.NoError(t, err)
+		require.False(t, enabled)
+		u, err := repo.GetUserForAPIKey(ctx, solo.UserID)
+		require.NoError(t, err)
+		require.Zero(t, u.EnterpriseID)
+		require.Empty(t, u.EnterpriseRole)
+		require.False(t, u.BalanceNotifyEnabled)
+		require.Equal(t, 5, u.Concurrency)
+		require.Equal(t, 123.45, u.Balance)
+		var events int
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT count(*) FROM auth_cache_invalidation_outbox WHERE cache_key=$1", keyHash).Scan(&events))
+		require.Equal(t, 1, events)
+		found, _, err := repo.ListWithFilters(ctx, pagination.PaginationParams{Page: 1, PageSize: 20}, service.UserListFilters{Search: tag + "-solo", SearchCompany: true})
+		require.NoError(t, err)
+		require.Len(t, found, 1)
+		require.Equal(t, tag+"-solo", found[0].EnterpriseName)
+		require.Empty(t, found[0].EnterpriseRole)
+		record(personal, "b", 500)
+		opening, err := users.OpenEnterprise(ctx, personal, "Other", "example-password", "Changed")
+		require.NoError(t, err)
+		require.Equal(t, tag+"-solo", opening.Name)
+		require.Equal(t, short, opening.ShortName)
+		require.False(t, opening.NotifyEnabled)
+		restored, err := repo.GetByID(ctx, solo.UserID)
+		require.NoError(t, err)
+		require.False(t, restored.BalanceNotifyEnabled)
+		_, _, err = auth.CheckEnterpriseInvitation(ctx, link.Code)
+		require.ErrorIs(t, err, service.ErrEnterpriseInvitation)
+		record(solo, "c", 20)
+		again, err := repo.EnterpriseSummary(ctx, solo)
+		require.NoError(t, err)
+		require.Equal(t, tag+"-solo", again.Name)
+		require.Equal(t, first.CreatedAt, again.CreatedAt)
+		require.Equal(t, 123.45, *again.Balance)
+		filter := service.EnterpriseReportFilter{Start: time.Now().Add(-time.Hour), Cutoff: time.Now().Add(time.Hour), Page: 1, Size: 20}
+		finance, err := repo.EnterpriseFinance(ctx, solo, filter)
+		require.NoError(t, err)
+		var report struct {
+			Income, Cost float64
+			Total        int
+		}
+		require.NoError(t, json.Unmarshal(finance, &report))
+		require.Equal(t, 120.0, report.Income)
+		require.Equal(t, 120.0, report.Cost)
+		require.Equal(t, 2, report.Total)
+		usage, err := repo.EnterpriseUsage(ctx, solo, filter, false)
+		require.NoError(t, err)
+		var stats struct {
+			Total struct {
+				Cost     float64
+				Requests int
+			}
+		}
+		require.NoError(t, json.Unmarshal(usage, &stats))
+		require.Equal(t, 120.0, stats.Total.Cost)
+		require.Equal(t, 2, stats.Total.Requests)
+		_, err = users.RestorePersonal(ctx, solo)
+		require.NoError(t, err)
+		_, err = users.OpenEnterprise(ctx, personal, "Other", "example-password", "")
+		require.NoError(t, err)
+	})
+	t.Run("blacklist_and_restore_serialize", func(t *testing.T) {
+		solo := create(10)
+		start := make(chan struct{})
+		saved := make(chan error, 1)
+		go func() {
+			<-start
+			_, err := users.RestorePersonal(ctx, solo)
+			saved <- err
+		}()
+		close(start)
+		affected, err := repo.BatchDisableUsers(ctx, []int64{solo.UserID})
+		require.NoError(t, err)
+		require.Equal(t, []int64{solo.UserID}, affected)
+		restoreErr := <-saved
+		user, err := repo.GetByID(ctx, solo.UserID)
+		require.NoError(t, err)
+		if restoreErr == nil {
+			require.Empty(t, user.EnterpriseRole)
+			require.Equal(t, service.StatusDisabled, user.Status)
+		} else {
+			require.ErrorIs(t, restoreErr, service.ErrEnterpriseRestricted)
+			control, err := repo.EnterpriseControls(ctx, solo.UserID)
+			require.NoError(t, err)
+			require.True(t, control.OwnerAPIDisabled)
+		}
+	})
 	summary, err := repo.EnterpriseSummary(ctx, owner)
 	require.NoError(t, err)
 	require.Equal(t, "Example", summary.Name)
@@ -113,7 +435,7 @@ func TestEnterpriseEnrollmentAndPermissions(t *testing.T) {
 	require.Equal(t, 500, *summary.Remaining)
 	link, err := users.SaveEnterpriseInvitation(ctx, owner, service.EnterpriseInvitationSettings{Uses: 1, Hours: 24}, false)
 	require.NoError(t, err)
-	require.NoError(t, repo.RenameEnterprise(ctx, owner, "Renamed"))
+	require.NoError(t, repo.RenameEnterprise(ctx, owner, "Renamed", nil))
 	_, name, err := auth.CheckEnterpriseInvitation(ctx, link.Code)
 	require.NoError(t, err)
 	require.Equal(t, "Renamed", name)
@@ -144,7 +466,37 @@ func TestEnterpriseEnrollmentAndPermissions(t *testing.T) {
 	}
 	require.NotNil(t, joined)
 	require.Equal(t, service.EnterpriseMember, joined.EnterpriseRole)
+	_, err = users.RestorePersonal(ctx, owner)
+	require.ErrorIs(t, err, service.ErrEnterpriseHasMembers)
 	require.Zero(t, joined.Balance)
+	t.Run("admin_company_search", func(t *testing.T) {
+		companyName := fmt.Sprintf("公司-%d_%%", owner.UserID)
+		require.NoError(t, repo.RenameEnterprise(ctx, owner, companyName, nil))
+		defer func() { require.NoError(t, repo.RenameEnterprise(ctx, owner, "Renamed", nil)) }()
+		params := pagination.PaginationParams{Page: 1, PageSize: 20, SortBy: "created_at", SortOrder: "desc"}
+		filters := service.UserListFilters{Search: companyName, SearchCompany: true}
+		found, page, err := repo.ListWithFilters(ctx, params, filters)
+		require.NoError(t, err)
+		require.Equal(t, int64(2), page.Total)
+		require.Len(t, found, 2)
+		require.Equal(t, owner.UserID, found[0].ID)
+		require.Equal(t, joined.ID, found[1].ID)
+		companies, _, err := repo.ListWithFilters(ctx, params, service.UserListFilters{Search: companyName, SearchCompany: true, CompanyList: true})
+		require.NoError(t, err)
+		require.Len(t, companies, 1)
+		require.NotNil(t, companies[0].CompanyInfo)
+		require.Equal(t, int64(1), companies[0].CompanyInfo.Members)
+		staff, _, err := repo.ListWithFilters(ctx, params, service.UserListFilters{CompanyID: owner.UserID})
+		require.NoError(t, err)
+		require.Len(t, staff, 2)
+		require.Equal(t, owner.UserID, staff[0].ID)
+		require.Equal(t, joined.ID, staff[1].ID)
+		require.Equal(t, companyName, found[0].EnterpriseName)
+		filters.SearchCompany = false
+		found, _, err = repo.ListWithFilters(ctx, params, filters)
+		require.NoError(t, err)
+		require.Empty(t, found)
+	})
 	limit, err := quota.GetByUserPlatform(ctx, joined.ID, service.PlatformOpenAI)
 	require.NoError(t, err)
 	require.NotNil(t, limit)
@@ -271,6 +623,40 @@ func TestEnterpriseEnrollmentAndPermissions(t *testing.T) {
 	require.True(t, summary.Self.Monthly)
 	require.NoError(t, repo.ChangeEnterpriseRole(ctx, owner, member.UserID, service.EnterpriseAdmin))
 	member.Role = service.EnterpriseAdmin
+	t.Run("manager_permissions", func(t *testing.T) {
+		require.True(t, owner.Manager())
+		require.True(t, member.Manager())
+		require.True(t, owner.Owner())
+		require.False(t, member.Owner())
+		_, err := users.SaveEnterpriseMember(ctx, member, owner.UserID, service.EnterpriseSettings{})
+		require.ErrorIs(t, err, service.ErrEnterpriseForbidden)
+		_, err = users.SaveEnterpriseMember(ctx, member, member.UserID, service.EnterpriseSettings{})
+		require.ErrorIs(t, err, service.ErrEnterpriseForbidden)
+		_, err = users.SaveEnterpriseMember(ctx, owner, member.UserID, service.EnterpriseSettings{Total: &total, Daily: &daily, Concurrency: 500})
+		require.NoError(t, err)
+		require.NoError(t, repo.RenameEnterprise(ctx, member, "由企业管理员修改", nil))
+		current, err := repo.EnterpriseSummary(ctx, owner)
+		require.NoError(t, err)
+		require.Equal(t, "由企业管理员修改", current.Name)
+		require.NoError(t, repo.RenameEnterprise(ctx, owner, "Renamed", nil))
+		foreign := member
+		foreign.CompanyID = other.CompanyID
+		require.ErrorIs(t, repo.RenameEnterprise(ctx, foreign, "Other", nil), service.ErrEnterpriseForbidden)
+		require.ErrorIs(t, repo.SetEnterpriseMemberSuspended(ctx, member, owner.UserID, true), service.ErrEnterpriseForbidden)
+		require.ErrorIs(t, repo.ChangeEnterpriseRole(ctx, member, owner.UserID, service.EnterpriseMember), service.ErrEnterpriseForbidden)
+		_, err = users.RestorePersonal(ctx, member)
+		require.ErrorIs(t, err, service.ErrEnterpriseForbidden)
+		link, err := users.SaveEnterpriseInvitation(ctx, owner, service.EnterpriseInvitationSettings{Uses: 1, Hours: 24}, false)
+		require.NoError(t, err)
+		links, err := repo.EnterpriseInvitations(ctx, member, service.EnterprisePage{Page: 1, Size: 5, Status: "active"})
+		require.NoError(t, err)
+		require.Equal(t, link.ID, links.Items[0].ID)
+		require.False(t, links.Items[0].CanRevoke)
+		require.ErrorIs(t, repo.RevokeEnterpriseInvitation(ctx, member, link.ID), service.ErrEnterpriseForbidden)
+		_, _, err = auth.CheckEnterpriseInvitation(ctx, link.Code)
+		require.NoError(t, err)
+		require.NoError(t, repo.RevokeEnterpriseInvitation(ctx, owner, link.ID))
+	})
 	adminLink, err := users.SaveEnterpriseInvitation(ctx, member, service.EnterpriseInvitationSettings{Uses: 2, Hours: 24}, false)
 	require.NoError(t, err)
 	_, _, err = auth.RegisterEmail(ctx, email(5), "fixture-password", "", "", "", "", adminLink.Code, service.OAuthRegistrationCaptcha{})
@@ -278,6 +664,7 @@ func TestEnterpriseEnrollmentAndPermissions(t *testing.T) {
 	_, err = repo.GetByEmail(ctx, email(5))
 	require.ErrorIs(t, err, service.ErrUserNotFound)
 	require.NoError(t, repo.ChangeEnterpriseRole(ctx, owner, member.UserID, service.EnterpriseMember))
+	require.ErrorIs(t, repo.RenameEnterprise(ctx, member, "Stale", nil), service.ErrEnterpriseForbidden)
 	_, _, err = auth.CheckEnterpriseInvitation(ctx, adminLink.Code)
 	require.ErrorIs(t, err, service.ErrEnterpriseInvitation)
 	_, err = users.SaveEnterpriseInvitation(ctx, member, service.EnterpriseInvitationSettings{Uses: 1, Hours: 24}, false)
@@ -286,6 +673,33 @@ func TestEnterpriseEnrollmentAndPermissions(t *testing.T) {
 	_, _, err = auth.CheckEnterpriseInvitation(ctx, adminLink.Code)
 	require.ErrorIs(t, err, service.ErrEnterpriseInvitation)
 	require.ErrorIs(t, repo.ChangeEnterpriseRole(ctx, member, other.UserID, service.EnterpriseAdmin), service.ErrEnterpriseForbidden)
+	t.Run("admin_redeems_for_company", func(t *testing.T) {
+		codes := NewRedeemCodeRepository(client)
+		redeem := service.NewRedeemService(codes, repo, nil, nil, nil, client, nil, nil)
+		value, err := service.GenerateRedeemCode()
+		require.NoError(t, err)
+		code := &service.RedeemCode{Code: value, Type: service.RedeemTypeBalance, Value: 5, Status: service.StatusUnused}
+		require.NoError(t, codes.Create(ctx, code))
+		t.Cleanup(func() { require.NoError(t, codes.Delete(ctx, code.ID)) })
+		_, err = redeem.RedeemForActor(ctx, service.EnterpriseIdentity{UserID: member.UserID, CompanyID: owner.UserID, Role: service.EnterpriseMember}, code.Code)
+		require.ErrorIs(t, err, service.ErrEnterpriseForbidden)
+		_, err = redeem.RedeemForActor(ctx, member, code.Code)
+		require.NoError(t, err)
+		_, err = redeem.RedeemForActor(ctx, member, code.Code)
+		require.ErrorIs(t, err, service.ErrRedeemCodeUsed)
+		var payer, operator int64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT used_by,operator_id FROM redeem_codes WHERE id=$1", code.ID).Scan(&payer, &operator))
+		require.Equal(t, owner.UserID, payer)
+		require.Equal(t, member.UserID, operator)
+		wallet, err := repo.GetByID(ctx, owner.UserID)
+		require.NoError(t, err)
+		require.Equal(t, 128.45, wallet.Balance)
+		staff, err := repo.GetByID(ctx, member.UserID)
+		require.NoError(t, err)
+		require.Zero(t, staff.Balance)
+		_, err = integrationDB.ExecContext(ctx, "UPDATE users SET balance=123.45 WHERE id=$1", owner.UserID)
+		require.NoError(t, err)
+	})
 
 	t.Run("key_access_and_gateway", func(t *testing.T) {
 		cfg := &config.Config{}
@@ -543,6 +957,61 @@ func TestEnterpriseEnrollmentAndPermissions(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 30.0, spending.DailyUsed)
 		require.Equal(t, 30.0, spending.TotalUsed)
+		filter := service.EnterpriseReportFilter{Start: time.Now().Add(-24 * time.Hour), Cutoff: time.Now().Add(time.Minute), Person: member.UserID, Size: 1, Page: 1}
+		asAdmin, err := repo.EnterpriseUsage(ctx, member, filter, false)
+		require.NoError(t, err)
+		_, err = repo.EnterpriseFinance(ctx, member, filter)
+		require.NoError(t, err)
+		raw, err := repo.EnterpriseUsage(ctx, owner, filter, false)
+		require.NoError(t, err)
+		require.JSONEq(t, string(asAdmin), string(raw))
+		var report struct {
+			Total struct {
+				Cost     float64
+				Requests int
+			}
+			Keys []struct {
+				ID   int64
+				Cost float64
+			}
+		}
+		require.NoError(t, json.Unmarshal(raw, &report))
+		require.Equal(t, 30.0, report.Total.Cost)
+		require.Equal(t, 1, report.Total.Requests)
+		require.NotEmpty(t, report.Keys)
+		require.Equal(t, 30.0, report.Keys[0].Cost)
+		require.NotContains(t, string(raw), memberKey.Key)
+		filter.Group = public.ID
+		_, err = integrationDB.ExecContext(ctx, "UPDATE api_keys SET group_id=$1 WHERE id=$2", private.ID, memberKey.ID)
+		require.NoError(t, err)
+		historical, err := repo.EnterpriseUsage(ctx, owner, filter, false)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(historical, &report))
+		require.Len(t, report.Keys, 1)
+		require.Equal(t, 30.0, report.Keys[0].Cost)
+		_, err = integrationDB.ExecContext(ctx, "UPDATE api_keys SET group_id=$1 WHERE id=$2", public.ID, memberKey.ID)
+		require.NoError(t, err)
+		filter.Key = memberKey.ID
+		raw, err = repo.EnterpriseUsage(ctx, owner, filter, true)
+		require.NoError(t, err)
+		var records []struct {
+			UserID int64
+			Cost   float64
+		}
+		require.NoError(t, json.Unmarshal(raw, &records))
+		require.Len(t, records, 1)
+		require.Equal(t, member.UserID, records[0].UserID)
+		require.Equal(t, 30.0, records[0].Cost)
+		filter.Person = other.UserID
+		raw, err = repo.EnterpriseUsage(ctx, owner, filter, true)
+		require.NoError(t, err)
+		require.JSONEq(t, "[]", string(raw))
+		raw, err = repo.EnterpriseFinance(ctx, owner, filter)
+		require.NoError(t, err)
+		var walletReport struct{ Balance, Cost float64 }
+		require.NoError(t, json.Unmarshal(raw, &walletReport))
+		require.Equal(t, 970.0, walletReport.Balance)
+		require.Equal(t, 30.0, walletReport.Cost)
 		limited := mustCreateApiKey(t, client, &service.APIKey{UserID: member.UserID, GroupID: &public.ID, Quota: 10, RateLimit1d: 20})
 		_, err = integrationDB.ExecContext(ctx, `UPDATE api_keys SET quota_used=9, usage_1d=3, window_1d_start=NOW() WHERE id=$1`, limited.ID)
 		require.NoError(t, err)
@@ -801,14 +1270,28 @@ func TestEnterpriseEnrollmentAndPermissions(t *testing.T) {
 			require.NoError(t, err)
 			_, err = users.SaveEnterpriseMember(ctx, owner, second.ID, service.EnterpriseSettings{Daily: &daily})
 			require.NoError(t, err)
+			staff := service.EnterpriseIdentity{UserID: second.ID, CompanyID: owner.UserID, Role: service.EnterpriseMember}
+			filter := service.EnterpriseReportFilter{Start: time.Now().Add(-time.Hour), Cutoff: time.Now(), Page: 1, Size: 10}
+			_, err = repo.EnterpriseUsage(ctx, staff, filter, false)
+			require.ErrorIs(t, err, service.ErrEnterpriseForbidden)
+			_, err = repo.EnterpriseFinance(ctx, staff, filter)
+			require.ErrorIs(t, err, service.ErrEnterpriseForbidden)
 			secondKey := mustCreateApiKey(t, client, &service.APIKey{UserID: second.ID, Key: tag + "-second-member"})
 			secondCharge := charge(secondKey, "second-member", 5)
 			secondCharge.UserID = second.ID
+			_, err = integrationDB.ExecContext(ctx, `UPDATE users SET balance_notify_enabled=true,balance_notify_threshold=CASE WHEN id=$1 THEN 110 WHEN id=$2 THEN 3 ELSE 1 END WHERE id IN ($1,$2,$3)`, owner.UserID, member.UserID, second.ID)
+			require.NoError(t, err)
 			batch, err := ledger.ApplyBatch(ctx, []*service.UsageBillingCommand{charge(a, "admin-batch", 3), secondCharge})
 			require.NoError(t, err)
 			require.False(t, batch[0].Result.EnterpriseQuotaExhausted)
 			require.True(t, batch[1].Result.EnterpriseQuotaExhausted)
 			require.Equal(t, 106.85, *batch[1].Result.NewBalance)
+			require.Nil(t, batch[0].Result.EnterpriseAlert)
+			alert := batch[1].Result.EnterpriseAlert
+			require.NotNil(t, alert)
+			require.True(t, alert.Company)
+			require.Equal(t, owner.UserID, alert.CompanyID)
+			require.NotEmpty(t, alert.Members)
 			firstUsage, err := repo.EnterpriseSpending(ctx, member.UserID)
 			require.NoError(t, err)
 			require.Equal(t, 5.2, firstUsage.TotalUsed)

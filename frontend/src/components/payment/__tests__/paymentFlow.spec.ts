@@ -491,3 +491,18 @@ describe('readPaymentRecoverySnapshot', () => {
     expect(restored?.paymentEnv).toBe('')
   })
 })
+
+
+it('scopes checkout recovery to the current user and keeps an existing personal session compatible', () => {
+  const raw = JSON.stringify({
+    orderId: 7, amount: 10, qrCode: '', expiresAt: '2099-01-01T00:00:00Z', paymentType: 'stripe',
+    payUrl: '', clientSecret: '', outTradeNo: 'fixture', intentId: '', currency: 'CNY', countryCode: '',
+    paymentEnv: '', payAmount: 10, orderType: 'balance', paymentMode: 'redirect', resumeToken: 'fixture', createdAt: Date.now(),
+  })
+  expect(readPaymentRecoverySnapshot(raw, { userId: 1, legacyPersonal: true })?.userId).toBe(1)
+  expect(readPaymentRecoverySnapshot(raw, { userId: 2 })).toBeNull()
+  expect(readPaymentRecoverySnapshot(raw, { userId: 2, resumeToken: 'fixture' })?.orderId).toBe(7)
+  const bound = JSON.stringify({ ...JSON.parse(raw), userId: 1 })
+  expect(readPaymentRecoverySnapshot(bound, { userId: 1 })?.orderId).toBe(7)
+  expect(readPaymentRecoverySnapshot(bound, { userId: 2, legacyPersonal: true })).toBeNull()
+})

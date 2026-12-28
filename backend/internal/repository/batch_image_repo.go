@@ -384,9 +384,10 @@ func (r *batchImageRepository) transitionBatchImageJobStatusWithSQL(ctx context.
 			SELECT 1 FROM (SELECT ` + mediaActorFields + ` FROM ` + mediaActorSources + ` AND x.id=j.user_id) u
 			JOIN api_keys k ON k.user_id=u.id AND k.id=j.api_key_id
 			LEFT JOIN groups g ON g.id=k.group_id
-			WHERE u.enterprise_id=j.payer_id AND u.status='active' AND u.deleted_at IS NULL AND u.concurrency>0
+			WHERE COALESCE(u.enterprise_id,u.id)=j.payer_id AND u.status='active' AND u.deleted_at IS NULL
+			  AND (u.enterprise_id IS NULL OR u.concurrency>0)
 			  AND k.deleted_at IS NULL AND k.status IN ('active','quota_exhausted') AND k.group_id IS NOT DISTINCT FROM j.group_id
-			  AND (u.id=u.enterprise_id OR (k.group_id IS NULL AND u.member_groups IS NULL AND NOT u.restrict_public_groups)
+			  AND (u.id=j.payer_id OR (k.group_id IS NULL AND u.member_groups IS NULL AND NOT u.restrict_public_groups)
 			    OR (g.deleted_at IS NULL AND g.status='active' AND g.platform='gemini' AND g.allow_batch_image_generation
 			        AND g.subscription_type<>'subscription' AND (u.member_groups IS NULL OR g.id=ANY(u.member_groups))
 			        AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (

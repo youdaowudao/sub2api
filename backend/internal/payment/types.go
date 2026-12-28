@@ -4,6 +4,9 @@ package payment
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
 	"time"
 )
 
@@ -178,6 +181,18 @@ type PaymentNotification struct {
 	Status   string // "success" or "failed"
 	RawData  string // Raw notification body for audit
 	Metadata map[string]string
+}
+
+// ErrRefundOutcomeUnknown 表示退款请求已尝试提交，但没有收到确定结果。
+var ErrRefundOutcomeUnknown = errors.New("refund outcome unknown")
+
+// RefundSubmissionError 只用于提交退款本身，查询原订单或取访问令牌的错误不走这里。
+func RefundSubmissionError(err error) error {
+	var networkErr net.Error
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &networkErr) && networkErr.Timeout()) {
+		return fmt.Errorf("%w: %w", ErrRefundOutcomeUnknown, err)
+	}
+	return err
 }
 
 // RefundRequest contains the parameters for requesting a refund.

@@ -169,7 +169,9 @@ func (s *ModelPlazaService) UserVideoCatalog(ctx context.Context, keyService *AP
 	if user.IsEnterpriseMember() {
 		allowed, rates, err = keyService.MemberGroupPrices(ctx, user.ID, user.EnterpriseID)
 	} else {
-		allowed, restrict, err = keyService.GetUserGroupVisibilityFromAuth(ctx, user.ID, user.AllowedGroups, user.RestrictPublicGroups)
+		var visibility GroupVisibility
+		visibility, err = keyService.GetUserGroupVisibilityFromAuth(ctx, user.ID, user.AllowedGroups, user.RestrictPublicGroups)
+		allowed, restrict = visibility.Allowed, visibility.Restricted
 	}
 	if err != nil {
 		return nil, err

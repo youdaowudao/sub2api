@@ -152,7 +152,19 @@ var auditActionOverrides = map[string]string{
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
+	"PUT /api/v1/payment/enterprise/invoice-profiles":           {},
+	"DELETE /api/v1/payment/enterprise/invoice-profiles":        {},
+	"POST /api/v1/payment/enterprise/invoices":                  {},
+	"POST /api/v1/admin/payment/enterprise/bank":                {},
+	"POST /api/v1/admin/payment/enterprise/invoices/:id/issue":  {},
+	"POST /api/v1/admin/payment/enterprise/invoices/:id/reject": {},
+	"POST /api/v1/enterprise/transfer":                          {},
+	"PUT /api/v1/enterprise/transfer":                           {},
+	"POST /api/v1/admin/users/:id/enterprise/transfer":          {},
+	"PUT /api/v1/admin/users/:id/enterprise/transfer":           {},
 	"POST /api/v1/enterprise/open":                              {},
+	"POST /api/v1/enterprise/personal":                          {},
+	"PUT /api/v1/enterprise/member-defaults":                    {},
 	"POST /api/v1/auth/register":                                {},
 	"POST /api/v1/admin/accounts/video-pricing-preview":         {},
 	"PATCH /api/v1/admin/groups/:id":                            {},

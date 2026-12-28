@@ -2262,7 +2262,15 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 				return false
 			}
 			disabled := true
-			if err := repo.SaveEnterpriseControls(ctx, user.ID, EnterpriseControlChange{OwnerAPIDisabled: &disabled}); err != nil {
+			err := repo.SaveEnterpriseControls(ctx, user.ID, EnterpriseControlChange{OwnerAPIDisabled: &disabled})
+			if errors.Is(err, ErrEnterpriseForbidden) {
+				// A switch may have committed between reading the user and acquiring
+				// the company lock. The bulk path resolves the current identity.
+				if accounts, ok := s.userRepo.(UserEmailBlacklistRepository); ok {
+					_, err = accounts.BatchDisableUsers(ctx, []int64{user.ID})
+				}
+			}
+			if err != nil {
 				slog.Warn("content_moderation.ban_update_user_failed", "user_id", user.ID, "error", err)
 				return false
 			}

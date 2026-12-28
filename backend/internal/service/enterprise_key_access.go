@@ -14,8 +14,8 @@ func (u *User) HasNoEnterpriseSlots() bool {
 	return u != nil && u.EnterpriseID > 0 && u.Concurrency <= 0
 }
 
-// This policy is loaded only for API keys. A nil member list follows the
-// company, whereas an empty list deliberately grants no group.
+// The key picker and the site administrator's roster use the same policy.
+// A nil member list follows the company. An empty list grants no group.
 type EnterpriseKeyAccess struct {
 	MemberGroups  []int64 `json:"member_groups"`
 	CompanyGroups []int64 `json:"company_groups,omitempty"`

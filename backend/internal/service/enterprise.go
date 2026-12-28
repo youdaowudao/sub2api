@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +30,10 @@ var (
 	ErrEnterpriseGroup           = infraerrors.Conflict("ENTERPRISE_GROUP", "公司可用分组已变化，请刷新后重新选择")
 	ErrEnterprisePassword        = infraerrors.BadRequest("ENTERPRISE_PASSWORD", "密码不正确，账号未转换")
 	ErrEnterpriseNoPassword      = infraerrors.BadRequest("ENTERPRISE_NO_PASSWORD", "请先设置登录密码")
+	ErrEnterpriseHasMembers      = infraerrors.Conflict("ENTERPRISE_HAS_MEMBERS", "公司还有成员，包括已停用的成员。请先处理成员归属，再切回个人")
+	ErrEnterprisePendingInvoice  = infraerrors.Conflict("ENTERPRISE_PENDING_INVOICE", "还有开票申请待处理，请等审核完成后再切回个人")
+	ErrEnterprisePendingBank     = infraerrors.Conflict("ENTERPRISE_PENDING_BANK", "还有对公转账待处理，请联系客服确认到账和开票进度")
+	ErrEnterpriseRestricted      = infraerrors.Conflict("ENTERPRISE_RESTRICTED", "公司或总账户的 API 已停用，请联系主站管理员处理")
 )
 
 func EnterpriseCapacityShortage(shortage int64) error {
@@ -46,12 +52,14 @@ func WantsEnterpriseStatus(ctx context.Context) bool {
 }
 
 type EnterpriseControls struct {
-	Name             string `json:"name"`
-	CompanyDisabled  bool   `json:"company_disabled"`
-	OwnerAPIDisabled bool   `json:"owner_api_disabled"`
-	Limit            int    `json:"concurrency_limit"`
-	MemberDefault    int    `json:"member_default"`
-	Remaining        int    `json:"remaining"`
+	Name              string                    `json:"name"`
+	BankCreditPercent float64                   `json:"bank_credit_percent"`
+	Invoice           *EnterpriseInvoiceDetails `json:"invoice,omitempty"`
+	CompanyDisabled   bool                      `json:"company_disabled"`
+	OwnerAPIDisabled  bool                      `json:"owner_api_disabled"`
+	Limit             int                       `json:"concurrency_limit"`
+	MemberDefault     int                       `json:"member_default"`
+	Remaining         int                       `json:"remaining"`
 }
 
 type EnterpriseControlChange struct {
@@ -67,8 +75,30 @@ type EnterpriseIdentity struct {
 	Role      string
 }
 
+type EnterpriseOpening struct {
+	Name          string `json:"name"`
+	ShortName     string `json:"short_name"`
+	LoginRequired bool   `json:"login_required"`
+	NotifyEnabled bool   `json:"balance_notify_enabled"`
+}
+
+func (a EnterpriseIdentity) Owner() bool {
+	return a.CompanyID > 0 && a.UserID == a.CompanyID && a.Role == EnterpriseOwner
+}
+
 func (a EnterpriseIdentity) Manager() bool {
-	return a.CompanyID > 0 && (a.Role == EnterpriseOwner || a.Role == EnterpriseAdmin)
+	return a.Owner() || (a.CompanyID > 0 && a.UserID > 0 && a.UserID != a.CompanyID && a.Role == EnterpriseAdmin)
+}
+
+func (a EnterpriseIdentity) CanManageMember(id int64) bool {
+	return a.Manager() && id > 0 && id != a.UserID && id != a.CompanyID
+}
+
+func (a EnterpriseIdentity) WalletID() int64 {
+	if a.CompanyID > 0 {
+		return a.CompanyID
+	}
+	return a.UserID
 }
 
 type EnterpriseSummary struct {
@@ -76,9 +106,13 @@ type EnterpriseSummary struct {
 	OwnerAPIDisabled bool              `json:"owner_api_disabled"`
 	LoginRequired    bool              `json:"login_required"`
 	Name             string            `json:"name"`
+	ShortName        string            `json:"short_name,omitempty"`
 	CreatedAt        time.Time         `json:"created_at"`
 	OwnerEmail       string            `json:"owner_email,omitempty"`
 	Balance          *float64          `json:"balance,omitempty"`
+	Allocated        *float64          `json:"allocated,omitempty"`
+	WithoutLimit     *int              `json:"without_limit,omitempty"`
+	Usage            json.RawMessage   `json:"usage,omitempty"`
 	Frozen           *float64          `json:"frozen,omitempty"`
 	Limit            int               `json:"concurrency_limit,omitempty"`
 	MemberDefault    int               `json:"member_default"`
@@ -107,6 +141,20 @@ type EnterprisePerson struct {
 	GroupNames         []string `json:"group_names,omitempty"`
 }
 
+type EnterpriseReportFilter struct {
+	Start, Cutoff         time.Time
+	Hourly                bool
+	Person, Group, Key    int64
+	Role, Platform, Model string
+	Page, Size            int
+}
+
+type EnterpriseListInfo struct {
+	Members          int64 `json:"members"`
+	Disabled         bool  `json:"disabled"`
+	OwnerAPIDisabled bool  `json:"owner_api_disabled"`
+}
+
 type EnterprisePage struct {
 	Page, Size          int
 	Email, Role, Status string
@@ -114,13 +162,46 @@ type EnterprisePage struct {
 }
 
 type EnterpriseMembers struct {
-	CompanyDisabled  bool               `json:"company_disabled"`
-	OwnerAPIDisabled bool               `json:"owner_api_disabled"`
-	Name             string             `json:"name"`
-	Items            []EnterprisePerson `json:"items"`
-	Total            int64              `json:"total"`
-	MemberDefault    int                `json:"member_default"`
-	Remaining        int                `json:"remaining"`
+	CompanyDisabled  bool                     `json:"company_disabled"`
+	OwnerAPIDisabled bool                     `json:"owner_api_disabled"`
+	Name             string                   `json:"name"`
+	Items            []EnterprisePerson       `json:"items"`
+	Total            int64                    `json:"total"`
+	MemberDefault    int                      `json:"member_default"`
+	MemberDefaults   EnterpriseMemberDefaults `json:"member_defaults"`
+	SiteDaily        float64                  `json:"site_daily_limit"`
+	SiteTotal        float64                  `json:"site_total_limit"`
+	Limit            int                      `json:"concurrency_limit"`
+	Remaining        int                      `json:"remaining"`
+}
+
+// An omitted amount follows the site's starting limit. Zero is a real limit.
+// A nil group list follows the company, whereas an empty list grants no groups.
+type EnterpriseMemberDefaults struct {
+	Daily       *float64 `json:"daily_limit"`
+	Total       *float64 `json:"total_limit"`
+	Monthly     bool     `json:"monthly_reset"`
+	Concurrency int      `json:"concurrency"`
+	Groups      []int64  `json:"group_ids"`
+}
+
+func validEnterpriseAmount(amount float64) bool {
+	// The wallet and member limits are NUMERIC(20,8). Zero is an explicit limit.
+	return amount >= 0 && amount < 1e12 && QuantizeUsageBillingAmount(amount) == amount
+}
+
+func parseEnterpriseAmount(raw string, fallback float64) float64 {
+	amount, err := strconv.ParseFloat(raw, 64)
+	if err != nil || !validEnterpriseAmount(amount) {
+		return fallback
+	}
+	return amount
+}
+
+func (s EnterpriseMemberDefaults) Valid() bool {
+	return (s.Daily == nil || validEnterpriseAmount(*s.Daily)) &&
+		(s.Total == nil || validEnterpriseAmount(*s.Total)) &&
+		s.Concurrency >= 0 && s.Concurrency <= 2147483647
 }
 
 type EnterpriseSettings struct {
@@ -145,12 +226,13 @@ type EnterpriseInvitationSettings struct {
 }
 
 type EnterpriseInvitation struct {
-	ID      int64     `json:"id"`
-	Code    string    `json:"code,omitempty"`
-	Max     int64     `json:"max_uses"`
-	Used    int64     `json:"used"`
-	Expires time.Time `json:"expires_at"`
-	State   string    `json:"state"`
+	ID        int64     `json:"id"`
+	CanRevoke bool      `json:"can_revoke"`
+	Code      string    `json:"code,omitempty"`
+	Max       int64     `json:"max_uses"`
+	Used      int64     `json:"used"`
+	Expires   time.Time `json:"expires_at"`
+	State     string    `json:"state"`
 }
 
 type EnterpriseInvitations struct {
@@ -163,16 +245,21 @@ type EnterpriseInvitations struct {
 // transactions. Keep this capability separate from ordinary user operations.
 type EnterpriseRepository interface {
 	EnterpriseLoginRequired(context.Context, int64) (bool, error)
+	EnterpriseSwitchAccount(context.Context, int64) (*User, error)
 	SetEnterpriseLoginRequired(context.Context, int64, bool) error
 	EnterpriseControls(context.Context, int64) (*EnterpriseControls, error)
 	SaveEnterpriseControls(context.Context, int64, EnterpriseControlChange) error
 	SetEnterpriseMemberSuspended(context.Context, EnterpriseIdentity, int64, bool) error
 	EnterpriseSpending(context.Context, int64) (*EnterpriseSpending, error)
 	EnterpriseKeyUsage(context.Context, int64, int64) (*EnterpriseKeyUsage, error)
-	OpenEnterprise(context.Context, int64, string, string) error
-	RenameEnterprise(context.Context, EnterpriseIdentity, string) error
+	OpenEnterprise(context.Context, int64, string, string, string) (EnterpriseOpening, error)
+	RestorePersonal(context.Context, int64) (bool, error)
+	RenameEnterprise(context.Context, EnterpriseIdentity, string, *string) error
 	EnterpriseSummary(context.Context, EnterpriseIdentity) (*EnterpriseSummary, error)
+	EnterpriseUsage(context.Context, EnterpriseIdentity, EnterpriseReportFilter, bool) (json.RawMessage, error)
+	EnterpriseFinance(context.Context, EnterpriseIdentity, EnterpriseReportFilter) (json.RawMessage, error)
 	EnterpriseMembers(context.Context, EnterpriseIdentity, EnterprisePage) (*EnterpriseMembers, error)
+	SaveEnterpriseMemberDefaults(context.Context, EnterpriseIdentity, EnterpriseMemberDefaults) error
 	EnterpriseGroups(context.Context, EnterpriseIdentity, []int64) ([]EnterpriseGroup, error)
 	EnterpriseMemberGroups(context.Context, int64, int64) ([]EnterpriseGroup, error)
 	SaveEnterpriseMember(context.Context, EnterpriseIdentity, int64, EnterpriseSettings, func(context.Context, EnterpriseQuotaState) error) (*EnterpriseSpending, error)
@@ -195,6 +282,14 @@ type EnterpriseKeyUsage struct {
 
 // EnterpriseSpending is the member's own view for /v1/usage. This response
 // never includes a company wallet or another member's data.
+// EnterpriseDaily is the signed-in member's own quota, independent of the
+// company wallet. A nil limit means no daily quota is being tracked.
+type EnterpriseDaily struct {
+	Limit *float64 `json:"daily_limit"`
+	Used  float64  `json:"daily_used"`
+	Held  float64  `json:"held"`
+}
+
 type EnterpriseSpending struct {
 	Daily     *float64 `json:"daily_limit"`
 	Total     *float64 `json:"total_limit"`
@@ -226,26 +321,37 @@ func (s *UserService) Enterprise() (EnterpriseRepository, error) {
 	return repo, nil
 }
 
-func (s *UserService) OpenEnterprise(ctx context.Context, actor EnterpriseIdentity, name, password string) error {
-	if actor.Role == EnterpriseOwner && actor.CompanyID == actor.UserID {
-		return nil
+func (s *UserService) OpenEnterprise(ctx context.Context, actor EnterpriseIdentity, name, password, shortName string) (EnterpriseOpening, error) {
+	if actor.Owner() {
+		return EnterpriseOpening{}, nil
 	}
 	if actor.CompanyID != 0 {
-		return ErrEnterpriseForbidden
+		return EnterpriseOpening{}, ErrEnterpriseForbidden
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return ErrEnterpriseConfig
+		return EnterpriseOpening{}, ErrEnterpriseConfig
 	}
 	repo, err := s.Enterprise()
 	if err != nil {
-		return err
+		return EnterpriseOpening{}, err
 	}
-	return repo.OpenEnterprise(ctx, actor.UserID, name, password)
+	return repo.OpenEnterprise(ctx, actor.UserID, name, password, shortName)
+}
+
+func (s *UserService) RestorePersonal(ctx context.Context, actor EnterpriseIdentity) (bool, error) {
+	if !actor.Owner() {
+		return false, ErrEnterpriseForbidden
+	}
+	repo, err := s.Enterprise()
+	if err != nil {
+		return false, err
+	}
+	return repo.RestorePersonal(ctx, actor.UserID)
 }
 
 func (s *UserService) SaveEnterpriseMember(ctx context.Context, actor EnterpriseIdentity, id int64, settings EnterpriseSettings) (*EnterpriseSpending, error) {
-	if !actor.Manager() || actor.UserID == id {
+	if !actor.CanManageMember(id) {
 		return nil, ErrEnterpriseForbidden
 	}
 	if settings.Concurrency < 0 || (settings.Total != nil && *settings.Total < 0) || (settings.Daily != nil && *settings.Daily < 0) {
@@ -276,7 +382,7 @@ func (s *UserService) SaveEnterpriseInvitation(ctx context.Context, actor Enterp
 	if defaults {
 		return nil, repo.SaveEnterpriseDefaults(ctx, actor, settings)
 	}
-	var raw [32]byte
+	var raw [12]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, err
 	}

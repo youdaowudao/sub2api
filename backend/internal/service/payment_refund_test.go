@@ -216,7 +216,9 @@ func TestExecuteEasyPayRefundSuccessCode(t *testing.T) {
 		name, configuredCode, responseCode string
 		amount                             float64
 		wantSuccess                        bool
+		interruptAfterSubmit               bool
 	}{
+		{name: "interrupt_after_submit", amount: 20, interruptAfterSubmit: true},
 		{name: "zero success full", configuredCode: "0", responseCode: "0", amount: 100, wantSuccess: true},
 		{name: "zero success partial", configuredCode: "0", responseCode: "0", amount: 40, wantSuccess: true},
 		{name: "default one success", responseCode: "1", amount: 100, wantSuccess: true},
@@ -228,11 +230,18 @@ func TestExecuteEasyPayRefundSuccessCode(t *testing.T) {
 			ctx := context.Background()
 			client := newPaymentConfigServiceTestClient(t)
 			var calls atomic.Int32
+			refundCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				if r.URL.Path != "/api.php" || r.URL.Query().Get("act") != "refund" || r.FormValue("out_trade_no") != "refund_protocol_order" {
 					t.Errorf("unexpected refund request: %s", r.URL)
 					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if tc.interruptAfterSubmit {
+					cancel()
+					<-r.Context().Done()
 					return
 				}
 				_, _ = fmt.Fprintf(w, `{"code":%s,"msg":"gateway result"}`, tc.responseCode)
@@ -279,7 +288,15 @@ func TestExecuteEasyPayRefundSuccessCode(t *testing.T) {
 			plan, early, err := svc.PrepareRefund(ctx, order.ID, tc.amount, "protocol regression", false, true)
 			require.NoError(t, err)
 			require.Nil(t, early)
-			result, err := svc.ExecuteRefund(ctx, plan)
+			result, err := svc.ExecuteRefund(refundCtx, plan)
+			if tc.interruptAfterSubmit {
+				require.Equal(t, "REFUND_PROCESSING", infraerrors.Reason(err))
+				require.Equal(t, 180.0, balance)
+				_, _, err = svc.PrepareRefund(ctx, order.ID, 10, "retry", true, false)
+				require.Equal(t, "REFUND_PROCESSING", infraerrors.Reason(err))
+				require.Equal(t, int32(1), calls.Load())
+				return
+			}
 			require.NoError(t, err)
 			require.NotNil(t, result)
 			require.Equal(t, tc.wantSuccess, result.Success)

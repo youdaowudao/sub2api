@@ -26,6 +26,7 @@ const appStore = vi.hoisted(() => ({
   publicSettingsLoaded: false,
   cachedPublicSettings: null as null | {
     payment_enabled?: boolean
+    payment_balance_disabled?: boolean
     risk_control_enabled?: boolean
     subscription_enabled?: boolean
     redeem_page_enabled?: boolean
@@ -122,13 +123,8 @@ describe('feature route guard', () => {
   it.each([
     ['member', '/enterprise/', '/profile'],
     ['', '/Enterprise', '/profile'],
-    ['member', '/purchase/', '/dashboard'],
-    ['member', '/orders/', '/dashboard'],
     ['member', '/affiliate/', '/dashboard'],
     ['member', '/redeem/', '/dashboard'],
-    ['admin', '/purchase/', '/dashboard'],
-    ['admin', '/orders/', '/dashboard'],
-    ['admin', '/redeem/', '/dashboard'],
     ['admin', '/affiliate/', '/dashboard'],
     ['owner', '/affiliate/', '/dashboard'],
     ['owner', '/subscriptions/', '/dashboard'],
@@ -139,6 +135,30 @@ describe('feature route guard', () => {
     const { navigation, next } = runGuard({}, path)
     await navigation
     expect(next).toHaveBeenCalledWith(redirect)
+  })
+
+  it.each([
+    ['member', '/purchase/'], ['member', '/orders/'],
+    ['admin', '/purchase/'], ['admin', '/orders/'], ['admin', '/redeem/'],
+  ])('allows %s to use %s', async (role, path) => {
+    authStore.user.enterprise_role = role
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { payment_enabled: true, redeem_page_enabled: true }
+    const { navigation, next } = runGuard({}, path)
+    await navigation
+    expect(next).toHaveBeenCalledWith()
+  })
+
+  it.each(['owner', 'admin', 'member'])('keeps %s orders and pending payment recovery accessible when new balance purchases are disabled', async role => {
+    authStore.user.enterprise_role = role
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { payment_enabled: true, payment_balance_disabled: true, subscription_enabled: true }
+    const purchase = runGuard({ requiresPayment: true }, '/purchase')
+    await purchase.navigation
+    expect(purchase.next).toHaveBeenCalledWith()
+    const orders = runGuard({ requiresPayment: true }, '/orders')
+    await orders.navigation
+    expect(orders.next).toHaveBeenCalledWith()
   })
 
   it('waits for the first public-settings request before deciding payment access', async () => {

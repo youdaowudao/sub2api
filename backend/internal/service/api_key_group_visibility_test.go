@@ -63,11 +63,12 @@ func TestGetUserGroupVisibilityIncludesActiveSubscriptions(t *testing.T) {
 			available, err := svc.GetAvailableGroups(context.Background(), 1)
 			require.NoError(t, err)
 			require.Len(t, available, 1)
-			visible, restrict, err := svc.GetUserGroupVisibility(context.Background(), 1)
+			visibility, err := svc.GetUserGroupVisibility(context.Background(), 1)
 			require.NoError(t, err)
-			require.Equal(t, restricted, restrict)
-			require.Equal(t, map[int64]struct{}{7: {}, 42: {}}, visible)
-			require.Contains(t, visible, available[0].ID, "a subscribed group that can be bound must be visible")
+			require.Equal(t, restricted, visibility.Restricted)
+			require.Equal(t, map[int64]struct{}{7: {}, 42: {}}, visibility.Allowed)
+			require.Equal(t, map[int64]struct{}{42: {}}, visibility.Subscriptions)
+			require.Contains(t, visibility.Allowed, available[0].ID, "a subscribed group that can be bound must be visible")
 		})
 	}
 }
@@ -83,7 +84,8 @@ func TestGetUserGroupVisibilityEmptyAndErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			subs := &visibilitySubRepo{err: tc.subErr}
 			svc := &APIKeyService{userRepo: &visibilityUserRepo{user: &User{ID: 1}, err: tc.userErr}, userSubRepo: subs}
-			got, _, err := svc.GetUserGroupVisibility(context.Background(), 1)
+			visibility, err := svc.GetUserGroupVisibility(context.Background(), 1)
+			got := visibility.Allowed
 			if tc.userErr != nil || tc.subErr != nil {
 				require.ErrorIs(t, err, failure)
 				require.Nil(t, got, "repository failures must not become anonymous visibility")

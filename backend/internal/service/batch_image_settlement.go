@@ -56,13 +56,14 @@ func (r *BatchImageModelPricingResolver) BatchImageUnitPrice(ctx context.Context
 }
 
 type BatchImageSettlementService struct {
-	Ops          *AsyncTaskErrorRecorder
-	Repo         BatchImageRepository
-	BillingRepo  UsageBillingRepository
-	BillingCache *BillingCacheService
-	Pricing      BatchImagePricingResolver
-	AuthCache    APIKeyAuthCacheInvalidator
-	Config       *config.Config
+	Notifications *BalanceNotifyService
+	Ops           *AsyncTaskErrorRecorder
+	Repo          BatchImageRepository
+	BillingRepo   UsageBillingRepository
+	BillingCache  *BillingCacheService
+	Pricing       BatchImagePricingResolver
+	AuthCache     APIKeyAuthCacheInvalidator
+	Config        *config.Config
 }
 
 type BatchImageSettlementResult struct {
@@ -181,7 +182,8 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		},
 	}
 	cmd.Usage = batchImageUsageLog(job, actualCost, result.RequestID, now)
-	if _, err := s.BillingRepo.CaptureBatchImageBalance(ctx, cmd); err != nil {
+	captured, err := s.BillingRepo.CaptureBatchImageBalance(ctx, cmd)
+	if err != nil {
 		if errors.Is(err, ErrBatchImageCommitUncertain) || errors.Is(err, ErrBatchImageAlreadySettled) {
 			check, cancel := context.WithTimeout(context.WithoutCancel(ctx), postUsageBillingTimeout)
 			defer cancel()
@@ -197,6 +199,9 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 			}
 			return nil, ErrBatchImageSettlementBillingFailed.WithCause(err)
 		}
+	}
+	if captured != nil && captured.Applied && captured.EnterpriseAlert != nil {
+		s.Notifications.submitEnterpriseAlert(captured.EnterpriseAlert, balanceNotifyDeductionKey(cmd.APIKeyID, cmd.RequestID))
 	}
 	if actualCost < holdAmount || job.PayerID == 0 {
 		syncBatchFunds(ctx, s.BillingCache, s.AuthCache, job, false, true)

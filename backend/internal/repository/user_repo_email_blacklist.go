@@ -116,13 +116,19 @@ func (r *userRepository) BatchDisableUsers(ctx context.Context, userIDs []int64)
 
 func batchDisableUserRows(ctx context.Context, exec sqlQueryExecutor, userIDs []int64) ([]int64, []int64, error) {
 	rows, err := exec.QueryContext(ctx, `
-WITH restricted AS (
+WITH companies AS MATERIALIZED (
+    SELECT owner_id,upper_inf(personal_periods) AS personal FROM enterprises
+    WHERE owner_id=ANY($2) ORDER BY owner_id FOR UPDATE
+), restricted AS (
     UPDATE enterprises SET owner_api_disabled=true
-    WHERE owner_id IN (SELECT id FROM users WHERE id=ANY($2) AND deleted_at IS NULL AND role<>$3 AND enterprise_role='owner')
+    WHERE owner_id IN (SELECT c.owner_id FROM companies c JOIN users u ON u.id=c.owner_id
+    WHERE NOT c.personal AND u.deleted_at IS NULL AND u.role<>$3)
     AND NOT owner_api_disabled RETURNING owner_id
 ), disabled AS (
 UPDATE users SET status = $1, updated_at = NOW()
-WHERE id = ANY($2) AND deleted_at IS NULL AND role <> $3 AND enterprise_role IS DISTINCT FROM 'owner'
+WHERE id = ANY($2) AND deleted_at IS NULL AND role <> $3
+AND (enterprise_role IS DISTINCT FROM 'owner' OR id IN (SELECT owner_id FROM companies WHERE personal))
+AND id NOT IN (SELECT owner_id FROM companies WHERE NOT personal)
 AND (status <> $1 OR EXISTS (SELECT 1 FROM enterprise_members WHERE user_id=users.id AND suspended_by_company AND NOT site_disabled))
 RETURNING id
 ) SELECT id, false FROM disabled UNION ALL SELECT owner_id,true FROM restricted`, service.StatusDisabled, pq.Array(userIDs), service.RoleAdmin)

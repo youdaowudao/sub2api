@@ -248,6 +248,22 @@ describe('custom page open button', () => {
     }
   })
 
+  it('does not restore a hidden enterprise page from the admin cache', () => {
+    auth.isAdmin = true
+    Object.assign(auth.user, { enterprise_id: 17 })
+    try {
+      const item = { id: 'docs', url: 'https://example.com/docs', visibility: 'user', show_for_enterprise: false }
+      appStore.cachedPublicSettings.custom_menu_items = [item]
+      const cached = { ...item, show_for_enterprise: true }
+      adminSettings.customMenuItems = [cached]
+      const wrapper = mountPage()
+      expect(wrapper.find('iframe').exists()).toBe(false)
+      wrapper.unmount()
+    } finally {
+      Reflect.deleteProperty(auth.user, 'enterprise_id')
+    }
+  })
+
   it('never embeds an invalid canvas menu URL', () => {
     Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], {
       url: 'https://canvas.usegoodai.com/?query=example', visibility: 'user',

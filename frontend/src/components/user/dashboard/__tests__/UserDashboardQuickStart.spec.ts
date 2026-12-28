@@ -15,7 +15,7 @@ const { list, create, getKeyById, getPublicSettings, getAvailable, showSuccess, 
   showSuccess: vi.fn(),
   showError: vi.fn(),
   copyToClipboard: vi.fn().mockResolvedValue(true),
-  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; redeem_page_enabled?: boolean } | null }
+  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; payment_balance_disabled?: boolean; redeem_page_enabled?: boolean } | null }
 }))
 
 vi.mock('@/api/keys', () => ({ keysAPI: { list, create, getById: getKeyById } }))
@@ -73,7 +73,7 @@ describe('quick start panel', () => {
   it('starts with personal keys for employees and hides personal promotions for all company accounts', async () => {
     const employee = await panel({ employee: true })
     expect(employee.get('[data-testid="quick-start-step-1"] a').attributes('data-to')).toBe('/keys')
-    expect(employee.find('[data-testid="quick-start-recharge"]').exists()).toBe(false)
+    expect(employee.get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/purchase')
     expect(employee.find('[data-testid="quick-start-balance"]').exists()).toBe(false)
     const owner = await panel({ companyOwner: true })
     expect(owner.get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/purchase')
@@ -84,6 +84,12 @@ describe('quick start panel', () => {
       await account.get('[data-testid="quick-start-collapse"]').trigger('click')
       expect(account.get('[data-testid="quick-start-tip"]').attributes('data-tip')).not.toBe('invite')
     }
+  })
+
+  it('does not direct employees to subscription-only payments or redemption', async () => {
+    settings.value = { payment_enabled: true, payment_balance_disabled: true, redeem_page_enabled: true }
+    expect((await panel({ employee: true })).find('[data-testid="quick-start-recharge"]').exists()).toBe(false)
+    expect((await panel({ companyOwner: true })).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
   })
 
   it('shows three steps for newcomers and retains the manual collapse control', async () => {

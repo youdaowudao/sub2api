@@ -1151,32 +1151,42 @@ func (s *APIKeyService) SearchAPIKeys(ctx context.Context, userID int64, keyword
 	return keys, nil
 }
 
+// GroupVisibility keeps active subscriptions separate from ordinary group grants.
+// An enterprise owner can still use subscriptions purchased before opening the company.
+type GroupVisibility struct {
+	Allowed       map[int64]struct{}
+	Restricted    bool
+	Subscriptions map[int64]struct{}
+}
+
 // GetUserGroupVisibility 返回 user_allowed_groups 授权及有效订阅的分组 ID 集合，
 // 以及该用户是否开启了公开分组限制。开启时公开分组的可见性也要落在该集合内。
 //
 // 与 GetAvailableGroups 的区别：这里保留普通授权分组的「橱窗」语义，不检查
 // 分组是否活跃；有效订阅也授予对应分组的可见性。返回值恒非 nil。
-func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64) (map[int64]struct{}, bool, error) {
+func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64) (GroupVisibility, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
-		return nil, false, fmt.Errorf("get user: %w", err)
+		return GroupVisibility{}, fmt.Errorf("get user: %w", err)
 	}
 	return s.GetUserGroupVisibilityFromAuth(ctx, userID, user.AllowedGroups, user.RestrictPublicGroups)
 }
 
-func (s *APIKeyService) GetUserGroupVisibilityFromAuth(ctx context.Context, userID int64, allowedGroups []int64, restrictPublicGroups bool) (map[int64]struct{}, bool, error) {
+func (s *APIKeyService) GetUserGroupVisibilityFromAuth(ctx context.Context, userID int64, allowedGroups []int64, restrictPublicGroups bool) (GroupVisibility, error) {
 	allowed := make(map[int64]struct{}, len(allowedGroups))
 	for _, id := range allowedGroups {
 		allowed[id] = struct{}{}
 	}
 	subscriptions, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
 	if err != nil {
-		return nil, false, fmt.Errorf("list active subscriptions: %w", err)
+		return GroupVisibility{}, fmt.Errorf("list active subscriptions: %w", err)
 	}
+	active := make(map[int64]struct{}, len(subscriptions))
 	for _, sub := range subscriptions {
+		active[sub.GroupID] = struct{}{}
 		allowed[sub.GroupID] = struct{}{}
 	}
-	return allowed, restrictPublicGroups, nil
+	return GroupVisibility{Allowed: allowed, Restricted: restrictPublicGroups, Subscriptions: active}, nil
 }
 
 // MemberGroupPrices supplies both the viewer's visible groups and the company

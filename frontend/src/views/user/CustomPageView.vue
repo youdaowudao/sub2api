@@ -169,6 +169,7 @@
 </template>
 
 <script setup lang="ts">
+import { visibleCustomMenuItems } from '@/utils/customMenuVisibility'
 import QuickStartArticle from '@/features/quick-start/components/QuickStartArticle.vue'
 import { BUILTIN_QUICK_START_MENU_ID } from '@/features/quick-start/menu'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -270,13 +271,18 @@ useResizeObserver([embedShell, openButton], () => {
 
 const menuItemId = computed(() => route.params.id as string)
 
-const publicMenuItem = computed(() => appStore.cachedPublicSettings?.custom_menu_items
-  ?.find((item) => item.id === menuItemId.value))
+const publicMenuItem = computed(() => visibleCustomMenuItems(appStore.cachedPublicSettings?.custom_menu_items, authStore.user)
+  .find((item) => item.id === menuItemId.value))
 
 const menuItem = computed(() => {
   if (publicMenuItem.value) return publicMenuItem.value
   if (authStore.isAdmin) {
-    return adminSettingsStore.customMenuItems.find((item) => item.id === menuItemId.value) ?? null
+    // A public entry hidden for this account takes precedence over a stale
+    // administrator cache. Only retain the invalid-canvas warning on a miss.
+    if (appStore.cachedPublicSettings?.custom_menu_items?.some(item => item.id === menuItemId.value)) return null
+    const cached = visibleCustomMenuItems(adminSettingsStore.customMenuItems, authStore.user)
+      .find(item => item.id === menuItemId.value)
+    if (cached?.visibility === 'admin' || canvasMenuMode(cached, BUILTIN_QUICK_START_MENU_ID)) return cached ?? null
   }
   return null
 })

@@ -32,6 +32,7 @@ export type PaymentLaunchKind =
   | 'unhandled'
 
 export interface PaymentRecoverySnapshot {
+  userId?: number
   orderId: number
   amount: number
   qrCode: string
@@ -273,7 +274,7 @@ export function clearPaymentRecoverySnapshot(
 
 export function readPaymentRecoverySnapshot(
   raw: string | null | undefined,
-  options: { now?: number; resumeToken?: string } = {},
+  options: { now?: number; resumeToken?: string; userId?: number; legacyPersonal?: boolean } = {},
 ): PaymentRecoverySnapshot | null {
   if (!raw) return null
 
@@ -306,11 +307,16 @@ export function readPaymentRecoverySnapshot(
     if (Number.isFinite(expiresAt) && expiresAt <= now) {
       return null
     }
+    if (parsed.userId != null && parsed.userId !== options.userId) return null
+    // A pre-upgrade session can restore an older personal checkout. Login
+    // and logout clear unbound snapshots, and a signed return must match.
+    if (parsed.userId == null && options.userId != null && !options.legacyPersonal && !options.resumeToken) return null
     if (options.resumeToken && parsed.resumeToken !== options.resumeToken) {
       return null
     }
 
     return {
+      userId: parsed.userId ?? options.userId,
       orderId: parsed.orderId,
       amount: parsed.amount,
       qrCode: parsed.qrCode,

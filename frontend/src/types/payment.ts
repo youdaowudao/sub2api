@@ -66,8 +66,14 @@ export interface MethodLimitsResponse {
   global_max: number  // widest max across all methods; 0 = no maximum
 }
 
+export interface EnterpriseBillingRates {
+  bank_credit_percent: number
+  invoice_fee_percent: number
+}
+
 /** Response from /payment/checkout-info API — single call for the payment page */
 export interface CheckoutInfoResponse {
+  enterprise_billing?: EnterpriseBillingRates
   methods: Record<string, MethodLimit>
   global_min: number
   global_max: number
@@ -95,6 +101,7 @@ export interface CheckoutInfoResponse {
 // ==================== Orders ====================
 
 export interface PaymentOrder {
+  operator_email?: string
   id: number
   user_id: number
   amount: number

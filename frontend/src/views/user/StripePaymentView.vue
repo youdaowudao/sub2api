@@ -97,6 +97,7 @@
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 import { usePaymentStore } from '@/stores/payment'
 import { paymentAPI } from '@/api/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
@@ -110,6 +111,7 @@ import Icon from '@/components/icons/Icon.vue'
 
 const i18n = useI18n()
 const { t } = i18n
+const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 const paymentStore = usePaymentStore()
@@ -141,7 +143,7 @@ onMounted(async () => {
   // client_secret 只从本浏览器下单时写入的恢复快照读取，且快照订单必须与 URL 订单一致：
   // 不信任 URL 中的 client_secret，避免页面展示的订单与实际收款的 PaymentIntent 被拼接错绑。
   const restored = typeof window !== 'undefined'
-    ? readPaymentRecoverySnapshot(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY), { resumeToken })
+    ? readPaymentRecoverySnapshot(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY), { resumeToken, userId: auth.user?.id, legacyPersonal: !!auth.user && !auth.user.enterprise_id })
     : null
   const clientSecret = orderId && restored?.orderId === orderId ? restored.clientSecret : ''
 

@@ -1,3 +1,4 @@
+import { visibleCustomMenuItems } from '@/utils/customMenuVisibility'
 import { createI18n } from 'vue-i18n'
 
 type LocaleCode = 'en' | 'zh'
@@ -76,10 +77,10 @@ export async function setLocale(locale: string): Promise<void> {
   const authStore = useAuthStore()
   const adminSettingsStore = useAdminSettingsStore()
   const customMenuItems = [
-    ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
-    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
+    ...(visibleCustomMenuItems(appStore.cachedPublicSettings?.custom_menu_items, authStore.user)),
+    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin') : []),
   ]
-  document.title = resolveRouteDocumentTitle(route, appStore.siteName, customMenuItems)
+  document.title = resolveRouteDocumentTitle(route, appStore.siteName, customMenuItems, { billingMode: authStore.user?.enterprise_id ? 'recharge_only' : undefined })
 }
 
 export function getLocale(): LocaleCode {

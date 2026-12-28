@@ -9,7 +9,7 @@
           <template #balance-actions>
             <button v-if="!hasQuota && checkin.enabled" type="button" class="btn btn-sec btn-sm bal-ci" :class="{ 'is-done': checkin.details?.status === 'done', 'is-waiting': checkin.details?.status === 'too_new' }" :disabled="checkinDisabled" :title="checkin.details?.status === 'too_new' ? t('checkin.accountAgeWait',{hours:(checkin.details.min_account_age_days ?? 1)*24}) : undefined" @click="activateCheckin"><Icon :name="checkin.details?.status === 'done' ? 'check' : 'calendar'" size="sm" />{{ checkin.details?.status === 'done' ? t('profile.redesign.todaySigned') : checkin.details?.status === 'too_new' ? (checkin.waitingChecking ? t('checkin.waitingConfirm') : checkin.waitingTime ? t('checkin.waitingRemaining', {time:checkin.waitingTime}) : t('checkin.accountAgeWait', {hours:(checkin.details.min_account_age_days ?? 1)*24})) : t('checkin.headerSign') }}</button>
           </template>
-          <AccountDetails v-if="user?.enterprise_id" />
+          <AccountDetails v-if="user?.enterprise_id" @company="companyName = $event" />
           <div ref="tabBar" class="tabs" role="tablist">
             <button v-for="tab in tabList" :key="tab" type="button" role="tab" :class="{ on: activeTab === tab }" :aria-selected="activeTab === tab" @click="selectTab(tab)">{{ tab === 'enterprise' ? t('enterprise.account') : t('profile.redesign.'+tab) }}<span v-if="tab === 'recharge' && rechargeCount !== null" class="cnt">{{ rechargeCount }}</span></button>
           </div>
@@ -24,8 +24,8 @@
             <ProfileTotpCard />
             <ProfilePasskeyCard :enabled="passkeyEnabled" />
           </section>
-          <OpenEnterprise v-if="activeTab === 'enterprise' && !user?.enterprise_id" />
-          <ProfileBalanceNotifyCard v-if="!hasQuota && user && balanceLowNotifyEnabled" v-show="activeTab === 'notify'" :enabled="user.balance_notify_enabled ?? false" :threshold="user.balance_notify_threshold" :extra-emails="user.balance_notify_extra_emails ?? []" :system-default-threshold="systemDefaultThreshold" :user-email="user.email" />
+          <OpenEnterprise v-if="activeTab === 'enterprise' && !hasQuota" :key="user?.id" :company="companyName" />
+          <ProfileBalanceNotifyCard v-if="user && balanceLowNotifyEnabled" v-show="activeTab === 'notify'" :enabled="user.balance_notify_enabled ?? false" :threshold="user.balance_notify_threshold" :extra-emails="user.balance_notify_extra_emails ?? []" :system-default-threshold="hasQuota ? 0 : user.enterprise_id && !systemDefaultThreshold ? 10 : systemDefaultThreshold" :user-email="user.email" />
         </ProfileInfoCard>
       </div>
     </div>
@@ -80,6 +80,7 @@ const rechargeCount = ref<number | null>(null)
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const user = computed(() => authStore.user)
+const companyName = ref('')
 
 const contactInfo = ref('')
 const balanceLowNotifyEnabled = ref(false)
@@ -95,8 +96,8 @@ const passkeyEnabled = ref(false)
 
 const hasQuota = computed(() => user.value?.enterprise_role === 'admin' || user.value?.enterprise_role === 'member')
 const tabList = computed(() => profileTabs.filter(tab => {
-  if (tab === 'enterprise') return !user.value?.enterprise_id
-  if (hasQuota.value && ['checkin', 'recharge', 'notify'].includes(tab)) return false
+  if (tab === 'enterprise') return !hasQuota.value
+  if (hasQuota.value && ['checkin', 'recharge'].includes(tab)) return false
   return tab !== 'notify' || balanceLowNotifyEnabled.value
 }))
 async function selectTab(tab: ProfileTab) {

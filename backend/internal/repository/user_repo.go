@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -160,7 +161,7 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 		SetRpmLimit(userIn.RPMLimit).
 		SetRestrictPublicGroups(userIn.RestrictPublicGroups)
 	if userIn.EnterpriseID > 0 {
-		builder.SetEnterpriseID(userIn.EnterpriseID).SetEnterpriseRole(userIn.EnterpriseRole)
+		builder.SetEnterpriseID(userIn.EnterpriseID).SetEnterpriseRole(userIn.EnterpriseRole).SetBalanceNotifyEnabled(userIn.BalanceNotifyEnabled)
 	}
 	created, err := builder.Save(txCtx)
 	if err != nil {
@@ -206,22 +207,36 @@ func (r *userRepository) getUserByID(ctx context.Context, id int64, forKey bool)
 		}
 		return out, nil
 	}
+	return r.loadUserProfileGroups(ctx, out)
+}
+
+func (r *userRepository) loadUserProfileGroups(ctx context.Context, out *service.User) (*service.User, error) {
+	id := out.ID
 	if out.EnterpriseID > 0 && service.WantsEnterpriseStatus(ctx) {
 		var data struct {
-			Groups           []int64 `json:"groups"`
-			CompanyDisabled  bool    `json:"company_disabled"`
-			LoginRequired    bool    `json:"login_required"`
-			OwnerAPIDisabled bool    `json:"owner_api_disabled"`
+			Name             string                   `json:"name"`
+			ShortName        string                   `json:"short_name"`
+			Daily            *service.EnterpriseDaily `json:"daily"`
+			Groups           []int64                  `json:"groups"`
+			CompanyDisabled  bool                     `json:"company_disabled"`
+			LoginRequired    bool                     `json:"login_required"`
+			OwnerAPIDisabled bool                     `json:"owner_api_disabled"`
 		}
-		err := r.enterpriseRead(ctx, &data, `SELECT jsonb_build_object('company_disabled',e.company_disabled,
+		err := r.enterpriseRead(ctx, &data, `SELECT jsonb_build_object('name',e.name,'short_name',e.short_name,'company_disabled',e.company_disabled,
 			'owner_api_disabled',e.owner_id=$1 AND e.owner_api_disabled,'login_required',e.login_required,
+			'daily',CASE WHEN m.user_id IS NOT NULL THEN jsonb_build_object('daily_limit',m.daily_limit,
+				'daily_used',`+enterpriseDailyUsed+`,'held',m.held) END,
 			'groups',ARRAY(SELECT group_id FROM user_allowed_groups WHERE user_id=$1 ORDER BY group_id))
-			FROM enterprises e WHERE e.owner_id=$2`, id, out.EnterpriseID)
+			FROM enterprises e LEFT JOIN enterprise_members m ON m.user_id=$1 AND m.user_id<>e.owner_id
+			WHERE e.owner_id=$2`, id, out.EnterpriseID)
 		if err != nil {
 			return nil, err
 		}
 		out.AllowedGroups = data.Groups
 		out.CompanyDisabled = data.CompanyDisabled
+		out.EnterpriseName = data.Name
+		out.EnterpriseShortName = data.ShortName
+		out.EnterpriseDaily = data.Daily
 		out.EnterpriseLoginRequired = data.LoginRequired
 		out.OwnerAPIDisabled = data.OwnerAPIDisabled
 		return out, nil
@@ -312,16 +327,7 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*service
 		return nil, fmt.Errorf("normalized email lookup matched multiple users for %q", strings.TrimSpace(email))
 	}
 	m := matches[0]
-
-	out := userEntityToService(m)
-	groups, err := r.loadAllowedGroups(ctx, []int64{m.ID})
-	if err != nil {
-		return nil, err
-	}
-	if v, ok := groups[m.ID]; ok {
-		out.AllowedGroups = v
-	}
-	return out, nil
+	return r.loadUserProfileGroups(ctx, userEntityToService(m))
 }
 
 func (r *userRepository) Update(ctx context.Context, userIn *service.User, fields service.UserUpdateFields) error {
@@ -627,6 +633,10 @@ func (r *userRepository) deleteUser(ctx context.Context, exec *dbent.Client, id 
 
 	// The account may have opened a company after the administrator read it.
 	affected, err := exec.User.Delete().Where(dbuser.IDEQ(id),
+		func(s *entsql.Selector) {
+			owners := entsql.Dialect(s.Dialect()).Select("owner_id").From(entsql.Table("enterprises"))
+			s.Where(entsql.NotIn(s.C(dbuser.FieldID), owners))
+		},
 		dbuser.Or(dbuser.EnterpriseRoleIsNil(), dbuser.EnterpriseRoleNEQ(service.EnterpriseOwner))).Exec(ctx)
 	if err != nil {
 		return translatePersistenceError(err, service.ErrUserNotFound, nil)
@@ -656,21 +666,43 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	if filters.Role != "" {
 		q = q.Where(dbuser.RoleEQ(filters.Role))
 	}
+	if filters.CompanyList {
+		q = q.Where(dbuser.EnterpriseRoleEQ(service.EnterpriseOwner))
+	} else if filters.CompanyID > 0 {
+		q = q.Where(dbuser.EnterpriseIDEQ(filters.CompanyID))
+	}
 	if filters.Search != "" {
-		q = q.Where(
-			dbuser.Or(
-				dbuser.EmailContainsFold(filters.Search),
-				dbuser.UsernameContainsFold(filters.Search),
-				dbuser.NotesContainsFold(filters.Search),
-				dbuser.HasAPIKeysWith(apikey.KeyContainsFold(filters.Search)),
-			),
-		)
+		matches := []predicate.User{
+			dbuser.EmailContainsFold(filters.Search),
+			dbuser.UsernameContainsFold(filters.Search),
+			dbuser.NotesContainsFold(filters.Search),
+			dbuser.HasAPIKeysWith(apikey.KeyContainsFold(filters.Search)),
+		}
+		if filters.SearchCompany {
+			// Keep a former owner searchable even after returning to a personal account.
+			matches = append(matches, func(s *entsql.Selector) {
+				owners := entsql.Dialect(s.Dialect()).Select("owner_id").From(entsql.Table("enterprises")).
+					Where(entsql.Or(entsql.ContainsFold("name", filters.Search), entsql.ContainsFold("short_name", filters.Search)))
+				account := s.C(dbuser.FieldID)
+				if !filters.CompanyList {
+					account = "COALESCE(" + s.C(dbuser.FieldEnterpriseID) + "," + account + ")"
+				}
+				s.Where(entsql.In(account, owners))
+			})
+		}
+		q = q.Where(dbuser.Or(matches...))
 	}
 
+	showCompanyAccess := !filters.CompanyList && (filters.SearchCompany || filters.CompanyID > 0)
 	if filters.GroupName != "" {
-		q = q.Where(dbuser.HasAllowedGroupsWith(
-			dbgroup.NameContainsFold(filters.GroupName),
-		))
+		own := dbuser.HasAllowedGroupsWith(dbgroup.NameContainsFold(filters.GroupName))
+		if showCompanyAccess {
+			own = dbuser.Or(
+				dbuser.And(dbuser.Or(dbuser.EnterpriseIDIsNil(), dbuser.EnterpriseRoleEQ(service.EnterpriseOwner)), own),
+				memberHasAuthorizedGroup(filters.GroupName),
+			)
+		}
+		q = q.Where(own)
 	}
 
 	if filters.APIKeyGroupID > 0 {
@@ -707,11 +739,41 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	usersQuery := q.
 		Offset(params.Offset()).
 		Limit(params.Limit())
+	defaultOrder := params.SortBy == "created_at" && params.SortOrder == "desc"
+	if defaultOrder && (filters.CompanyID > 0 || (filters.SearchCompany && filters.Search != "" && !filters.CompanyList)) {
+		usersQuery = usersQuery.Order(func(s *entsql.Selector) {
+			s.OrderExpr(entsql.Expr("CASE " + s.C(dbuser.FieldEnterpriseRole) + " WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END"))
+		})
+	}
 	for _, order := range userListOrder(params) {
 		usersQuery = usersQuery.Order(order)
 	}
 
-	users, err := usersQuery.All(userCtx)
+	users, err := usersQuery.Where(func(s *entsql.Selector) {
+		company := s.C(dbuser.FieldEnterpriseID)
+		if filters.SearchCompany {
+			company = "COALESCE(" + company + "," + s.C(dbuser.FieldID) + ")"
+		}
+		if filters.CompanyList {
+			s.AppendSelectExprAs(entsql.Expr(`(SELECT jsonb_build_object('disabled',e.company_disabled,
+                'owner_api_disabled',e.owner_api_disabled,'members',(SELECT count(*) FROM users m
+                WHERE m.enterprise_id=e.owner_id AND m.id<>e.owner_id AND m.deleted_at IS NULL))::text
+                FROM enterprises e WHERE e.owner_id=`+s.C(dbuser.FieldID)+")"), "company_info")
+		}
+		fields := `'name',e.name,'short_name',e.short_name`
+		if showCompanyAccess {
+			// Only invited users inherit the owner's policy. Keep a missing member
+			// row distinct from a member with a NULL (follow the company) assignment.
+			id := s.C(dbuser.FieldID)
+			fields += `, 'access', CASE WHEN e.owner_id<>` + id + ` THEN (
+				SELECT jsonb_build_object('restricted',owner.restrict_public_groups,'member_groups',m.group_ids)
+				FROM users owner JOIN enterprise_members m ON m.user_id=` + id + `
+				WHERE owner.id=e.owner_id AND owner.deleted_at IS NULL AND owner.enterprise_role='owner'
+			) END`
+		}
+		s.AppendSelectExprAs(entsql.Expr(`COALESCE((SELECT jsonb_build_object(`+fields+`)::text
+              FROM enterprises e WHERE e.owner_id=`+company+"), '{}')"), "enterprise_names")
+	}).All(userCtx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -726,10 +788,38 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	for i := range users {
 		userIDs = append(userIDs, users[i].ID)
 		u := userEntityToService(users[i])
+		if u.EnterpriseID != 0 || filters.SearchCompany {
+			names, err := users[i].Value("enterprise_names")
+			if err != nil {
+				return nil, nil, err
+			}
+			var fields struct {
+				Name      string                       `json:"name"`
+				ShortName string                       `json:"short_name"`
+				Access    *service.EnterpriseKeyAccess `json:"access"`
+			}
+			if err := json.Unmarshal([]byte(fmt.Sprint(names)), &fields); err != nil {
+				return nil, nil, err
+			}
+			u.EnterpriseName, u.EnterpriseShortName = fields.Name, fields.ShortName
+			u.EnterpriseKeyAccess = fields.Access
+		}
+		if filters.CompanyList {
+			info, err := users[i].Value("company_info")
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := json.Unmarshal([]byte(fmt.Sprint(info)), &u.CompanyInfo); err != nil {
+				return nil, nil, err
+			}
+		}
 		outUsers = append(outUsers, *u)
 		userMap[u.ID] = &outUsers[len(outUsers)-1]
 	}
 
+	if filters.CompanyList {
+		return outUsers, paginationResultFromTotal(int64(total), params), nil
+	}
 	shouldLoadSubscriptions := filters.IncludeSubscriptions == nil || *filters.IncludeSubscriptions
 	if shouldLoadSubscriptions {
 		// Batch load active subscriptions with groups to avoid N+1.
@@ -751,7 +841,17 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 		}
 	}
 
-	allowedGroupsByUser, err := r.loadAllowedGroups(ctx, userIDs)
+	// The owner may be outside the current page. Read each owner's grants
+	// once in the existing batch, without changing the user's own grants.
+	groupUserIDs := userIDs
+	owners := make(map[int64]bool)
+	for _, u := range outUsers {
+		if u.EnterpriseKeyAccess != nil && userMap[u.EnterpriseID] == nil && !owners[u.EnterpriseID] {
+			owners[u.EnterpriseID] = true
+			groupUserIDs = append(groupUserIDs, u.EnterpriseID)
+		}
+	}
+	allowedGroupsByUser, err := r.loadAllowedGroups(ctx, groupUserIDs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -759,9 +859,38 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 		if groups, ok := allowedGroupsByUser[id]; ok {
 			u.AllowedGroups = groups
 		}
+		if u.EnterpriseKeyAccess != nil {
+			u.EnterpriseKeyAccess.CompanyGroups = allowedGroupsByUser[u.EnterpriseID]
+		}
 	}
 
 	return outUsers, paginationResultFromTotal(int64(total), params), nil
+}
+
+// The selector lists exclusive groups, but its free-text search also matches
+// explicitly granted public groups. Apply the member assignment before paging.
+func memberHasAuthorizedGroup(name string) predicate.User {
+	return func(s *entsql.Selector) {
+		grants := entsql.Table("user_allowed_groups").As("ug")
+		groups := entsql.Table("groups").As("g")
+		members := entsql.Table("enterprise_members").As("m")
+		owners := entsql.Table("users").As("owner")
+		match := entsql.Dialect(s.Dialect()).Select(grants.C("group_id")).From(grants).
+			Join(groups).On(groups.C("id"), grants.C("group_id")).
+			Join(owners).On(owners.C("id"), grants.C("user_id")).
+			Join(members).On(members.C("user_id"), s.C(dbuser.FieldID)).
+			Where(entsql.And(
+				entsql.ColumnsEQ(owners.C("id"), s.C(dbuser.FieldEnterpriseID)),
+				entsql.IsNull(owners.C("deleted_at")),
+				entsql.EQ(owners.C("enterprise_role"), service.EnterpriseOwner),
+				entsql.IsNull(groups.C("deleted_at")),
+				entsql.EQ(groups.C("status"), service.StatusActive),
+				entsql.EQ(groups.C("subscription_type"), service.SubscriptionTypeStandard),
+				entsql.ContainsFold(groups.C("name"), name),
+				entsql.ExprP("(m.group_ids IS NULL OR ug.group_id=ANY(m.group_ids))"),
+			))
+		s.Where(entsql.Exists(match))
+	}
 }
 
 func userListOrder(params pagination.PaginationParams) []func(*entsql.Selector) {
@@ -1016,8 +1145,21 @@ func (r *userRepository) filterUsersByAttributes(ctx context.Context, attrs map[
 }
 
 func (r *userRepository) UpdateBalance(ctx context.Context, id int64, amount float64) error {
+	return r.updateBalance(ctx, id, amount, false)
+}
+
+// A failed refund restores the original deduction even if the user closed
+// that wallet in the meantime. Fresh credits must target an active wallet.
+func (r *userRepository) RestoreRefundBalance(ctx context.Context, id int64, amount float64) error {
+	return r.updateBalance(ctx, id, amount, true)
+}
+
+func (r *userRepository) updateBalance(ctx context.Context, id int64, amount float64, restoringRefund bool) error {
 	client := clientFromContext(ctx, r.client)
 	update := client.User.Update().Where(dbuser.IDEQ(id)).AddBalance(amount)
+	if !restoringRefund {
+		update.Where(dbuser.DeletedAtIsNil())
+	}
 	// Track cumulative recharge amount for percentage-based notifications
 	if amount > 0 {
 		update = update.AddTotalRecharged(amount)
@@ -1086,6 +1228,11 @@ func (r *userRepository) DeductBalance(ctx context.Context, id int64, amount flo
 // Unlike DeductBalance, this refund-specific operation never increases an
 // existing deficit or permits a concurrent deduction to cause an overdraft.
 func (r *userRepository) DeductAvailableBalance(ctx context.Context, id int64, amount float64) (deducted float64, err error) {
+	return r.DeductRefundBalance(ctx, id, amount, true)
+}
+
+// DeductRefundBalance 锁定余额行后核对可扣金额。普通退款余额不足时返回 0，不改余额。
+func (r *userRepository) DeductRefundBalance(ctx context.Context, id int64, amount float64, allowPartial bool) (deducted float64, err error) {
 	if amount < 0 {
 		return 0, fmt.Errorf("deduction amount must be nonnegative")
 	}
@@ -1100,11 +1247,12 @@ func (r *userRepository) DeductAvailableBalance(ctx context.Context, id int64, a
 			SET balance = target.balance - LEAST($1, GREATEST(target.balance, 0)), updated_at = NOW()
 			FROM target
 			WHERE u.id = target.id AND u.deleted_at IS NULL
+				AND ($3 OR target.balance >= $1)
 			RETURNING target.balance - u.balance AS deducted
 		)
-		SELECT deducted FROM updated
+		SELECT COALESCE((SELECT deducted FROM updated), 0) AS deducted FROM target
 	`
-	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, updateSQL, amount, id)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, updateSQL, amount, id, allowPartial)
 	if err != nil {
 		return 0, err
 	}

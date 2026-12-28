@@ -66,11 +66,13 @@
 
         <slot name="actions" />
 
-        <!-- Balance Display -->
+        <!-- Wallet and employee allowance share the same header position. -->
         <div
-          v-if="showBalance"
-          data-tour="header-balance"
+          v-if="showBalance || showQuota"
+          :data-tour="showQuota ? 'header-quota' : 'header-balance'"
+          :title="showQuota ? quotaTitle : undefined"
           class="group relative hidden items-center gap-2 rounded-xl bg-primary-50 px-3 py-1.5 dark:bg-primary-900/20 sm:flex"
+          :class="{ 'shrink-0 text-xs font-medium tabular-nums text-primary-700 dark:text-primary-300': showQuota }"
         >
           <svg
             class="h-4 w-4 text-primary-600 dark:text-primary-400"
@@ -85,34 +87,42 @@
               d="M2.25 18.75a60.07 60.07 0 0115.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 013 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75 0 00-.75.75v.75m0 0H3.75m0 0h-.375a1.125 1.125 0 01-1.125-1.125V15m1.5 1.5v-.75A.75.75 0 003 15h-.75M15 10.5a3 3 0 11-6 0 3 3 0 016 0zm3 0h.008v.008H18V10.5zm-12 0h.008v.008H6V10.5z"
             />
           </svg>
-          <span class="text-sm font-semibold text-primary-700 dark:text-primary-300">
-            <span v-if="user?.enterprise_role === 'owner'" class="mr-1 font-medium">{{ t('enterprise.companyBalance') }}</span>
-            {{ formatHeaderMoney(availableBalance) }}
-          </span>
-          <span
-            v-if="frozenBalance > 0"
-            class="rounded-full bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/40 dark:text-amber-200"
-          >
-            {{ balanceFrozenLabel }}
-          </span>
-          <div
-            class="pointer-events-none absolute right-0 top-full mt-2 hidden w-56 rounded-lg border border-gray-200 bg-white p-3 text-xs shadow-lg group-hover:block dark:border-dark-700 dark:bg-dark-800"
-          >
-            <div class="flex items-center justify-between">
-              <span class="text-gray-500 dark:text-dark-400">{{ balanceAvailableText }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ formatHeaderMoney(availableBalance) }}</span>
-            </div>
-            <div class="mt-2 flex items-center justify-between">
-              <span class="text-gray-500 dark:text-dark-400">{{ balanceFrozenText }}</span>
-              <span class="font-medium text-amber-700 dark:text-amber-200">{{ formatHeaderMoney(frozenBalance) }}</span>
-            </div>
-            <div class="mt-2 border-t border-gray-100 pt-2 dark:border-dark-700">
+          <template v-if="showQuota">
+            <span v-if="dailyUsed" class="hidden lg:inline">{{ t('enterprise.todayUsed') }} {{ dailyUsed }}</span>
+            <span :class="{ 'text-red-600 dark:text-red-400': dailyExhausted }">
+              {{ t('enterprise.todayRemaining') }} {{ dailyRemaining }}
+            </span>
+          </template>
+          <template v-else>
+            <span class="text-sm font-semibold text-primary-700 dark:text-primary-300">
+              <span v-if="user?.enterprise_role === 'owner'" class="mr-1 font-medium">{{ t('enterprise.companyBalance') }}</span>
+              {{ formatHeaderMoney(availableBalance) }}
+            </span>
+            <span
+              v-if="frozenBalance > 0"
+              class="rounded-full bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/40 dark:text-amber-200"
+            >
+              {{ balanceFrozenLabel }}
+            </span>
+            <div
+              class="pointer-events-none absolute right-0 top-full mt-2 hidden w-56 rounded-lg border border-gray-200 bg-white p-3 text-xs shadow-lg group-hover:block dark:border-dark-700 dark:bg-dark-800"
+            >
               <div class="flex items-center justify-between">
-                <span class="text-gray-500 dark:text-dark-400">{{ balanceTotalText }}</span>
-                <span class="font-semibold text-gray-900 dark:text-white">{{ formatHeaderMoney(totalBalance) }}</span>
+                <span class="text-gray-500 dark:text-dark-400">{{ balanceAvailableText }}</span>
+                <span class="font-medium text-gray-900 dark:text-white">{{ formatHeaderMoney(availableBalance) }}</span>
+              </div>
+              <div class="mt-2 flex items-center justify-between">
+                <span class="text-gray-500 dark:text-dark-400">{{ balanceFrozenText }}</span>
+                <span class="font-medium text-amber-700 dark:text-amber-200">{{ formatHeaderMoney(frozenBalance) }}</span>
+              </div>
+              <div class="mt-2 border-t border-gray-100 pt-2 dark:border-dark-700">
+                <div class="flex items-center justify-between">
+                  <span class="text-gray-500 dark:text-dark-400">{{ balanceTotalText }}</span>
+                  <span class="font-semibold text-gray-900 dark:text-white">{{ formatHeaderMoney(totalBalance) }}</span>
+                </div>
               </div>
             </div>
-          </div>
+          </template>
         </div>
 
         <!-- User Dropdown -->
@@ -153,6 +163,22 @@
                 </div>
                 <div class="break-all text-xs text-gray-500 dark:text-dark-400">{{ user.email }}</div>
                 <div class="mt-1 text-xs text-primary-600 dark:text-primary-400">{{ t(user.enterprise_id ? 'enterprise.business' : 'enterprise.personal') }}</div>
+                <div v-if="user.enterprise_id && user.enterprise_name" class="enterprise-name mt-1 text-sm font-semibold">
+                  {{ user.enterprise_short_name || user.enterprise_name }}
+                </div>
+              </div>
+
+              <div v-if="showQuota" data-tour="header-quota-mobile" class="space-y-1 border-b border-gray-100 px-4 py-2 text-xs tabular-nums dark:border-dark-700 lg:hidden">
+                <div v-if="dailyUsed" class="flex flex-wrap justify-between gap-1">
+                  <span>{{ t('enterprise.todayUsed') }}</span><b>{{ dailyUsed }}</b>
+                </div>
+                <div class="flex flex-wrap justify-between gap-1">
+                  <span>{{ t('enterprise.todayRemaining') }}</span>
+                  <b :class="{ 'text-red-600 dark:text-red-400': dailyExhausted }">{{ dailyRemaining }}</b>
+                </div>
+                <div v-if="user.enterprise_daily?.held" class="flex flex-wrap justify-between gap-1">
+                  <span>{{ t('enterprise.held') }}</span><b>{{ formatQuotaAmount(user.enterprise_daily.held) }}</b>
+                </div>
               </div>
 
               <!-- Balance (mobile only) -->
@@ -172,6 +198,11 @@
                 <router-link to="/profile" @click="closeDropdown" class="dropdown-item">
                   <Icon name="user" size="sm" />
                   {{ t('nav.profile') }}
+                </router-link>
+
+                <router-link v-if="enterprisePermissions(user.enterprise_role).manageCompany" to="/enterprise" @click="closeDropdown" class="dropdown-item">
+                  <Icon name="users" size="sm" />
+                  {{ t('enterprise.management') }}
                 </router-link>
 
                 <router-link to="/keys" @click="closeDropdown" class="dropdown-item">
@@ -267,6 +298,7 @@
 </template>
 
 <script lang="ts">
+import { visibleCustomMenuItems } from '@/utils/customMenuVisibility'
 import type { startCanvasConnection as StartCanvasConnection } from '@/features/canvas/connection'
 import type { captureCanvasSession as CaptureCanvasSession } from '@/features/canvas/session'
 import type { startLocalCanvasGroupHost as StartLocalCanvasGroupHost } from '@/features/canvas/hostEntry'
@@ -299,6 +331,8 @@ import { startCanvasConnection } from '@/features/canvas/connection'
 import { startLocalCanvasGroupHost } from '@/features/canvas/hostEntry'
 import { captureCanvasSession } from '@/features/canvas/session'
 import { getAuthToken } from '@/api/auth'
+import { formatQuotaAmount, remainingQuota } from '@/features/enterprise/quota'
+import { enterprisePermissions } from '@/features/enterprise/permissions'
 
 const router = useRouter()
 const route = useRoute()
@@ -310,7 +344,27 @@ const onboardingStore = useOnboardingStore()
 
 const user = computed(() => authStore.user)
 const showBalance = computed(() => !!user.value && (!user.value.enterprise_role || user.value.enterprise_role === 'owner'))
-const canvasItems = computed(() => (appStore.cachedPublicSettings?.custom_menu_items ?? [])
+const showQuota = computed(() => user.value?.enterprise_role === 'member' || user.value?.enterprise_role === 'admin')
+const daily = computed(() => user.value?.enterprise_daily)
+const dailyUsed = computed(() => daily.value?.daily_limit == null ? '' : formatQuotaAmount(daily.value.daily_used))
+const remaining = computed(() => {
+  const quota = daily.value
+  if (!quota || quota.daily_limit === null) return null
+  return remainingQuota(quota.daily_limit, quota.daily_used, quota.held)
+})
+const dailyExhausted = computed(() => remaining.value === 0)
+const dailyRemaining = computed(() => {
+  if (!daily.value) return '—'
+  return remaining.value === null ? t('enterprise.unlimited') : formatQuotaAmount(remaining.value)
+})
+const quotaTitle = computed(() => {
+  const quota = daily.value
+  if (!quota || quota.daily_limit === null) return ''
+  const parts = [t('enterprise.dailyLimit') + ' ' + formatQuotaAmount(quota.daily_limit), t('enterprise.todayUsed') + ' ' + dailyUsed.value]
+  if (quota.held > 0) parts.push(t('enterprise.held') + ' ' + formatQuotaAmount(quota.held))
+  return parts.join(' · ')
+})
+const canvasItems = computed(() => (visibleCustomMenuItems(appStore.cachedPublicSettings?.custom_menu_items, authStore.user))
   .filter((item) => canvasMenuMode(item, BUILTIN_QUICK_START_MENU_ID) === 'canvas'))
 const hasCanvas = computed(() => authStore.isAuthenticated && canvasItems.value.length > 0)
 const canvasButtonLabel = computed(() => t(
@@ -405,16 +459,16 @@ const subscriptionFeatureEnabled = computed(() => isFeatureFlagEnabled(FeatureFl
 
 // /purchase 的标题/描述随站点计费模式切换，与 document.title 共用同一解析。
 const routeMetaKeys = computed(() => resolveRouteMetaKeys(route, {
-  billingMode: authStore.user?.enterprise_role === 'owner' ? 'recharge_only' : resolveSiteBillingMode(appStore.cachedPublicSettings),
+  billingMode: authStore.user?.enterprise_id ? 'recharge_only' : resolveSiteBillingMode(appStore.cachedPublicSettings),
 }))
 
 const pageTitle = computed(() => {
   // For custom pages, use the menu item's label instead of generic "自定义页面"
   if (route.name === 'CustomPage') {
     const id = route.params.id as string
-    const publicItems = appStore.cachedPublicSettings?.custom_menu_items ?? []
+    const publicItems = visibleCustomMenuItems(appStore.cachedPublicSettings?.custom_menu_items, authStore.user)
     const menuItem = publicItems.find((item) => item.id === id)
-      ?? (authStore.isAdmin ? adminSettingsStore.customMenuItems.find((item) => item.id === id) : undefined)
+      ?? (authStore.isAdmin ? adminSettingsStore.customMenuItems.find((item) => item.visibility === 'admin' && item.id === id) : undefined)
     if (menuItem?.label) return menuItem.label
   }
   const titleKey = routeMetaKeys.value.titleKey
@@ -498,7 +552,7 @@ html:not(.dark) .redesign-header h1 + p { color: #53647b; }
 html:not(.dark) .header-actions > a { color: #53647b; }
 html:not(.dark) .header-actions > a:hover { background: rgb(var(--p500) / .08); color: #17263e; }
 .header-actions > a { height: 36px; border-radius: 10px; }
-.header-actions :deep([data-tour="header-balance"]) { height: 34px; }
+.header-actions :deep([data-tour="header-balance"]), .header-actions [data-tour="header-quota"] { height: 34px; }
 @media (max-width: 1279px) {
   .header-actions { gap: 2px; }
   .header-locale :deep(.locale-trigger-label), .header-locale :deep(.locale-trigger-chevron) { display: none; }

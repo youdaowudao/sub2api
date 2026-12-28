@@ -25,8 +25,12 @@ func RegisterUserRoutes(
 	// 用户管理面变更类操作入审计（含 TOTP 启用/禁用、step-up 验证、密码修改等安全事件）
 	authenticated.Use(gin.HandlerFunc(auditLog))
 	registerEnterpriseRoutes(authenticated, h.User)
+	authenticated.POST("/enterprise/open", h.Auth.SwitchEnterprise(false))
+	authenticated.POST("/enterprise/personal", h.Auth.SwitchEnterprise(true))
 	authenticated.POST("/enterprise/verification", h.Auth.EnterpriseVerification)
 	authenticated.PUT("/enterprise/verification", h.Auth.EnterpriseVerification)
+	authenticated.POST("/enterprise/transfer", h.Auth.EnterpriseTransfer)
+	authenticated.PUT("/enterprise/transfer", h.Auth.EnterpriseTransfer)
 	{
 		// 用户接口
 		user := authenticated.Group("/user")
@@ -140,10 +144,10 @@ func RegisterUserRoutes(
 		}
 
 		// 卡密兑换
-		redeem := authenticated.Group("/redeem", walletFeatures)
+		redeem := authenticated.Group("/redeem")
 		{
 			redeem.POST("", h.Redeem.Redeem)
-			redeem.GET("/history", h.Redeem.GetHistory)
+			redeem.GET("/history", walletFeatures, h.Redeem.GetHistory)
 		}
 
 		// 用户订阅

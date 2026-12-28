@@ -52,9 +52,12 @@
             <p class="step-label">{{ t('dashboard.apiKeys') }}</p>
             <p class="step-value tabular-nums">{{ totalApiKeys }}</p>
           </div>
-          <div class="step-foot">
+          <div class="step-foot flex-wrap gap-2">
             <router-link to="/keys" class="btn" :class="hasKeys ? 'btn-secondary' : 'btn-primary'">
               {{ t(hasKeys ? 'dashboard.quickStart.step1Manage' : 'dashboard.quickStart.step1Action') }}
+            </router-link>
+            <router-link v-if="rechargePath" :to="rechargePath" class="btn btn-secondary" data-testid="quick-start-recharge">
+              {{ t('dashboard.quickStart.step2Action') }}
             </router-link>
           </div>
         </div>
@@ -227,6 +230,7 @@ import { hasUsedQuickImportKey, useQuickImportUsage } from '@/features/brand/use
 import { keysAPI } from '@/api/keys'
 import { useAppStore } from '@/stores/app'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
+import { canRechargeBalance } from '@/utils/balanceRecharge'
 import { useClipboard } from '@/composables/useClipboard'
 import type { ApiKey } from '@/types'
 import groupFileImage from '@/assets/quick-start/group-file.png'
@@ -242,6 +246,7 @@ const props = defineProps<{
   balance: number
   employee?: boolean
   companyOwner?: boolean
+  isSimple?: boolean
 }>()
 
 const { t } = useI18n()
@@ -316,6 +321,11 @@ const connectPictures = computed(() => [
 
 const rechargePath = computed(() => {
   const settings = appStore.cachedPublicSettings
+  if (props.employee || props.companyOwner) {
+    if (props.isSimple) return null
+    if (canRechargeBalance(settings)) return '/purchase'
+    return props.companyOwner && resolveFeatureFlag(settings, FeatureFlags.redeemPage) ? '/redeem' : null
+  }
   if (settings?.payment_enabled !== false) return '/purchase'
   return resolveFeatureFlag(settings, FeatureFlags.redeemPage) ? '/redeem' : null
 })

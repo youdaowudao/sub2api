@@ -206,6 +206,13 @@ func (m *mockUserRepo) DeductBalance(ctx context.Context, id int64, amount float
 }
 
 func (m *mockUserRepo) DeductAvailableBalance(ctx context.Context, id int64, amount float64) (float64, error) {
+	return m.DeductRefundBalance(ctx, id, amount, true)
+}
+
+func (m *mockUserRepo) DeductRefundBalance(ctx context.Context, id int64, amount float64, allowPartial bool) (float64, error) {
+	if !allowPartial && m.getByIDUser != nil && m.getByIDUser.Balance < amount {
+		return 0, nil
+	}
 	if m.deductAvailableBalanceFn != nil {
 		return m.deductAvailableBalanceFn(ctx, id, amount)
 	}
@@ -728,11 +735,13 @@ func TestEnterpriseProfileKeepsPersonalEditing(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, name, updated.Username)
 		enabled := true
-		_, err = svc.UpdateProfile(context.Background(), 8, UpdateProfileRequest{BalanceNotifyEnabled: &enabled})
-		require.ErrorIs(t, err, ErrEnterpriseForbidden)
+		updated, err = svc.UpdateProfile(context.Background(), 8, UpdateProfileRequest{BalanceNotifyEnabled: &enabled})
+		require.NoError(t, err)
+		require.True(t, updated.BalanceNotifyEnabled)
 		threshold := 50.0
-		_, err = svc.UpdateProfile(context.Background(), 8, UpdateProfileRequest{BalanceNotifyThreshold: &threshold})
-		require.ErrorIs(t, err, ErrEnterpriseForbidden)
+		updated, err = svc.UpdateProfile(context.Background(), 8, UpdateProfileRequest{BalanceNotifyThreshold: &threshold})
+		require.NoError(t, err)
+		require.Equal(t, &threshold, updated.BalanceNotifyThreshold)
 	}
 }
 

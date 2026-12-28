@@ -10,10 +10,12 @@ import (
 
 func registerEnterpriseRoutes(group *gin.RouterGroup, h *handler.UserHandler) {
 	enterprise := group.Group("/enterprise")
-	enterprise.POST("/open", h.OpenEnterprise)
 	enterprise.GET("/summary", h.EnterpriseSummary)
+	enterprise.GET("/usage", h.EnterpriseUsage)
+	enterprise.GET("/finance", h.EnterpriseFinance)
 	enterprise.PUT("/name", h.RenameEnterprise)
 	enterprise.GET("/members", h.EnterpriseMembers)
+	enterprise.PUT("/member-defaults", h.SaveEnterpriseMemberDefaults)
 	enterprise.GET("/groups", h.EnterpriseGroups)
 	enterprise.PUT("/members/:id", h.SaveEnterpriseMember)
 	enterprise.PUT("/members/:id/role", h.ChangeEnterpriseRole)
@@ -24,8 +26,8 @@ func registerEnterpriseRoutes(group *gin.RouterGroup, h *handler.UserHandler) {
 	enterprise.DELETE("/invitations/:id", h.RevokeEnterpriseInvitation)
 }
 
-// A company has one wallet. Its owner can still use the existing balance
-// and redemption routes until the enterprise finance page is connected.
+// Only the owner may act on the company wallet for refunds, check-ins and
+// notification addresses. Purchases and redemptions use their own scopes.
 func walletFeatures(c *gin.Context) {
 	subject, _ := middleware.GetAuthSubjectFromContext(c)
 	if subject.EnterpriseID != 0 && subject.EnterpriseRole != service.EnterpriseOwner {

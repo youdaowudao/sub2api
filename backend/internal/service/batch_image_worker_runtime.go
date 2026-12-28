@@ -31,6 +31,7 @@ func ProvideBatchImageWorkerRuntime(
 	authCache APIKeyAuthCacheInvalidator,
 	cfg *config.Config,
 	ops *AsyncTaskErrorRecorder,
+	notifications *BalanceNotifyService,
 ) *BatchImageWorkerRuntime {
 	processor := &BatchImagePipelineProcessor{
 		ProviderProcessor: &BatchImageProviderProcessor{
@@ -43,13 +44,14 @@ func ProvideBatchImageWorkerRuntime(
 			AuthCache:        authCache,
 		},
 		SettlementService: &BatchImageSettlementService{
-			Ops:          ops,
-			Repo:         repo,
-			BillingRepo:  billingRepo,
-			BillingCache: billingCache,
-			Pricing:      pricing,
-			AuthCache:    authCache,
-			Config:       cfg,
+			Notifications: notifications,
+			Ops:           ops,
+			Repo:          repo,
+			BillingRepo:   billingRepo,
+			BillingCache:  billingCache,
+			Pricing:       pricing,
+			AuthCache:     authCache,
+			Config:        cfg,
 		},
 	}
 	runtime := NewBatchImageWorkerRuntime(NewBatchImageWorker(queue, processor, NewBatchImageWorkerOptionsFromConfig(cfg)), cfg)

@@ -170,9 +170,9 @@ func lockVideoRelayBillingSources(ctx context.Context, tx *sql.Tx, task *service
 	userFields := `deleted_at IS NOT NULL`
 	userDest := []any{&deleted}
 	if readChargeFields && !task.IsEnterpriseMember() {
-		userFields += `,email,COALESCE(username,''),balance,total_recharged,balance_notify_enabled,
+		userFields += `,COALESCE(enterprise_id,0),email,COALESCE(username,''),balance,total_recharged,balance_notify_enabled,
 			balance_notify_threshold_type,balance_notify_threshold,balance_notify_extra_emails`
-		userDest = append(userDest, &sources.User.Email, &sources.User.Username, &sources.User.Balance,
+		userDest = append(userDest, &sources.User.EnterpriseID, &sources.User.Email, &sources.User.Username, &sources.User.Balance,
 			&sources.User.TotalRecharged, &sources.User.BalanceNotifyEnabled, &sources.User.BalanceNotifyThresholdType,
 			&sources.User.BalanceNotifyThreshold, &notifyEmails)
 	}

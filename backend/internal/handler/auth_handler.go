@@ -262,7 +262,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	token, user, err := h.authService.Login(c.Request.Context(), req.Email, req.Password)
+	token, user, err := h.authService.Login(service.WithEnterpriseStatus(c.Request.Context()), req.Email, req.Password)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

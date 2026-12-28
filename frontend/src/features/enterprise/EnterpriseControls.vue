@@ -4,25 +4,24 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { apiClient } from '@/api/client'
 import { useAppStore } from '@/stores'
-import { errorText, type EnterpriseStatus } from './api'
+import { enterprise, errorText, type AdminEnterpriseControls } from './api'
 import UButton from './ui/UButton.vue'
 import UInput from './ui/UInput.vue'
 import UFormField from './ui/UFormField.vue'
 
 const props = defineProps<{ userId: number }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; saved: [] }>()
 const { t } = useI18n()
 const app = useAppStore()
 const path = `/admin/users/${props.userId}/enterprise`
-type Controls = EnterpriseStatus & { name: string; concurrency_limit: number; member_default: number; remaining: number }
-const original = ref<Controls>()
-const form = ref<Controls>()
+const original = ref<AdminEnterpriseControls>()
+const form = ref<AdminEnterpriseControls>()
 const busy = ref(false)
 const issue = ref('')
 async function load() {
   issue.value = ''
   try {
-    original.value = (await apiClient.get<Controls>(path)).data
+    original.value = await enterprise.adminControls(props.userId)
     form.value = { ...original.value }
   } catch (error) {
     issue.value = errorText(error, t('common.tryAgain'))
@@ -37,7 +36,7 @@ async function save() {
     concurrency_limit: Number(form.value.concurrency_limit),
     member_default: Number(form.value.member_default),
   }
-  const change = Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== original.value?.[key as keyof Controls]))
+  const change = Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== original.value?.[key as keyof AdminEnterpriseControls]))
   if (!Object.keys(change).length) {
     emit('close')
     return
@@ -47,6 +46,7 @@ async function save() {
   try {
     await apiClient.put(path, change)
     app.showSuccess(t('enterprise.saved'))
+    emit('saved')
     emit('close')
   } catch (error) {
     issue.value = errorText(error, t('common.tryAgain'))
@@ -61,7 +61,7 @@ async function save() {
     <p v-if="!form && !issue" role="status">{{ t('enterprise.load') }}</p>
     <UButton v-if="!form && issue" :label="t('enterprise.retry')" @click="load" />
     <form v-if="form" class="space-y-4" @submit.prevent="save">
-      <h3 class="font-medium [overflow-wrap:anywhere]">{{ form.name }}</h3>
+      <h3 class="enterprise-name font-medium">{{ form.name }}</h3>
       <label class="flex items-start gap-3">
         <input v-model="form.company_disabled" :disabled="busy" type="checkbox" class="mt-1" />
         <span>{{ t('enterprise.disableCompany') }}<span class="block text-sm text-gray-500 dark:text-dark-400">{{ t('enterprise.companyControlHint') }}</span></span>

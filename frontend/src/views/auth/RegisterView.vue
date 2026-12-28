@@ -4,7 +4,10 @@
       <!-- Title -->
       <div class="text-center">
         <h2 class="[overflow-wrap:anywhere] text-2xl font-bold text-gray-900 dark:text-white">
-          {{ inviteName ? t('enterprise.join', { company: inviteName }) : t('auth.createAccount') }}
+          <i18n-t v-if="inviteName" keypath="enterprise.join" scope="global">
+            <template #company><span class="enterprise-name">{{ inviteName }}</span></template>
+          </i18n-t>
+          <template v-else>{{ t('auth.createAccount') }}</template>
         </h2>
         <p v-if="!enterpriseCode" class="mt-2 text-sm text-gray-500 dark:text-dark-400">
           {{ t('auth.signUpToStart', { siteName }) }}
@@ -33,6 +36,8 @@
         <button v-if="inviteError && retryInvite" type="button" class="btn btn-secondary mt-3" @click="checkInvitation">{{ t('enterprise.retry') }}</button>
       </div>
       <form v-else @submit.prevent="handleRegister" class="space-y-5">
+        <button v-if="enterpriseCode" type="button" class="btn btn-secondary w-full"
+          @click="router.push(transferLogin(enterpriseCode))">{{ t('enterprise.signInToTransfer') }}</button>
         <!-- Email Input -->
         <div>
           <label for="email" class="input-label">
@@ -384,7 +389,7 @@ import type { TotpLoginResponse } from '@/types'
 import { autoConnectPath } from '@/features/brand/autoConnectRequest'
 import { captchaConfiguredFlags, captchaSceneFlags } from '@/utils/captchaScenes'
 import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
-import { enterprise } from '@/features/enterprise/api'
+import { enterprise, transferLogin } from '@/features/enterprise/api'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'

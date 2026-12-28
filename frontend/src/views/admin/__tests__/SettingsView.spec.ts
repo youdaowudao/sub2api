@@ -960,6 +960,81 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("saves the enterprise billing percentages and blocks a zero invoice fee", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    const tab = wrapper.findAll("button").find((item) => item.text().includes("admin.settings.tabs.enterprise"));
+    await tab!.trigger("click");
+    const bank = wrapper.get<HTMLInputElement>('input[name="enterprise_bank_credit_percent"]');
+    const fee = wrapper.get<HTMLInputElement>('input[name="enterprise_invoice_fee_percent"]');
+    await bank.setValue("90");
+    await fee.setValue("7.5");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toMatchObject({
+      enterprise_billing: { bank_credit_percent: 90, invoice_fee_percent: 7.5 },
+    });
+    updateSettings.mockClear();
+    await fee.setValue("0");
+    await wrapper.get("form").trigger("submit.prevent");
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalledWith("enterprise.billingInvalid");
+    wrapper.unmount();
+  });
+
+  it("saves the site defaults for new employees and rejects blank limits", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    const tab = wrapper.findAll("button").find((item) => item.text().includes("admin.settings.tabs.enterprise"));
+    await tab!.trigger("click");
+    const daily = wrapper.get<HTMLInputElement>('input[name="enterprise_member_daily_limit"]');
+    const monthly = wrapper.get<HTMLInputElement>('input[name="enterprise_member_total_limit"]');
+    expect(daily.element.value).toBe("100");
+    expect(monthly.element.value).toBe("3000");
+    await daily.setValue("0");
+    await monthly.setValue("1800.5");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toMatchObject({
+      enterprise_member_daily_limit: 0, enterprise_member_total_limit: 1800.5,
+    });
+    updateSettings.mockClear();
+    await monthly.setValue("");
+    await wrapper.get("form").trigger("submit.prevent");
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalledWith("enterprise.memberLimitsInvalid");
+    wrapper.unmount();
+  });
+
+  it("edits both transfer limits in the enterprise and subsites tab and preserves an explicit zero", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    const tab = wrapper.findAll("button").find((item) => item.text().includes("admin.settings.tabs.enterprise"));
+    expect(tab).toBeDefined();
+    await tab!.trigger("click");
+    const personal = wrapper.get<HTMLInputElement>('input[name="enterprise_transfer_personal_limit"]');
+    const company = wrapper.get<HTMLInputElement>('input[name="enterprise_transfer_company_limit"]');
+    expect(personal.isVisible()).toBe(true);
+    expect(company.isVisible()).toBe(true);
+    expect(personal.element.value).toBe("1");
+    expect(company.element.value).toBe("10");
+    await personal.setValue("1.25");
+    await company.setValue("0");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toMatchObject({
+      enterprise_transfer_personal_limit: 1.25,
+      enterprise_transfer_company_limit: 0,
+    });
+    updateSettings.mockClear();
+    await personal.setValue("");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalledWith("enterprise.transferInvalid");
+    wrapper.unmount();
+  });
+
   it("saves the user cache-rate switch without overwriting the old default range", async () => {
     const wrapper = mountView();
     await flushPromises();
