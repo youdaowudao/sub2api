@@ -97,7 +97,7 @@ func (r *redeemCodeRepository) ApplyPartnerCode(ctx context.Context, c *service.
 	}
 	siteID := service.PartnerSiteID(ctx)
 	stock := c.Type == service.RedeemTypePartnerStock
-	if !(stock && siteID == 0 || c.Type == service.RedeemTypePartnerCredit && siteID > 0) {
+	if (stock && siteID != 0) || (!stock && (c.Type != service.RedeemTypePartnerCredit || siteID <= 0)) {
 		return service.ErrRedeemCodeNotFound
 	}
 	const q = `WITH target AS (

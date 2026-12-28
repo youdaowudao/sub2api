@@ -59,7 +59,7 @@ func SetupRouter(
 		}
 		cachedFrameOrigins.Store(&origins)
 	}
-	handlers.User.WatchSiteDirectory(redisClient)
+	handlers.User.WatchSiteDirectory(directorySubscription(redisClient))
 	refreshFrameOrigins() // 启动时初始化
 
 	// 应用中间件

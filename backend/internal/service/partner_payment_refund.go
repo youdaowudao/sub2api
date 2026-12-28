@@ -27,7 +27,7 @@ func (s *PaymentService) canRefundPartner(ctx context.Context, o *dbent.PaymentO
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var enough bool
 	if !rows.Next() {
 		if err = rows.Err(); err != nil {

@@ -21,7 +21,7 @@
         <template v-else>
         <div class="flex flex-wrap items-center gap-3">
           <!-- Left: Search + Active Filters -->
-          <div class="flex min-w-0 max-w-full flex-1 basis-full flex-wrap items-center gap-3 md:basis-0">
+          <div class="flex min-w-0 max-w-full flex-1 basis-full flex-wrap items-center gap-3 lg:basis-0">
             <!-- Search Box -->
             <div class="relative w-full md:w-64">
               <Icon
@@ -32,6 +32,7 @@
               <input
                 v-model="searchQuery"
                 type="text"
+                data-test="user-search"
                 :placeholder="t('admin.users.searchUsersOrCompany')"
                 class="input pl-10"
                 @input="handleSearch"
@@ -297,7 +298,7 @@
 
       <!-- Users Table -->
       <template #table>
-        <DataTable v-if="companyList" :columns="companyColumns" :data="users" :loading="loading" row-key="id">
+        <DataTable v-if="companyList" admin-layout-key="companies" :columns="companyColumns" :data="users" :loading="loading" row-key="id">
           <template #cell-enterprise_name="{ row }">
             <button class="enterprise-name text-left font-medium hover:underline" @click="setView('companies', row)">{{ row.enterprise_name }}</button>
             <span class="ml-2 text-xs text-gray-500">#{{ row.id }}</span>
@@ -642,7 +643,7 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <div class="flex flex-wrap items-center gap-1 md:max-w-44 lg:max-w-none lg:flex-nowrap">
               <!-- Edit Button -->
               <button
                 @click="handleEdit(row)"

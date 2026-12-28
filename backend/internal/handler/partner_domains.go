@@ -9,12 +9,11 @@ import (
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 )
 
-func (h *UserHandler) WatchSiteDirectory(rdb *redis.Client) {
+func (h *UserHandler) WatchSiteDirectory(subscribe service.DirectorySubscription) {
 	if h != nil && h.partner != nil {
-		h.partner.WatchDirectory(rdb)
+		h.partner.WatchDirectory(subscribe)
 	}
 }
 

@@ -37,24 +37,45 @@ type ToolSite struct {
 	APIOrigins []string `json:"api_origins"`
 }
 type SiteDirectory struct {
-	pendingTLS map[string]bool
-	ByHost     map[string]*ToolSite
-	ByID       map[string]*ToolSite
-	Strict     bool
-	Failed     bool
+	refreshFailed bool
+	pendingTLS    map[string]bool
+	ByHost        map[string]*ToolSite
+	ByID          map[string]*ToolSite
+	Strict        bool
+	Failed        bool
 }
 
 type SiteDirectoryCache struct {
-	mu            sync.Mutex
-	changes       sync.Once
-	failedRefresh atomic.Bool
-	snapshot      atomic.Pointer[SiteDirectory]
-	refresh       atomic.Pointer[SettingService]
-	nextAttempt   atomic.Int64
+	mu          sync.Mutex
+	changes     sync.Once
+	snapshot    atomic.Pointer[SiteDirectory]
+	refresh     atomic.Pointer[SettingService]
+	nextAttempt atomic.Int64
 }
 
 func (c *SiteDirectoryCache) Load() *SiteDirectory   { return c.snapshot.Load() }
 func (c *SiteDirectoryCache) Store(d *SiteDirectory) { c.snapshot.Store(d) }
+
+// Keep the last verified routes available during a refresh failure. Publish
+// the failure with the snapshot so an older attempt cannot mark a newer
+// directory as stale, and tools cannot bind to an unverified address.
+func (c *SiteDirectoryCache) markRefreshFailed() {
+	before := c.Load()
+	if before == nil {
+		c.snapshot.CompareAndSwap(nil, &SiteDirectory{Failed: true})
+		return
+	}
+	if before.Failed || before.refreshFailed {
+		return
+	}
+	stale := *before
+	stale.refreshFailed = true
+	c.snapshot.CompareAndSwap(before, &stale)
+}
+
+func (d *SiteDirectory) canLookup() bool {
+	return d != nil && !d.Failed && !d.refreshFailed
+}
 
 // The caller supplies a domain hint, never a network destination. Use one
 // canonical spelling for admin registration, routing and the tool endpoint.
@@ -73,7 +94,7 @@ func ToolHostname(input string) string {
 			return ""
 		}
 		for _, c := range part {
-			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
 				return ""
 			}
 		}
@@ -166,7 +187,7 @@ func publicToolLogo(logo string) string {
 }
 
 func (d *SiteDirectory) Lookup(host, id string) (*ToolSite, error) {
-	if d == nil || d.Failed {
+	if !d.canLookup() {
 		return nil, errors.New("directory unavailable")
 	}
 	if (host == "") == (id == "") {
@@ -292,7 +313,7 @@ func (h *PartnerHost) AcceptsAddress(cached *ToolSite, authority, path string) b
 // per cooldown across simultaneous requests, only while the directory is down.
 func (c *SiteDirectoryCache) Recover(ctx context.Context) *SiteDirectory {
 	before := c.Load()
-	if before == nil || (!before.Failed && !c.failedRefresh.Load()) {
+	if before == nil || before.canLookup() {
 		return before
 	}
 	src := c.refresh.Load()
@@ -322,11 +343,8 @@ func (s *PartnerService) DirectorySource(settings *SettingService) {
 
 func (s *PartnerService) InstallDirectory(d *SiteDirectory, err error) {
 	if err != nil || d == nil {
-		if old := s.ToolDirectory.Load(); old != nil && !old.Failed {
-			s.ToolDirectory.failedRefresh.Store(true)
-			return
-		}
-		d = &SiteDirectory{Failed: true}
+		s.ToolDirectory.markRefreshFailed()
+		return
 	}
 	s.ToolDirectory.Store(d)
 }

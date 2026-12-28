@@ -92,8 +92,8 @@
 
       <h4 class="font-semibold">{{ tr('history') }}</h4>
       <div class="overflow-x-auto">
-        <table class="w-full whitespace-nowrap text-left text-sm">
-          <thead><tr><th v-for="label in headers" :key="label" class="pr-4">{{ tr(label) }}</th></tr></thead>
+        <AdminColumnTable :layout-key="adminSiteId ? 'partner-finance-history' : undefined" class="w-full whitespace-nowrap text-left text-sm">
+          <thead><tr><th v-for="label in headers" :key="label" :data-column-key="label" class="pr-4">{{ tr(label) }}</th></tr></thead>
           <tbody>
             <tr v-for="entry in data.history" :key="entry.id" class="border-t dark:border-dark-700">
               <td class="py-2 pr-4">{{ stamp(entry.created_at) }} · #{{ entry.id }}</td>
@@ -103,20 +103,20 @@
               <td>#{{ entry.actor_id }}</td><td class="max-w-xs whitespace-normal break-all">{{ entry.reason }}</td>
             </tr>
           </tbody>
-        </table>
+        </AdminColumnTable>
       </div>
       <details>
         <summary class="cursor-pointer font-semibold">{{ tr('orders') }} · {{ data.payment_count }}</summary>
         <p class="my-2 text-sm">{{ tr('feeHint') }}</p>
         <div class="overflow-x-auto">
-          <table class="w-full whitespace-nowrap text-left text-sm">
-            <thead><tr><th v-for="key in orderColumns" :key="key" class="pr-4">{{ tr(key) }}</th></tr></thead>
+          <AdminColumnTable :layout-key="adminSiteId ? 'partner-finance-orders' : undefined" class="w-full whitespace-nowrap text-left text-sm">
+            <thead><tr><th v-for="key in orderColumns" :key="key" :data-column-key="key" class="pr-4">{{ tr(key) }}</th></tr></thead>
             <tbody><tr v-for="o in data.payments" :key="o.id" class="border-t dark:border-dark-700">
               <td class="py-2 pr-4">#{{ o.id }} · {{ stamp(o.paid_at) }}</td>
               <td class="pr-4">{{ tr(o.order_type) }}</td><td>{{ cash(o.pay_amount) }}</td><td>{{ cash(o.fee) }}</td>
               <td>{{ cash(o.amount) }}</td><td>{{ cash(o.reserved) }}</td><td>{{ cash(o.returned) }}</td><td>{{ o.status }}</td>
             </tr></tbody>
-          </table>
+          </AdminColumnTable>
         </div>
       </details>
       <div class="flex items-center justify-end gap-3">
@@ -129,6 +129,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { readPartnerFinance, changePartnerFinance, type PartnerFinance, type PartnerPayout } from '@/api/partner'

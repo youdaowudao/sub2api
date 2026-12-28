@@ -152,8 +152,19 @@ func TestDirectoryRetainsOnlyApprovedExactAliases(t *testing.T) {
 	var holder PartnerService
 	holder.InstallDirectory(d, nil)
 	holder.InstallDirectory(nil, context.DeadlineExceeded)
-	if _, err := holder.ToolDirectory.Load().Lookup("www.a.example", ""); err == nil {
+	stale := holder.ToolDirectory.Load()
+	if _, err := stale.Lookup("www.a.example", ""); err == nil {
 		t.Fatal("directory outage routed a customer")
+	}
+	if _, err := stale.Lookup("", "main"); err == nil {
+		t.Fatal("directory outage published stale main site information")
+	}
+	if row, ok := stale.ResolveRequest("www.a.example", "/login"); !ok || row.SiteID != "101" {
+		t.Fatal("refresh failure interrupted a registered website")
+	}
+	holder.InstallDirectory(d, nil)
+	if _, err := holder.ToolDirectory.Load().Lookup("www.a.example", ""); err != nil {
+		t.Fatal("a successful refresh did not restore tool lookup")
 	}
 }
 
@@ -196,5 +207,39 @@ func TestDirectoryColdReadRecoversWithoutAnotherSave(t *testing.T) {
 		if d := outage.ToolDirectory.Recover(context.Background()); d == nil || !d.Failed || repo.reads != 2 {
 			t.Fatal("directory outage caused retry fan-out or unverified traffic")
 		}
+	}
+}
+
+func TestDirectoryRefreshFailureWithLiveRoutes(t *testing.T) {
+	ctx := context.Background()
+	repo := &autoConnectSettingsStub{values: map[string]string{SettingKeyPartnerPolicy: `{"verified_sites":[{"site_id":"main","web":["https://www.main.example"]}]}`}}
+	settings := &SettingService{settingRepo: repo}
+	var sites PartnerService
+	sites.DirectorySource(settings)
+	if _, err := settings.GetFrameSrcOrigins(ctx, &sites); err != nil {
+		t.Fatal(err)
+	}
+	repo.err = context.DeadlineExceeded
+	if _, err := settings.GetFrameSrcOrigins(ctx, &sites); err == nil {
+		t.Fatal("refresh failure was lost")
+	}
+	stale := sites.ToolDirectory.Load()
+	if _, ok := stale.ResolveRequest("www.main.example", "/login"); !ok {
+		t.Fatal("lost the verified route")
+	}
+	if _, err := stale.Lookup("", "main"); err == nil {
+		t.Fatal("stale address delivered to a tool")
+	}
+	repo.err = nil
+	repo.values[SettingKeyPartnerPolicy] = `{"verified_sites":[{"site_id":"main","web":["https://new.main.example"]}]}`
+	fresh := sites.ToolDirectory.Recover(ctx)
+	if _, err := fresh.Lookup("www.main.example", ""); err == nil {
+		t.Fatal("revoked address survived recovery")
+	}
+	if row, err := fresh.Lookup("", "main"); err != nil || row.WebOrigin != "https://new.main.example" {
+		t.Fatal("recovery did not publish the new address")
+	}
+	if sites.ToolDirectory.Recover(ctx) != fresh || repo.reads != 3 {
+		t.Fatal("healthy requests must reuse the recovered directory")
 	}
 }

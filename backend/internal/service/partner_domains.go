@@ -10,7 +10,6 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	"github.com/redis/go-redis/v9"
 )
 
 type PartnerAllocation struct {
@@ -45,13 +44,13 @@ func temporaryLabel(username, email string) string {
 				c += 'a' - 'A'
 			case c >= 'a' && c <= 'z':
 			case c >= '0' && c <= '9':
-				b.WriteRune(c)
+				_ = b.WriteByte(byte(c))
 				continue
 			default:
 				continue
 			}
 			letter = true
-			b.WriteRune(c)
+			_ = b.WriteByte(byte(c))
 		}
 		if letter {
 			return b.String()
@@ -59,7 +58,7 @@ func temporaryLabel(username, email string) string {
 	}
 	// Numeric mailboxes (including QQ) have no usable English prefix.
 	raw := make([]byte, 10)
-	rand.Read(raw)
+	_, _ = rand.Read(raw)
 	for i, n := range raw {
 		raw[i] = 'a' + n%26
 	}
@@ -235,6 +234,7 @@ func (s *PartnerService) ReloadDomains(ctx context.Context) error {
 		err = s.loadBindings(ctx, dir)
 	}
 	if err != nil {
+		s.ToolDirectory.markRefreshFailed()
 		slog.Warn("domain directory refresh failed", "err", err)
 		return err
 	}
@@ -244,7 +244,6 @@ func (s *PartnerService) ReloadDomains(ctx context.Context) error {
 
 func (s *PartnerService) installBindings(d *SiteDirectory) {
 	s.ToolDirectory.Store(d)
-	s.ToolDirectory.failedRefresh.Store(false)
 	updatePartnerTurns(func(t *PartnerTurns) {
 		h := t.host
 		if !h.Managed {
@@ -275,9 +274,7 @@ func (s *PartnerService) loadInitial(ctx context.Context, raw map[string]string)
 func (s *PartnerService) reloadAfterChange() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := s.ReloadDomains(ctx); err != nil {
-		s.ToolDirectory.failedRefresh.Store(true)
-	}
+	_ = s.ReloadDomains(ctx)
 }
 
 func (s *SettingService) ReloadPartnerDomains(ctx context.Context) error {
@@ -305,37 +302,20 @@ func (s *PartnerService) CertificateProbe(ctx context.Context, host string) (str
 	return store.PartnerCertificate(ctx, host)
 }
 
-const partnerDirectoryTopic = "partner:directory:changed"
+// The server supplies notifications only. The service owns reloading the
+// committed directory, once per local change or remote notification.
+type DirectorySubscription func(reload func()) (publish func(context.Context))
 
-// The publish is a wakeup only. Startup, reconnect and the worker handoff
-// recover the actual committed state. No periodic reads on the request path.
-func (s *PartnerService) WatchDirectory(rdb *redis.Client) {
-	if s == nil || rdb == nil {
+func (s *PartnerService) WatchDirectory(subscribe DirectorySubscription) {
+	if s == nil || subscribe == nil {
 		return
 	}
 	s.ToolDirectory.changes.Do(func() {
-		sender := rand.Text()
-		sub := rdb.Subscribe(context.Background(), partnerDirectoryTopic)
+		publish := subscribe(s.reloadAfterChange)
 		s.onDomainChange = func(ctx context.Context) {
 			s.reloadAfterChange()
-			if err := rdb.Publish(context.WithoutCancel(ctx), partnerDirectoryTopic, sender).Err(); err != nil {
-				slog.Warn("directory change not broadcast", "err", err)
-				time.AfterFunc(time.Second, func() { _ = rdb.Publish(context.Background(), partnerDirectoryTopic, sender).Err() })
-			}
+			publish(ctx)
 		}
-		go func() {
-			defer sub.Close()
-			for event := range sub.ChannelWithSubscriptions() {
-				switch msg := event.(type) {
-				case *redis.Message:
-					if msg.Payload != sender {
-						s.reloadAfterChange()
-					}
-				case *redis.Subscription:
-					s.reloadAfterChange()
-				}
-			}
-		}()
 	})
 }
 

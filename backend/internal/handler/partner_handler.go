@@ -505,11 +505,7 @@ func (h *UserHandler) FrameOriginsAndSites(ctx context.Context, settings *servic
 	if partner != nil {
 		partner.DirectorySource(settings)
 	}
-	origins, err := settings.GetFrameSrcOrigins(ctx, partner)
-	if err != nil && partner != nil {
-		partner.InstallDirectory(nil, err)
-	}
-	return origins, err
+	return settings.GetFrameSrcOrigins(ctx, partner)
 }
 
 func (h *UserHandler) ToolSite(c *gin.Context) {

@@ -89,13 +89,13 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 	balance(59.99)
 	_, err = repo.AdjustBalance(ctx, account.ID, 0.01)
 	require.NoError(t, err)
-	type result struct {
+	type claimResult struct {
 		id  int64
 		err error
 	}
-	claims := make(chan result, 2)
+	claims := make(chan claimResult, 2)
 	for i := 0; i < 2; i++ {
-		go func() { id, err := billing.SubmitEnterpriseInvoice(ctx, owner, input); claims <- result{id, err} }()
+		go func() { id, err := billing.SubmitEnterpriseInvoice(ctx, owner, input); claims <- claimResult{id, err} }()
 	}
 	first, second := <-claims, <-claims
 	if first.err != nil {
@@ -282,7 +282,7 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, hidden)
 	require.Zero(t, count)
-	data, err := repo.EnterpriseFinance(ctx, owner, service.EnterpriseReportFilter{Start: now.Add(-time.Hour), Cutoff: time.Now().Add(time.Hour), Page: 1, Size: 20})
+	data, err = repo.EnterpriseFinance(ctx, owner, service.EnterpriseReportFilter{Start: now.Add(-time.Hour), Cutoff: time.Now().Add(time.Hour), Page: 1, Size: 20})
 	require.NoError(t, err)
 	var ledger struct {
 		Income float64

@@ -483,7 +483,7 @@ func protectOwnerFunds(ctx context.Context, db *dbent.Client, id int64) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		return rows.Err()
 	}
@@ -504,7 +504,7 @@ func protectOwnerFunds(ctx context.Context, db *dbent.Client, id int64) error {
 		if e != nil {
 			return e
 		}
-		defer pending.Close()
+		defer func() { _ = pending.Close() }()
 		if !pending.Next() {
 			if e = pending.Err(); e != nil {
 				return e

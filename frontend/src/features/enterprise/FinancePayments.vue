@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Pagination from '@/components/common/Pagination.vue'
@@ -134,11 +135,11 @@ async function apply() {
           <UButton size="sm" color="neutral" :disabled="busy || !selection.length" :label="t('enterprise.clearSelection')" @click="selection = []" />
         </div>
         <div class="overflow-x-auto rounded-xl border border-gray-200 dark:border-dark-600">
-          <table class="w-full whitespace-nowrap text-left text-sm tabular-nums">
+          <AdminColumnTable :layout-key="'finance-payments-' + group" class="w-full whitespace-nowrap text-left text-sm tabular-nums">
             <thead class="bg-gray-50 dark:bg-dark-700">
               <tr>
-                <th v-if="!invoice && data.active" class="p-3">{{ t('enterprise.select') }}</th>
-                <th v-for="column in ['paymentDetails', 'paymentTime', 'paid', 'credit', 'refunded', 'netPaid', 'invoice']" :key="column" class="p-3 font-medium">{{ t('enterprise.' + column) }}</th>
+                <th v-if="!invoice && data.active" data-column-key="select" data-column-locked class="p-3">{{ t('enterprise.select') }}</th>
+                <th v-for="column in ['paymentDetails', 'paymentTime', 'paid', 'credit', 'refunded', 'netPaid', 'invoice']" :key="column" :data-column-key="column" class="p-3 font-medium">{{ t('enterprise.' + column) }}</th>
               </tr>
             </thead>
             <tbody>
@@ -170,7 +171,7 @@ async function apply() {
                 </td>
               </tr>
             </tbody>
-          </table>
+          </AdminColumnTable>
         </div>
         <p v-if="group === 'items' && !data.items.length" class="ent-empty">{{ t('enterprise.noPayments') }}</p>
         <fieldset v-if="group === 'items' && data.total > 10" :disabled="busy || props.saving">
