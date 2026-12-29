@@ -190,6 +190,8 @@ func TestResolveOrderPublicByResumeTokenReturnsFrontendContractFields(t *testing
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	_, err = db.Exec("ALTER TABLE payment_orders ADD COLUMN operator_id INTEGER")
+	require.NoError(t, err)
 
 	user, err := client.User.Create().
 		SetEmail("public-resolve@example.com").
@@ -279,6 +281,8 @@ func TestResolveOrderPublicByResumeTokenReturnsBadRequestForMismatchedToken(t *t
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	_, err = db.Exec("ALTER TABLE payment_orders ADD COLUMN operator_id INTEGER")
+	require.NoError(t, err)
 
 	user, err := client.User.Create().
 		SetEmail("public-resolve-mismatch@example.com").

@@ -41,9 +41,11 @@ const publicSettings = {
 }
 
 const query: { redirect?: string } = {}
+const invite = vi.hoisted(() => ({ code: '', check: vi.fn() }))
+vi.mock('@/features/enterprise/api', () => ({ enterprise: { check: invite.check } }))
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: pushMock }),
-  useRoute: () => ({ query })
+  useRoute: () => ({ query, hash: invite.code })
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -89,7 +91,6 @@ function mountRegister() {
         LinuxDoOAuthSection: true,
         WechatOAuthSection: true,
         OidcOAuthSection: true,
-        QqGroupInline: { template: '<div data-testid="qq-inline" />' },
         RouterLink: true,
         transition: false
       }
@@ -101,6 +102,8 @@ describe('RegisterView', () => {
   beforeEach(() => {
     getPublicSettingsMock.mockReset()
     registerMock.mockReset()
+    invite.code = ''
+    invite.check.mockReset()
     showErrorMock.mockReset()
     appStoreMock.showSuccess.mockReset()
     pushMock.mockReset()
@@ -127,6 +130,36 @@ describe('RegisterView', () => {
       if (verify) expect(JSON.parse(sessionStorage.getItem('register_data')!).pending_redirect).toBe('/auto-connect')
       wrapper.unmount()
     } finally { delete query.redirect }
+  })
+
+  it.each([true, false])('keeps the enterprise invitation when email verification is %s', async verify => {
+    invite.code = '#enterprise=fixture'
+    invite.check.mockResolvedValue({ name: 'Example company' })
+    getPublicSettingsMock.mockResolvedValue({ ...publicSettings, email_verify_enabled: verify, turnstile_enabled: false, google_oauth_enabled: true, promo_code_enabled: true })
+    const wrapper = mountRegister()
+    await flushPromises()
+    expect(invite.check).toHaveBeenCalledWith('fixture')
+    expect(wrapper.find('#promo_code').exists()).toBe(false)
+    expect(wrapper.find('#affiliate_code').exists()).toBe(false)
+    await wrapper.get('#email').setValue('test@example.com')
+    await wrapper.get('#password').setValue('example-password')
+    await wrapper.get('#confirmPassword').setValue('example-password')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    const data = verify ? JSON.parse(sessionStorage.getItem('register_data')!) : registerMock.mock.calls[0][0]
+    expect(data.enterprise_invitation).toBe('fixture')
+    expect(data.aff_code).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('does not fall back to personal registration when the enterprise invitation is invalid', async () => {
+    invite.code = '#enterprise=invalid'
+    invite.check.mockRejectedValue({ reason: 'ENTERPRISE_INVITATION_INVALID' })
+    const wrapper = mountRegister()
+    await flushPromises()
+    expect(wrapper.text()).toContain('enterprise.invalidLink')
+    expect(wrapper.find('form').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('does not flash the promo-code field before disabled settings finish loading', async () => {
@@ -515,16 +548,30 @@ describe('RegisterView', () => {
 
 })
 
-describe('RegisterView QQ group row', () => {
-  beforeEach(() => {
-    getPublicSettingsMock.mockReset()
-    getPublicSettingsMock.mockResolvedValue(publicSettings)
-  })
-
-  it('shows the QQ group row in the title area', async () => {
+describe('RegisterView site contact', () => {
+  it('leaves the title free of contact and promotion for an empty site', async () => {
+    getPublicSettingsMock.mockReset().mockResolvedValue({ ...publicSettings, site_brand: null, contact_info: 'private text' })
     const wrapper = mountRegister()
     await flushPromises()
+    expect(wrapper.find('[data-testid="qq-inline"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('private text')
+    wrapper.unmount()
+  })
 
-    expect(wrapper.find('[data-testid="qq-inline"]').exists()).toBe(true)
+  it('uses a WeChat-only contact without a QQ image, join target or copy action', async () => {
+    getPublicSettingsMock.mockReset().mockResolvedValue({
+      ...publicSettings, site_brand: { kind: 'wechat', qr_url: '/site/qr.png', welcome: 'Site support' }
+    })
+    const wrapper = mountRegister()
+    await flushPromises()
+    const row = wrapper.get('[data-testid="qq-inline"]')
+    expect(row.text()).toContain('Site support')
+    expect(row.find('img').exists()).toBe(false)
+    expect(row.find('[data-testid="qq-link"]').exists()).toBe(false)
+    expect(row.find('[data-testid="qq-copy"]').exists()).toBe(false)
+    await row.get('[data-testid="qq-scan"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[data-testid="qq-qr-image"]')?.getAttribute('src')).toBe('/site/qr.png')
+    wrapper.unmount()
   })
 })

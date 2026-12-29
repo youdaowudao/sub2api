@@ -196,7 +196,7 @@ func (h *AuthHandler) findDingTalkCompatEmailUser(ctx context.Context, email str
 	}
 
 	userEntities, err := client.User.Query().
-		Where(userNormalizedEmailPredicate(email)).
+		Where(mainOAuthUser, userNormalizedEmailPredicate(email)).
 		Order(dbent.Asc(dbuser.FieldID)).
 		All(ctx)
 	if err != nil {

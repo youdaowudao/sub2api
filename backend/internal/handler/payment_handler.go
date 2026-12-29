@@ -118,33 +118,61 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 		}
 	}
 
-	// Fetch plans with group info
-	plans, _ := h.configService.ListPlansForSale(ctx)
-	groupInfo := h.configService.GetGroupInfoMap(ctx, plans)
-	planList := make([]checkoutPlan, 0, len(plans))
-	for _, p := range plans {
-		gi := groupInfo[p.GroupID]
-		planList = append(planList, checkoutPlan{
-			ID: int64(p.ID), GroupID: p.GroupID,
-			GroupPlatform: gi.Platform, GroupName: gi.I18n.LocalizeName(c.GetHeader("Accept-Language"), gi.Name),
-			RateMultiplier:  gi.RateMultiplier,
-			PeakRateEnabled: gi.PeakRateEnabled, PeakStart: gi.PeakStart,
-			PeakEnd: gi.PeakEnd, PeakRateMultiplier: gi.PeakRateMultiplier,
-			DailyLimitUSD:  gi.DailyLimitUSD,
-			WeeklyLimitUSD: gi.WeeklyLimitUSD, MonthlyLimitUSD: gi.MonthlyLimitUSD,
-			ModelScopes: gi.ModelScopes,
-			Name:        p.Name, Description: p.Description, Price: p.Price, OriginalPrice: p.OriginalPrice,
-			Currency:     p.Currency,
-			ValidityDays: p.ValidityDays, ValidityUnit: p.ValidityUnit, Features: parseFeatures(p.Features),
-			ProductName: p.ProductName,
-		})
+	subject, _ := middleware2.GetAuthSubjectFromContext(c)
+	var enterpriseBilling *service.EnterpriseBillingRates
+	if subject.EnterpriseID > 0 && c.Query("target") != service.PartnerStockOrder && cfg.EnterpriseBilling.Valid() {
+		enterpriseBilling = &cfg.EnterpriseBilling
+	}
+	planList := []checkoutPlan{}
+	if subject.EnterpriseID == 0 && service.PartnerFromContext(ctx) == nil && c.Query("target") != service.PartnerStockOrder {
+		// Fetch plans with group info
+		plans, _ := h.configService.ListPlansForSale(ctx)
+		groupInfo := h.configService.GetGroupInfoMap(ctx, plans)
+		for _, p := range plans {
+			gi := groupInfo[p.GroupID]
+			planList = append(planList, checkoutPlan{
+				ID: int64(p.ID), GroupID: p.GroupID,
+				GroupPlatform: gi.Platform, GroupName: gi.I18n.LocalizeName(c.GetHeader("Accept-Language"), gi.Name),
+				RateMultiplier:  gi.RateMultiplier,
+				PeakRateEnabled: gi.PeakRateEnabled, PeakStart: gi.PeakStart,
+				PeakEnd: gi.PeakEnd, PeakRateMultiplier: gi.PeakRateMultiplier,
+				DailyLimitUSD:  gi.DailyLimitUSD,
+				WeeklyLimitUSD: gi.WeeklyLimitUSD, MonthlyLimitUSD: gi.MonthlyLimitUSD,
+				ModelScopes: gi.ModelScopes,
+				Name:        p.Name, Description: p.Description, Price: p.Price, OriginalPrice: p.OriginalPrice,
+				Currency:     p.Currency,
+				ValidityDays: p.ValidityDays, ValidityUnit: p.ValidityUnit, Features: parseFeatures(p.Features),
+				ProductName: p.ProductName,
+			})
+		}
 	}
 
+	localCfg := *cfg
+	cfg = &localCfg
+	target := ""
+	if site := service.PartnerFromContext(ctx); site != nil {
+		target = service.PartnerCustomerOrder
+		cfg.BalanceDisabled = cfg.BalanceDisabled || !cfg.Enabled || !site.OnlinePayment
+		cfg.RechargeFeeRate = site.CollectionRate
+	} else if c.Query("target") == service.PartnerStockOrder {
+		target = service.PartnerStockOrder
+		cfg.BalanceDisabled = cfg.BalanceDisabled || !cfg.Enabled
+		cfg.RechargeFeeRate = 0
+	}
+	if target != "" {
+		cfg.BalanceRechargeMultiplier = 1
+		cfg.RechargeBonusTiers = nil
+		cfg.HelpText = ""
+		cfg.HelpImageURL = ""
+		cfg.RechargeBonusNotice = ""
+	}
 	response.Success(c, checkoutInfoResponse{
+		Target:                        target,
 		Methods:                       limitsResp.Methods,
 		GlobalMin:                     limitsResp.GlobalMin,
 		GlobalMax:                     limitsResp.GlobalMax,
 		Plans:                         planList,
+		EnterpriseBilling:             enterpriseBilling,
 		BalanceDisabled:               cfg.BalanceDisabled,
 		BalanceRechargeMultiplier:     cfg.BalanceRechargeMultiplier,
 		SubscriptionUSDToCNYRate:      cfg.SubscriptionUSDToCNYRate,
@@ -161,6 +189,8 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 }
 
 type checkoutInfoResponse struct {
+	EnterpriseBilling             *service.EnterpriseBillingRates `json:"enterprise_billing,omitempty"`
+	Target                        string                          `json:"target,omitempty"`
 	Methods                       map[string]service.MethodLimits `json:"methods"`
 	GlobalMin                     float64                         `json:"global_min"`
 	GlobalMax                     float64                         `json:"global_max"`
@@ -273,12 +303,21 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		}
 	}
 
+	if subject.EnterpriseID != 0 && req.OrderType == "" {
+		req.OrderType = payment.OrderTypeBalance
+	}
+	if !enterpriseActor(c).AllowsPayment(req.OrderType) {
+		response.ErrorFrom(c, service.ErrEnterpriseForbidden)
+		return
+	}
 	mobile := isMobile(c)
 	if req.IsMobile != nil {
 		mobile = *req.IsMobile
 	}
+	actor := enterpriseActor(c)
 	result, err := h.paymentService.CreateOrder(c.Request.Context(), service.CreateOrderRequest{
-		UserID:          subject.UserID,
+		UserID:          actor.WalletID(),
+		Actor:           actor,
 		Amount:          req.Amount,
 		PaymentType:     req.PaymentType,
 		OpenID:          req.OpenID,
@@ -341,13 +380,13 @@ func applyWeChatPaymentResumeClaims(req *CreateOrderRequest, claims *service.WeC
 // GetMyOrders returns the authenticated user's orders.
 // GET /api/v1/payment/orders/my
 func (h *PaymentHandler) GetMyOrders(c *gin.Context) {
-	subject, ok := requireAuth(c)
+	_, ok := requireAuth(c)
 	if !ok {
 		return
 	}
 
 	page, pageSize := response.ParsePagination(c)
-	orders, total, err := h.paymentService.GetUserOrders(c.Request.Context(), subject.UserID, service.OrderListParams{
+	orders, total, err := h.paymentService.GetActorOrders(c.Request.Context(), enterpriseActor(c), service.OrderListParams{
 		Page:        page,
 		PageSize:    pageSize,
 		Status:      c.Query("status"),
@@ -358,13 +397,17 @@ func (h *PaymentHandler) GetMyOrders(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Paginated(c, sanitizePaymentOrdersForResponse(orders), int64(total), page, pageSize)
+	items := sanitizePaymentOrdersForResponse(orders)
+	for i := range items {
+		hideCompanyOrderDetails(enterpriseActor(c), &items[i])
+	}
+	response.Paginated(c, items, int64(total), page, pageSize)
 }
 
 // GetOrder returns a single order for the authenticated user.
 // GET /api/v1/payment/orders/:id
 func (h *PaymentHandler) GetOrder(c *gin.Context) {
-	subject, ok := requireAuth(c)
+	_, ok := requireAuth(c)
 	if !ok {
 		return
 	}
@@ -375,18 +418,20 @@ func (h *PaymentHandler) GetOrder(c *gin.Context) {
 		return
 	}
 
-	order, err := h.paymentService.GetOrder(c.Request.Context(), orderID, subject.UserID)
+	order, err := h.paymentService.GetActorOrder(c.Request.Context(), orderID, enterpriseActor(c))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, sanitizePaymentOrderForResponse(order))
+	item := sanitizePaymentOrderForResponse(order)
+	hideCompanyOrderDetails(enterpriseActor(c), item)
+	response.Success(c, item)
 }
 
 // CancelOrder cancels a pending order for the authenticated user.
 // POST /api/v1/payment/orders/:id/cancel
 func (h *PaymentHandler) CancelOrder(c *gin.Context) {
-	subject, ok := requireAuth(c)
+	_, ok := requireAuth(c)
 	if !ok {
 		return
 	}
@@ -397,7 +442,7 @@ func (h *PaymentHandler) CancelOrder(c *gin.Context) {
 		return
 	}
 
-	msg, err := h.paymentService.CancelOrder(c.Request.Context(), orderID, subject.UserID)
+	msg, err := h.paymentService.CancelActorOrder(c.Request.Context(), orderID, enterpriseActor(c))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -460,7 +505,7 @@ type ResolveOrderByResumeTokenRequest struct {
 // if payment was made, and processes it if so.
 // POST /api/v1/payment/orders/verify
 func (h *PaymentHandler) VerifyOrder(c *gin.Context) {
-	subject, ok := requireAuth(c)
+	_, ok := requireAuth(c)
 	if !ok {
 		return
 	}
@@ -471,12 +516,14 @@ func (h *PaymentHandler) VerifyOrder(c *gin.Context) {
 		return
 	}
 
-	order, err := h.paymentService.VerifyOrderByOutTradeNo(c.Request.Context(), req.OutTradeNo, subject.UserID)
+	order, err := h.paymentService.VerifyActorOrder(c.Request.Context(), req.OutTradeNo, enterpriseActor(c))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, sanitizePaymentOrderForResponse(order))
+	item := sanitizePaymentOrderForResponse(order)
+	hideCompanyOrderDetails(enterpriseActor(c), item)
+	response.Success(c, item)
 }
 
 // PublicOrderResult is returned after a signed resume-token lookup. The token
@@ -518,7 +565,7 @@ type PublicOrderVerifyResult struct {
 }
 
 func buildPublicOrderResult(order *dbent.PaymentOrder) PublicOrderResult {
-	return PublicOrderResult{
+	item := PublicOrderResult{
 		ID:                  order.ID,
 		OutTradeNo:          order.OutTradeNo,
 		Amount:              order.Amount,
@@ -540,6 +587,12 @@ func buildPublicOrderResult(order *dbent.PaymentOrder) PublicOrderResult {
 		RefundRequestReason: order.RefundRequestReason,
 		PlanID:              order.PlanID,
 	}
+	if service.PaymentOperatorEmail(order) != "" {
+		item.RefundReason = nil
+		item.RefundRequestReason = nil
+		item.RefundRequestedBy = nil
+	}
+	return item
 }
 
 func buildPublicOrderVerifyResult(order *dbent.PaymentOrder) PublicOrderVerifyResult {
@@ -629,6 +682,7 @@ func isMobile(c *gin.Context) bool {
 }
 
 type PaymentOrderResult struct {
+	OperatorEmail       string     `json:"operator_email,omitempty"`
 	ID                  int64      `json:"id"`
 	UserID              int64      `json:"user_id"`
 	Amount              float64    `json:"amount"`
@@ -653,6 +707,16 @@ type PaymentOrderResult struct {
 	ProviderInstanceID  *string    `json:"provider_instance_id,omitempty"`
 }
 
+func hideCompanyOrderDetails(actor service.EnterpriseIdentity, item *PaymentOrderResult) {
+	if item == nil || actor.CompanyID == 0 || actor.CompanyID == actor.UserID {
+		return
+	}
+	item.RefundReason = nil
+	item.RefundRequestedBy = nil
+	item.RefundRequestReason = nil
+	item.ProviderInstanceID = nil
+}
+
 func sanitizePaymentOrdersForResponse(orders []*dbent.PaymentOrder) []PaymentOrderResult {
 	out := make([]PaymentOrderResult, 0, len(orders))
 	for _, order := range orders {
@@ -668,6 +732,7 @@ func sanitizePaymentOrderForResponse(order *dbent.PaymentOrder) *PaymentOrderRes
 		return nil
 	}
 	return &PaymentOrderResult{
+		OperatorEmail:       service.PaymentOperatorEmail(order),
 		ID:                  order.ID,
 		UserID:              order.UserID,
 		Amount:              order.Amount,

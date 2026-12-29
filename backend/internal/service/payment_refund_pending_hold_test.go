@@ -21,18 +21,24 @@ type pendingRefundProviderTestDouble struct {
 	refundProviderTestDouble
 	queryStatus string
 	refundCalls int
+	lastQuery   payment.RefundQueryRequest
+	refundErr   error
 }
 
 func (p *pendingRefundProviderTestDouble) Refund(context.Context, payment.RefundRequest) (*payment.RefundResponse, error) {
 	p.refundCalls++
-	return &payment.RefundResponse{RefundID: "rf_hold", Status: payment.ProviderStatusPending}, nil
+	if p.refundErr != nil {
+		return nil, p.refundErr
+	}
+	return &payment.RefundResponse{RefundID: "rf_hold_" + strconv.Itoa(p.refundCalls), Status: payment.ProviderStatusPending}, nil
 }
 
-func (p *pendingRefundProviderTestDouble) QueryRefund(context.Context, payment.RefundQueryRequest) (*payment.RefundResponse, error) {
-	return &payment.RefundResponse{RefundID: "rf_hold", Status: p.queryStatus}, nil
+func (p *pendingRefundProviderTestDouble) QueryRefund(_ context.Context, req payment.RefundQueryRequest) (*payment.RefundResponse, error) {
+	p.lastQuery = req
+	return &payment.RefundResponse{RefundID: req.RefundID, Status: p.queryStatus}, nil
 }
 
-// refundHoldWallet 模拟用户余额：DeductAvailableBalance 只能扣到当前余额。
+// refundHoldWallet 模拟退款前可用余额和实际扣减。
 type refundHoldWallet struct {
 	balance      float64
 	deductCalls  int
@@ -95,7 +101,7 @@ func TestRefundPendingKeepsBalanceDeductedUntilGatewaySettles(t *testing.T) {
 
 			// pending 订单不能再次发起退款（会重复扣减并重复调用网关）。
 			_, _, err = svc.PrepareRefund(ctx, order.ID, 0, "again", true, true)
-			require.Equal(t, "INVALID_STATUS", infraerrors.Reason(err))
+			require.Equal(t, "REFUND_CONFIRMING", infraerrors.Reason(err))
 
 			result, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
 			require.NoError(t, err)
@@ -117,6 +123,232 @@ func TestRefundPendingKeepsBalanceDeductedUntilGatewaySettles(t *testing.T) {
 			require.Equal(t, tc.wantRestore, wallet.restoreCalls)
 		})
 	}
+}
+
+func TestRefundPreflightTimeoutRestoresBalance(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "preflight-timeout")
+	wallet := &refundHoldWallet{balance: 100}
+	prov := &pendingRefundProviderTestDouble{refundErr: context.DeadlineExceeded}
+	defer replacePaymentProviderFactoryForTest(t, prov)()
+	svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}, userRepo: wallet.repo(order.UserID)}
+	plan, _, err := svc.PrepareRefund(ctx, order.ID, 20, "refund", false, true)
+	require.NoError(t, err)
+	result, err := svc.ExecuteRefund(ctx, plan)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Equal(t, 100.0, wallet.balance)
+	require.Equal(t, 1, wallet.restoreCalls)
+	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloaded.Status)
+}
+
+func TestRefundStopsWhenBalanceDropsBeforeDeduction(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "concurrent-spend")
+	wallet := &refundHoldWallet{balance: 100}
+	repo := wallet.repo(order.UserID)
+	prov := &pendingRefundProviderTestDouble{}
+	defer replacePaymentProviderFactoryForTest(t, prov)()
+	svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}, userRepo: repo}
+	plan, early, err := svc.PrepareRefund(ctx, order.ID, 100, "refund", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	wallet.balance = 25
+	repo.getByIDUser.Balance = 25
+	result, err := svc.ExecuteRefund(ctx, plan)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.True(t, result.RequireForce)
+	require.Zero(t, prov.refundCalls)
+	require.Equal(t, 25.0, wallet.balance)
+	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloaded.Status)
+}
+
+func TestRefundRetryAfterPendingFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     string
+		wantOrder  string
+		wantMoney  float64
+		wantReturn int
+	}{
+		{"success", payment.ProviderStatusSuccess, OrderStatusPartiallyRefunded, 90, 1},
+		{"failure", payment.ProviderStatusFailed, OrderStatusRefundFailed, 100, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			client := newPaymentConfigServiceTestClient(t)
+			ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+			order := createCompletedRefundableOrderForTest(t, ctx, client, "pending-retry")
+			wallet := &refundHoldWallet{balance: 100}
+			prov := &pendingRefundProviderTestDouble{queryStatus: payment.ProviderStatusFailed}
+			defer replacePaymentProviderFactoryForTest(t, prov)()
+			svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}, userRepo: wallet.repo(order.UserID)}
+
+			start := func(amount float64) {
+				t.Helper()
+				plan, early, err := svc.PrepareRefund(ctx, order.ID, amount, "refund", false, true)
+				require.NoError(t, err)
+				require.Nil(t, early)
+				result, err := svc.ExecuteRefund(ctx, plan)
+				require.NoError(t, err)
+				require.Contains(t, result.Warning, "pending confirmation")
+			}
+			start(20)
+			first, err := client.PaymentOrder.Get(ctx, order.ID)
+			require.NoError(t, err)
+			require.Equal(t, OrderStatusRefundPending, first.Status)
+			require.Equal(t, 80.0, wallet.balance)
+			oldPlan := svc.refundFinalizePlan(first)
+			detail, err := svc.latestRefundPendingDetail(ctx, order.ID)
+			require.NoError(t, err)
+			detail.applyTo(oldPlan)
+
+			result, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			require.Equal(t, "rf_hold_1", prov.lastQuery.RefundID)
+			require.Equal(t, 100.0, wallet.balance)
+			require.Equal(t, 1, wallet.restoreCalls)
+
+			start(10)
+			second, err := client.PaymentOrder.Get(ctx, order.ID)
+			require.NoError(t, err)
+			require.Equal(t, OrderStatusRefundPending, second.Status)
+			require.Equal(t, 90.0, wallet.balance)
+			_, _, err = svc.PrepareRefund(ctx, order.ID, 10, "duplicate", true, true)
+			require.Equal(t, "REFUND_CONFIRMING", infraerrors.Reason(err))
+			require.Contains(t, err.Error(), "请查询退款状态")
+			// 第一轮迟到的查询结果不能认领第二轮的待确认订单。
+			_, err = svc.finalizePendingRefundSuccess(ctx, oldPlan)
+			require.Equal(t, "CONFLICT", infraerrors.Reason(err))
+			_, err = svc.finalizeRefundFailed(ctx, oldPlan, context.DeadlineExceeded)
+			require.Equal(t, "CONFLICT", infraerrors.Reason(err))
+			require.Equal(t, 90.0, wallet.balance)
+
+			prov.queryStatus = tc.status
+			result, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
+			require.NoError(t, err)
+			require.Equal(t, "rf_hold_2", prov.lastQuery.RefundID)
+			require.Equal(t, tc.status == payment.ProviderStatusSuccess, result.Success)
+			if result.Success {
+				require.Equal(t, 10.0, result.BalanceDeducted)
+			}
+			final, err := client.PaymentOrder.Get(ctx, order.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantOrder, final.Status)
+			require.Equal(t, tc.wantMoney, wallet.balance)
+			require.Equal(t, tc.wantReturn, wallet.restoreCalls)
+			require.Equal(t, 2, wallet.deductCalls)
+			require.Equal(t, 2, prov.refundCalls)
+			require.Equal(t, 1, countRefundAuditsForTest(t, ctx, client, order.ID, "REFUND_PENDING"))
+			require.Equal(t, 1, countRefundAuditsForTest(t, ctx, client, order.ID, "REFUND_FAILED"))
+		})
+	}
+}
+
+func TestRefundRetryRejectsStalePlan(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "stale-plan")
+	wallet := &refundHoldWallet{balance: 100}
+	prov := &pendingRefundProviderTestDouble{refundErr: errors.New("gateway failure")}
+	defer replacePaymentProviderFactoryForTest(t, prov)()
+	svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}, userRepo: wallet.repo(order.UserID)}
+	first, _, err := svc.PrepareRefund(ctx, order.ID, 20, "first", false, true)
+	require.NoError(t, err)
+	stale, _, err := svc.PrepareRefund(ctx, order.ID, 20, "stale", false, true)
+	require.NoError(t, err)
+	result, err := svc.ExecuteRefund(ctx, first)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloaded.Status)
+
+	_, err = svc.ExecuteRefund(ctx, stale)
+	require.Equal(t, "REFUND_ORDER_CHANGED", infraerrors.Reason(err))
+	require.Equal(t, 1, prov.refundCalls)
+	require.Equal(t, 1, wallet.deductCalls)
+	require.Equal(t, 100.0, wallet.balance)
+}
+
+func TestRefundRetryAfterFailedRollback(t *testing.T) {
+	t.Run("full debit", func(t *testing.T) { checkFailedRollbackRetry(t, 100, 20, 80) })
+	t.Run("partial debit", func(t *testing.T) { checkFailedRollbackRetry(t, 25, 100, 0) })
+}
+
+func checkFailedRollbackRetry(t *testing.T, balance, requested, remaining float64) {
+	t.Helper()
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "failed-rollback")
+	wallet := &refundHoldWallet{balance: balance}
+	repo := wallet.repo(order.UserID)
+	repo.updateBalanceFn = func(context.Context, int64, float64) error { return errors.New("rollback failed") }
+	prov := &pendingRefundProviderTestDouble{refundErr: errors.New("gateway failure"), queryStatus: payment.ProviderStatusFailed}
+	defer replacePaymentProviderFactoryForTest(t, prov)()
+	svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}, userRepo: repo}
+	retry := func() (*RefundResult, error) {
+		t.Helper()
+		plan, _, err := svc.PrepareRefund(ctx, order.ID, requested, "refund", true, true)
+		require.NoError(t, err)
+		return svc.ExecuteRefund(ctx, plan)
+	}
+	_, err := retry()
+	require.Equal(t, "REFUND_FAILED", infraerrors.Reason(err))
+	for _, tc := range []struct {
+		amount float64
+		deduct bool
+	}{{10, true}, {25, true}, {requested, false}} {
+		plan, _, err := svc.PrepareRefund(ctx, order.ID, tc.amount, "retry", true, tc.deduct)
+		require.NoError(t, err)
+		_, err = svc.ExecuteRefund(ctx, plan)
+		require.Equal(t, "REFUND_DEDUCTION_MISMATCH", infraerrors.Reason(err))
+		require.Equal(t, 1, prov.refundCalls)
+		require.Equal(t, remaining, wallet.balance)
+	}
+	_, err = retry()
+	require.NoError(t, err)
+	prov.refundErr = nil
+	_, err = retry()
+	require.NoError(t, err)
+	_, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
+	require.NoError(t, err)
+	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefundFailed, reloaded.Status)
+	require.Equal(t, 1, wallet.deductCalls)
+	require.Equal(t, remaining, wallet.balance)
+	require.Equal(t, 1, countRefundAuditsForTest(t, ctx, client, order.ID, "REFUND_ROLLBACK_FAILED"))
+}
+
+func TestRefundRetryStopsWhenDeductionCheckFails(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "check-failed")
+	wallet := &refundHoldWallet{balance: 100}
+	prov := &pendingRefundProviderTestDouble{}
+	defer replacePaymentProviderFactoryForTest(t, prov)()
+	svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}, userRepo: wallet.repo(order.UserID)}
+	plan, _, err := svc.PrepareRefund(ctx, order.ID, 20, "refund", false, true)
+	require.NoError(t, err)
+	_, err = client.ExecContext(ctx, "ALTER TABLE payment_audit_logs RENAME TO unavailable_audit_logs")
+	require.NoError(t, err)
+	_, err = svc.ExecuteRefund(ctx, plan)
+	require.Equal(t, "REFUND_CHECK_FAILED", infraerrors.Reason(err))
+	require.Zero(t, wallet.deductCalls)
+	require.Zero(t, prov.refundCalls)
+	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 }
 
 func TestFinalizeRefundFailedRestoresHeldDeductionOnce(t *testing.T) {
@@ -214,6 +446,11 @@ func TestFinalizeRefundFailedRecordsRollbackFailureWhenHeldDeductionCannotBeRetu
 	retryProvider := &successRefundProviderTestDouble{}
 	restoreRetry := replacePaymentProviderFactoryForTest(t, retryProvider)
 	defer restoreRetry()
+	changed, _, err := svc.PrepareRefund(ctx, order.ID, 60, "changed amount", true, true)
+	require.NoError(t, err)
+	_, err = svc.ExecuteRefund(ctx, changed)
+	require.Equal(t, "REFUND_DEDUCTION_MISMATCH", infraerrors.Reason(err))
+	require.Zero(t, retryProvider.refundCalls)
 	plan, early, err := svc.PrepareRefund(ctx, order.ID, 0, "retry", true, true)
 	require.NoError(t, err)
 	require.Nil(t, early)

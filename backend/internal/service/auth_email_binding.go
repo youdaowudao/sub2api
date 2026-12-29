@@ -37,17 +37,22 @@ func (s *AuthService) BindEmailIdentity(
 	if strings.TrimSpace(password) == "" {
 		return nil, ErrPasswordRequired
 	}
-	if err := s.VerifyOAuthEmailCode(ctx, normalizedEmail, verifyCode); err != nil {
+	currentUser, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if currentUser.EnterpriseID > 0 && !hasEnterpriseLoginProof(ctx, currentUser) {
+		if err := s.CheckEnterpriseLogin(ctx, currentUser); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.VerifyOAuthEmailCode(partnerBindContext(ctx, userID), normalizedEmail, verifyCode); err != nil {
 		return nil, err
 	}
 	if err := s.validateRegistrationEmailPolicy(ctx, normalizedEmail); err != nil {
 		return nil, err
 	}
 
-	currentUser, err := s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
 	oldEmail := currentUser.Email
 	firstRealEmailBind := !hasBindableEmailIdentitySubject(oldEmail)
 	if firstRealEmailBind && len(password) < 6 {
@@ -133,6 +138,15 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 	siteName := "Sub2API"
 	if s.settingService != nil {
 		siteName = s.settingService.GetSiteName(ctx)
+	}
+	if site := PartnerFromContext(ctx); site != nil {
+		if site.OwnerEmailMatch(normalizedEmail) {
+			return ErrEmailExists
+		}
+		if err := s.emailService.checkPartnerDelivery(ctx); err != nil {
+			return err
+		}
+		return s.emailQueueService.enqueuePartnerCode(site, normalizedEmail, firstEmailLocale(locale), false, userID)
 	}
 	return s.emailService.SendVerifyCode(ctx, normalizedEmail, siteName, firstEmailLocale(locale))
 }
@@ -247,14 +261,16 @@ func (s *AuthService) updateBoundEmailIdentityWithClient(
 
 	oldEmail := currentUser.Email
 
-	if err := replaceBoundEmailAuthIdentityWithClient(ctx, client, currentUser.ID, oldEmail, email, "auth_service_email_bind"); err != nil {
-		if errors.Is(err, ErrEmailExists) {
-			return ErrEmailExists
+	if PartnerFromContext(ctx) == nil {
+		if err := replaceBoundEmailAuthIdentityWithClient(ctx, client, currentUser.ID, oldEmail, email, "auth_service_email_bind"); err != nil {
+			if errors.Is(err, ErrEmailExists) {
+				return ErrEmailExists
+			}
+			return ErrServiceUnavailable
 		}
-		return ErrServiceUnavailable
-	}
 
-	if applyFirstBindDefaults {
+	}
+	if applyFirstBindDefaults && PartnerFromContext(ctx) == nil {
 		if err := s.ApplyProviderDefaultSettingsOnFirstBind(ctx, currentUser.ID, "email"); err != nil {
 			return fmt.Errorf("apply email first bind defaults: %w", err)
 		}

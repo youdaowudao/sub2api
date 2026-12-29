@@ -59,10 +59,11 @@ const refreshTokenPrefix = "rt_"
 
 // JWTClaims JWT载荷数据
 type JWTClaims struct {
-	UserID       int64  `json:"user_id"`
-	Email        string `json:"email"`
-	Role         string `json:"role"`
-	TokenVersion int64  `json:"token_version"` // Used to invalidate tokens on password change
+	PartnerSiteID int64  `json:"partner_site_id,omitempty"`
+	UserID        int64  `json:"user_id"`
+	Email         string `json:"email"`
+	Role          string `json:"role"`
+	TokenVersion  int64  `json:"token_version"` // Used to invalidate tokens on password change
 	// SessionID 会话 ID（与 refresh token family 对应），用于单会话撤销与 step-up 授权绑定。
 	SessionID string `json:"sid,omitempty"`
 	// BindingHash 会话指纹哈希（IP+UA），会话绑定开启时校验；空值表示旧 token（平滑升级）。
@@ -179,13 +180,20 @@ func (s *AuthService) Register(ctx context.Context, email, password string) (str
 
 // RegisterWithVerification 用户注册（支持邮件验证、优惠码、邀请码和邀请返利码），返回token和用户。
 func (s *AuthService) RegisterWithVerification(ctx context.Context, email, password, verifyCode, promoCode, invitationCode, affiliateCode string, captcha ...OAuthRegistrationCaptcha) (string, *User, error) {
+	return s.RegisterEmail(ctx, email, password, verifyCode, promoCode, invitationCode, affiliateCode, "", oauthCaptchaInput(captcha))
+}
+
+func (s *AuthService) RegisterEmail(ctx context.Context, email, password, verifyCode, promoCode, invitationCode, affiliateCode, enterpriseCode string, input OAuthRegistrationCaptcha) (string, *User, error) {
 	// 检查是否开放注册（默认关闭：settingService 未配置时不允许注册）
-	input := oauthCaptchaInput(captcha)
+
 	policy, err := s.registrationPolicyForAttempt(ctx, input, "", false)
 	if err != nil {
 		return "", nil, err
 	}
 	// 防止用户注册 LinuxDo OAuth 合成邮箱，避免第三方登录与本地账号发生碰撞。
+	if site := PartnerFromContext(ctx); site != nil && site.OwnerEmailMatch(email) {
+		return "", nil, ErrEmailExists
+	}
 	if isReservedEmail(email) {
 		return "", nil, ErrEmailReserved
 	}
@@ -214,6 +222,13 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		invitationRedeemCode = redeemCode
 	}
 
+	var enterpriseID int64
+	if enterpriseCode != "" {
+		enterpriseID, _, err = s.CheckEnterpriseInvitation(ctx, enterpriseCode)
+		if err != nil {
+			return "", nil, err
+		}
+	}
 	attempt, err := s.prepareRegistration(ctx, policy, network, email, verifyCode, input, registrationOrdinary)
 	if err != nil {
 		return "", nil, err
@@ -238,15 +253,28 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		return "", nil, fmt.Errorf("hash password: %w", err)
 	}
 
-	grantPlan := s.resolveSignupGrantPlan(ctx, "email")
-	forkSignupNote := s.applyForkEmailSignupFilter(ctx, email, &grantPlan)
-
-	// 新用户默认 RPM（0 = 不限制）。注册时写入，后续作为用户级兜底。
+	var grantPlan signupGrantPlan
+	var forkSignupNote string
 	var defaultRPMLimit int
-	if s.settingService != nil {
-		defaultRPMLimit = s.settingService.GetDefaultUserRPMLimit(ctx)
-	}
+	if site := PartnerFromContext(ctx); site != nil {
+		grantPlan.Concurrency = site.RegistrationDefault(SettingKeyDefaultConcurrency)
+		defaultRPMLimit = site.RegistrationDefault(SettingKeyDefaultUserRPMLimit)
+	} else {
+		grantPlan = s.resolveSignupGrantPlan(ctx, "email")
+		if enterpriseID == 0 {
+			forkSignupNote = s.applyForkEmailSignupFilter(ctx, email, &grantPlan)
+		} else {
+			grantPlan.Balance = 0
+			grantPlan.Subscriptions = nil
+		}
 
+		// 新用户默认 RPM（0 = 不限制）。注册时写入，后续作为用户级兜底。
+
+		if s.settingService != nil {
+			defaultRPMLimit = s.settingService.GetDefaultUserRPMLimit(ctx)
+		}
+
+	}
 	// 创建用户
 	user := &User{
 		Email:        email,
@@ -259,7 +287,13 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		Status:       StatusActive,
 	}
 
-	if err := s.createUserAndClaimInvitation(attempt.creationContext(ctx), user, invitationRedeemCode); err != nil {
+	if enterpriseID > 0 {
+		user.EnterpriseID = enterpriseID
+		user.BalanceNotifyEnabled = true
+		user.EnterpriseRegistrationVerified = attempt.emailVerified
+		user.EnterpriseRole = EnterpriseMember
+	}
+	if err := s.createUserAndClaimInvitation(attempt.creationContext(ctx), user, invitationRedeemCode, enterpriseCode); err != nil {
 		if errors.Is(err, ErrRegistrationVerificationRequired) || errors.Is(err, ErrRegistrationVerificationUnavailable) {
 			return "", nil, s.registrationCreationError(attempt, err)
 		}
@@ -269,6 +303,8 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 			return "", nil, ErrEmailExists
 		case errors.Is(err, ErrEmailDomainRegistrationLimit):
 			return "", nil, ErrEmailDomainRegistrationLimit
+		case errors.Is(err, ErrEnterpriseInvitation), errors.Is(err, ErrEnterpriseCapacity):
+			return "", nil, err
 		case errors.Is(err, ErrInvitationCodeInvalid):
 			return "", nil, ErrInvitationCodeInvalid
 		default:
@@ -276,38 +312,39 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 			return "", nil, ErrServiceUnavailable
 		}
 	}
-	s.postAuthUserBootstrap(ctx, user, "email", true)
-	s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
-	// snapshot user × platform quota（fail-open）
-	_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
-	if s.affiliateService != nil {
-		if _, err := s.affiliateService.EnsureUserAffiliate(ctx, user.ID); err != nil {
-			logger.LegacyPrintf("service.auth", "[Auth] Failed to initialize affiliate profile for user %d: %v", user.ID, err)
-		}
-		if code := strings.TrimSpace(affiliateCode); code != "" {
-			if err := s.affiliateService.BindInviterByCode(ctx, user.ID, code); err != nil {
-				// 邀请返利码绑定失败不影响注册，只记录日志
-				logger.LegacyPrintf("service.auth", "[Auth] Failed to bind affiliate inviter for user %d: %v", user.ID, err)
+	if PartnerFromContext(ctx) == nil {
+		s.postAuthUserBootstrap(ctx, user, "email", true)
+		s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
+		// snapshot user × platform quota（fail-open）
+		_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
+		if enterpriseID == 0 && s.affiliateService != nil {
+			if _, err := s.affiliateService.EnsureUserAffiliate(ctx, user.ID); err != nil {
+				logger.LegacyPrintf("service.auth", "[Auth] Failed to initialize affiliate profile for user %d: %v", user.ID, err)
+			}
+			if code := strings.TrimSpace(affiliateCode); code != "" {
+				if err := s.affiliateService.BindInviterByCode(ctx, user.ID, code); err != nil {
+					// 邀请返利码绑定失败不影响注册，只记录日志
+					logger.LegacyPrintf("service.auth", "[Auth] Failed to bind affiliate inviter for user %d: %v", user.ID, err)
+				}
 			}
 		}
-	}
 
-	// 邀请码占用已由 createUserAndClaimInvitation 在“用户创建 + 邀请码占用”的
-	// 同一个数据库事务内原子完成（一次性约束，见函数注释），此处不再单独标记。
-	// 应用优惠码（如果提供且功能已启用）
-	if promoCode != "" && s.promoService != nil && s.settingService != nil && s.settingService.IsPromoCodeEnabled(ctx) {
-		if err := s.promoService.ApplyPromoCode(ctx, user.ID, promoCode); err != nil {
-			// 优惠码应用失败不影响注册，只记录日志
-			logger.LegacyPrintf("service.auth", "[Auth] Failed to apply promo code for user %d: %v", user.ID, err)
-		} else {
-			// 重新获取用户信息以获取更新后的余额
-			if updatedUser, err := s.userRepo.GetByID(ctx, user.ID); err == nil {
-				user = updatedUser
+		// 邀请码占用已由 createUserAndClaimInvitation 在“用户创建 + 邀请码占用”的
+		// 同一个数据库事务内原子完成（一次性约束，见函数注释），此处不再单独标记。
+		// 应用优惠码（如果提供且功能已启用）
+		if enterpriseID == 0 && promoCode != "" && s.promoService != nil && s.settingService != nil && s.settingService.IsPromoCodeEnabled(ctx) {
+			if err := s.promoService.ApplyPromoCode(ctx, user.ID, promoCode); err != nil {
+				// 优惠码应用失败不影响注册，只记录日志
+				logger.LegacyPrintf("service.auth", "[Auth] Failed to apply promo code for user %d: %v", user.ID, err)
+			} else {
+				// 重新获取用户信息以获取更新后的余额
+				if updatedUser, err := s.userRepo.GetByID(ctx, user.ID); err == nil {
+					user = updatedUser
+				}
 			}
 		}
-	}
 
-	// 生成token
+	}
 	token, err := s.GenerateToken(ctx, user)
 	if err != nil {
 		return "", nil, fmt.Errorf("generate token: %w", err)
@@ -382,6 +419,9 @@ func (s *AuthService) SendRegistrationVerifyCodeAsync(ctx context.Context, email
 		return nil, ErrEmailReserved
 	}
 	// 检查邮箱是否已存在（含 +别名 / Gmail 点号变体归一化；在发信前拦截，避免批量脚本消耗发信配额）
+	if err := s.emailService.checkPartnerDelivery(ctx); err != nil {
+		return nil, err
+	}
 	existsEmail, err := s.existsByEmailOrAlias(ctx, email)
 	if err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email exists: %v", err)
@@ -408,6 +448,15 @@ func (s *AuthService) SendRegistrationVerifyCodeAsync(ctx context.Context, email
 	}
 
 	// 异步发送
+	if site := PartnerFromContext(ctx); site != nil {
+		if site.OwnerEmailMatch(email) {
+			return nil, ErrEmailExists
+		}
+		if err := s.emailQueueService.enqueuePartnerCode(site, email, firstEmailLocale(locale), humanVerified, 0); err != nil {
+			return nil, err
+		}
+		return &SendVerifyCodeResult{Countdown: int(verifyCodeCooldown.Seconds())}, nil
+	}
 	logger.LegacyPrintf("service.auth", "[Auth] Enqueueing verify code for: %s", email)
 	if err := s.emailQueueService.enqueueRegistrationVerifyCode(email, siteName, humanVerified, firstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue: %v", err)
@@ -436,6 +485,17 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, rem
 }
 
 func (s *AuthService) VerifyCaptchaForScene(ctx context.Context, scene CaptchaScene, proof CaptchaProof, remoteIP string) error {
+	if site := PartnerFromContext(ctx); site != nil {
+		values, err := site.captchaSettings()
+		if err != nil {
+			return err
+		}
+		config := parseCaptchaProviderConfig(values)
+		if config.PolicyInvalid {
+			return ErrRegistrationVerificationUnavailable
+		}
+		return s.verifyCaptchaConfig(ctx, config, scene, proof, remoteIP)
+	}
 	required := s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
 	if s.settingService == nil {
 		if required {
@@ -458,7 +518,7 @@ func (s *AuthService) verifyCaptchaConfig(ctx context.Context, providerConfig Ca
 }
 
 func (s *AuthService) verifyCaptchaConfigResult(ctx context.Context, providerConfig CaptchaProviderConfig, scene CaptchaScene, proof CaptchaProof, remoteIP string) (bool, error) {
-	required := s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
+	required := PartnerFromContext(ctx) == nil && s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
 	if providerConfig.PolicyInvalid {
 		return false, ErrServiceUnavailable
 	}
@@ -722,6 +782,9 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 		return "", nil, ErrUserNotActive
 	}
 
+	if err := s.CheckEnterpriseLogin(ctx, user); err != nil {
+		return "", nil, err
+	}
 	// 尽力补全：当用户名为空时，使用第三方返回的用户名回填。
 	if user.Username == "" && username != "" {
 		user.Username = username
@@ -1399,10 +1462,28 @@ func (s *AuthService) createUserWithRegistrationEmailGuard(ctx context.Context, 
 //
 // 无邀请码时保持原单次创建路径（不开事务）；entClient 缺失的异常配置下退化为顺序执行，
 // 并发正确性仍由 Use 的条件更新兜底（可能产生孤儿用户，但不会放行第二个注册）。
-func (s *AuthService) createUserAndClaimInvitation(ctx context.Context, user *User, invitation *RedeemCode) error {
+func (s *AuthService) createUserAndClaimInvitation(ctx context.Context, user *User, invitation *RedeemCode, enterpriseCode string) error {
+	var enterprise EnterpriseRepository
+	if enterpriseCode != "" {
+		var ok bool
+		enterprise, ok = s.userRepo.(EnterpriseRepository)
+		if !ok || s.entClient == nil || user.EnterpriseID == 0 {
+			return ErrServiceUnavailable
+		}
+	}
 	commitUser := func(execCtx context.Context) error {
+		if enterprise != nil {
+			if err := enterprise.LockEnterprise(execCtx, user.EnterpriseID); err != nil {
+				return err
+			}
+		}
 		if err := s.createUserWithRegistrationEmailGuard(execCtx, user); err != nil {
 			return err
+		}
+		if enterprise != nil {
+			if err := enterprise.ClaimEnterpriseInvitation(execCtx, user.EnterpriseID, enterpriseCode, user.ID); err != nil {
+				return err
+			}
 		}
 		if invitation == nil {
 			return nil
@@ -1420,10 +1501,13 @@ func (s *AuthService) createUserAndClaimInvitation(ctx context.Context, user *Us
 		return nil
 	}
 
-	if invitation == nil {
+	if invitation == nil && enterprise == nil {
 		return commitUser(ctx)
 	}
 	if s.entClient == nil {
+		if PartnerFromContext(ctx) != nil {
+			return ErrServiceUnavailable
+		}
 		return commitUser(ctx)
 	}
 
@@ -1528,11 +1612,11 @@ func (s *AuthService) GenerateToken(ctx context.Context, user *User) (string, er
 	if err != nil {
 		return "", fmt.Errorf("generate session id: %w", err)
 	}
-	return s.generateAccessToken(user, sessionID, sessionBindingHashFromContext(ctx))
+	return s.generateAccessToken(ctx, user, sessionID, sessionBindingHashFromContext(ctx))
 }
 
 // generateAccessToken 生成带会话 ID 与绑定指纹的 access token。
-func (s *AuthService) generateAccessToken(user *User, sessionID, bindingHash string) (string, error) {
+func (s *AuthService) generateAccessToken(ctx context.Context, user *User, sessionID, bindingHash string) (string, error) {
 	now := time.Now()
 	var expiresAt time.Time
 	if s.cfg.JWT.AccessTokenExpireMinutes > 0 {
@@ -1543,12 +1627,13 @@ func (s *AuthService) generateAccessToken(user *User, sessionID, bindingHash str
 	}
 
 	claims := &JWTClaims{
-		UserID:       user.ID,
-		Email:        user.Email,
-		Role:         user.Role,
-		TokenVersion: resolvedTokenVersion(user),
-		SessionID:    sessionID,
-		BindingHash:  bindingHash,
+		PartnerSiteID: PartnerSiteID(ctx),
+		UserID:        user.ID,
+		Email:         user.Email,
+		Role:          user.Role,
+		TokenVersion:  resolvedTokenVersion(user),
+		SessionID:     sessionID,
+		BindingHash:   bindingHash,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -1598,6 +1683,9 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldTokenString string) (
 	}
 
 	// 获取最新的用户信息
+	if claims.PartnerSiteID != PartnerSiteID(ctx) {
+		return "", ErrInvalidToken
+	}
 	user, err := s.userRepo.GetByID(ctx, claims.UserID)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
@@ -1640,37 +1728,42 @@ func (s *AuthService) IsPasswordResetEnabled(ctx context.Context) bool {
 }
 
 // preparePasswordReset validates the password reset request and returns necessary data
-// Returns (siteName, resetURL, shouldProceed)
-// shouldProceed is false when we should silently return success (to prevent enumeration)
-func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendBaseURL string) (string, string, bool) {
+// A zero user ID indicates a silent success to prevent enumeration.
+func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendBaseURL string) (string, string, int64) {
 	// Check if user exists (but don't reveal this to the caller)
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			// Security: Log but don't reveal that user doesn't exist
 			logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for non-existent email: %s", email)
-			return "", "", false
+			return "", "", 0
 		}
 		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email for password reset: %v", err)
-		return "", "", false
+		return "", "", 0
 	}
 
 	// Check if user is active
 	if !user.IsActive() {
 		logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for inactive user: %s", email)
-		return "", "", false
+		return "", "", 0
 	}
 
 	// Get site name
 	siteName := "Sub2API"
-	if s.settingService != nil {
+	if site := PartnerFromContext(ctx); site != nil {
+		siteName = site.PublicSettings().SiteName
+		frontendBaseURL = site.ResetOrigin()
+		if frontendBaseURL == "" {
+			return "", "", 0
+		}
+	} else if s.settingService != nil {
 		siteName = s.settingService.GetSiteName(ctx)
 	}
 
 	// Build reset URL base
 	resetURL := fmt.Sprintf("%s/reset-password", strings.TrimSuffix(frontendBaseURL, "/"))
 
-	return siteName, resetURL, true
+	return siteName, resetURL, user.ID
 }
 
 // RequestPasswordReset 请求密码重置（同步发送）
@@ -1683,12 +1776,16 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, email, frontendB
 		return ErrServiceUnavailable
 	}
 
-	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
-	if !shouldProceed {
+	if err := s.emailService.checkPartnerDelivery(ctx); err != nil {
+		return err
+	}
+
+	siteName, resetURL, userID := s.preparePasswordReset(ctx, email, frontendBaseURL)
+	if userID == 0 {
 		return nil // Silent success to prevent enumeration
 	}
 
-	if err := s.emailService.SendPasswordResetEmail(ctx, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
+	if err := s.emailService.sendPasswordResetEmail(ctx, userID, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to send password reset email to %s: %v", email, err)
 		return nil // Silent success to prevent enumeration
 	}
@@ -1707,12 +1804,16 @@ func (s *AuthService) RequestPasswordResetAsync(ctx context.Context, email, fron
 		return ErrServiceUnavailable
 	}
 
-	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
-	if !shouldProceed {
+	if err := s.emailQueueService.emailService.checkPartnerDelivery(ctx); err != nil {
+		return err
+	}
+
+	siteName, resetURL, userID := s.preparePasswordReset(ctx, email, frontendBaseURL)
+	if userID == 0 {
 		return nil // Silent success to prevent enumeration
 	}
 
-	if err := s.emailQueueService.EnqueuePasswordReset(email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
+	if err := s.emailQueueService.queueReset(ctx, userID, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue password reset email for %s: %v", email, err)
 		return nil // Silent success to prevent enumeration
 	}
@@ -1733,12 +1834,8 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 		return ErrServiceUnavailable
 	}
 
-	// Verify and consume the reset token (one-time use)
-	if err := s.emailService.ConsumePasswordResetToken(ctx, email, token); err != nil {
-		return err
-	}
-
-	// Get user
+	// Resolve the current account before consuming the one-time proof. An
+	// email can now belong to a different user after an enterprise transfer.
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
@@ -1746,6 +1843,10 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 		}
 		logger.LegacyPrintf("service.auth", "[Auth] Database error getting user for password reset: %v", err)
 		return ErrServiceUnavailable
+	}
+
+	if err := s.emailService.consumePasswordResetToken(ctx, email, token, user); err != nil {
+		return err
 	}
 
 	// Check if user is active
@@ -1795,6 +1896,11 @@ type TokenPairWithUser struct {
 // GenerateTokenPair 生成Access Token和Refresh Token对
 // familyID: 可选的Token家族ID，用于Token轮转时保持家族关系
 func (s *AuthService) GenerateTokenPair(ctx context.Context, user *User, familyID string) (*TokenPair, error) {
+	if familyID == "" && user != nil && user.EnterpriseID > 0 && !hasEnterpriseLoginProof(ctx, user) {
+		if err := s.CheckEnterpriseLogin(ctx, user); err != nil {
+			return nil, err
+		}
+	}
 	// 检查 refreshTokenCache 是否可用
 	if s.refreshTokenCache == nil {
 		return nil, errors.New("refresh token cache not configured")
@@ -1811,7 +1917,7 @@ func (s *AuthService) GenerateTokenPair(ctx context.Context, user *User, familyI
 	}
 
 	// 生成Access Token（携带会话ID与绑定指纹）
-	accessToken, err := s.generateAccessToken(user, familyID, sessionBindingHashFromContext(ctx))
+	accessToken, err := s.generateAccessToken(ctx, user, familyID, sessionBindingHashFromContext(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("generate access token: %w", err)
 	}
@@ -1839,7 +1945,7 @@ func (s *AuthService) generateRefreshToken(ctx context.Context, user *User, fami
 	rawToken := refreshTokenPrefix + hex.EncodeToString(tokenBytes)
 
 	// 计算Token哈希（存储哈希而非原始Token）
-	tokenHash := hashToken(rawToken)
+	tokenHash := scopedRefreshHash(ctx, rawToken)
 
 	// 如果没有提供familyID，生成新的
 	if familyID == "" {
@@ -1895,7 +2001,7 @@ func (s *AuthService) RefreshTokenPair(ctx context.Context, refreshToken string)
 		return nil, ErrRefreshTokenInvalid
 	}
 
-	tokenHash := hashToken(refreshToken)
+	tokenHash := scopedRefreshHash(ctx, refreshToken)
 
 	// 获取Token数据
 	data, err := s.refreshTokenCache.GetRefreshToken(ctx, tokenHash)
@@ -1983,7 +2089,7 @@ func (s *AuthService) RevokeRefreshToken(ctx context.Context, refreshToken strin
 		return ErrRefreshTokenInvalid
 	}
 
-	tokenHash := hashToken(refreshToken)
+	tokenHash := scopedRefreshHash(ctx, refreshToken)
 	return s.refreshTokenCache.DeleteRefreshToken(ctx, tokenHash)
 }
 

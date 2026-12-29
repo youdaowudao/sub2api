@@ -63,6 +63,7 @@ func isValidAffiliateCodeFormat(code string) bool {
 }
 
 type AffiliateSummary struct {
+	Enterprise           bool      `json:"-"`
 	UserID               int64     `json:"user_id"`
 	AffCode              string    `json:"aff_code"`
 	AffCodeCustom        bool      `json:"aff_code_custom"`
@@ -333,7 +334,7 @@ func (s *AffiliateService) BindInviterByCode(ctx context.Context, userID int64, 
 	if err != nil {
 		return err
 	}
-	if selfSummary.InviterID != nil {
+	if selfSummary.Enterprise || selfSummary.InviterID != nil {
 		return nil
 	}
 
@@ -344,7 +345,7 @@ func (s *AffiliateService) BindInviterByCode(ctx context.Context, userID int64, 
 		}
 		return err
 	}
-	if inviterSummary == nil || inviterSummary.UserID <= 0 || inviterSummary.UserID == userID {
+	if inviterSummary == nil || inviterSummary.Enterprise || inviterSummary.UserID <= 0 || inviterSummary.UserID == userID {
 		return ErrAffiliateCodeInvalid
 	}
 
@@ -378,7 +379,7 @@ func (s *AffiliateService) AccrueInviteRebateForOrder(ctx context.Context, invit
 	if err != nil {
 		return 0, err
 	}
-	if inviteeSummary.InviterID == nil || *inviteeSummary.InviterID <= 0 {
+	if inviteeSummary.Enterprise || inviteeSummary.InviterID == nil || *inviteeSummary.InviterID <= 0 {
 		return 0, nil
 	}
 
@@ -386,6 +387,9 @@ func (s *AffiliateService) AccrueInviteRebateForOrder(ctx context.Context, invit
 	inviterSummary, err := s.repo.EnsureUserAffiliate(ctx, *inviteeSummary.InviterID)
 	if err != nil {
 		return 0, err
+	}
+	if inviterSummary.Enterprise {
+		return 0, nil
 	}
 	// 有效期检查：超过返利有效期后不再产生返利
 	if s.settingService != nil {

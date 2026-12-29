@@ -1,13 +1,13 @@
 <template>
   <section class="brand-hero" data-testid="brand-hero">
-    <div class="portal" data-streams-focal>
+    <div v-if="siteLogo" class="portal" data-streams-focal>
       <span class="ring ring-outer"></span>
       <span class="ring ring-inner"></span>
-      <img :src="siteLogo || '/logo.svg'" alt="Logo" />
+      <img :src="siteLogo" alt="Logo" />
     </div>
 
     <h1 class="hero-title"><BrandName :name="siteName" /></h1>
-    <p class="hero-subtitle">{{ siteSubtitle }}</p>
+    <p v-if="siteSubtitle" class="hero-subtitle">{{ siteSubtitle }}</p>
 
     <div v-if="isAuthenticated" class="hero-cta">
       <router-link :to="dashboardPath" class="hero-btn hero-btn-primary" data-testid="hero-dashboard">
@@ -30,13 +30,13 @@
           {{ t('home.login') }}
         </router-link>
       </div>
-      <p v-if="showRegister" class="hero-gift" data-testid="hero-signup-bonus">
+      <p v-if="showRegister && brand?.signup?.trim()" class="hero-gift" data-testid="hero-signup-bonus">
         <Icon name="gift" size="sm" />
-        {{ t('community.signupBonus') }}
+        {{ brand.signup }}
       </p>
     </template>
 
-    <QqGroupCard />
+    <QqGroupCard :brand="brand" />
   </section>
 </template>
 
@@ -46,7 +46,10 @@ import Icon from '@/components/icons/Icon.vue'
 import BrandName from './BrandName.vue'
 import QqGroupCard from './QqGroupCard.vue'
 
+import type { SiteBrand } from '@/types'
+
 defineProps<{
+  brand?: SiteBrand | null
   siteName: string
   siteLogo: string
   siteSubtitle: string

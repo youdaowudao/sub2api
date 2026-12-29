@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
+
+	"github.com/shopspring/decimal"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -51,10 +54,19 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	}
 
 	result := &service.UsageBillingApplyResult{Applied: true}
+	var hour partnerHour
+	if cmd.Partner != nil {
+		if err := applyPartnerBalance(ctx, tx, cmd, result, &hour); err != nil {
+			return nil, err
+		}
+	}
 	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
 		return nil, err
 	}
 
+	if err := hour.write(ctx, tx, cmd.UserID); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -147,28 +159,82 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 		}
 	}()
 
+	job, proceed, err := prepareBatchImageBilling(ctx, tx, cmd)
+	if err != nil || !proceed {
+		return &service.BatchImageBalanceHoldResult{}, err
+	}
+	// A free job still needs its state transition, but has no funds to
+	// reserve or release. Its task row already serializes the transition.
+	if cmd.HoldAmount == 0 && cmd.ActualAmount == 0 && (cmd.CreateJob != nil || cmd.EndJob != nil) {
+		if err := tx.Commit(); err != nil {
+			return nil, errors.Join(service.ErrBatchImageCommitUncertain, err)
+		}
+		tx = nil
+		return &service.BatchImageBalanceHoldResult{Job: job, Applied: true}, nil
+	}
 	applied, err := r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
 	if err != nil {
 		return nil, err
 	}
-	if !applied {
+	if !applied && cmd.SettleJob == nil && cmd.EndJob == nil {
 		return &service.BatchImageBalanceHoldResult{Applied: false}, nil
 	}
 
-	result, err := apply(ctx, tx, cmd)
-	if err != nil {
-		return nil, err
+	if cmd.Usage != nil {
+		if _, err := insertSingleUsageLog(ctx, tx, cmd.Usage); err != nil {
+			return nil, err
+		}
 	}
-	if result == nil {
-		result = &service.BatchImageBalanceHoldResult{}
+	result := &service.BatchImageBalanceHoldResult{}
+	if applied {
+		result, err = apply(ctx, tx, cmd)
+		if err != nil {
+			return nil, err
+		}
 	}
-	result.Applied = true
+	result.Job = job
+	result.Applied = applied
 
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, errors.Join(service.ErrBatchImageCommitUncertain, err)
 	}
 	tx = nil
 	return result, nil
+}
+
+// The task row serializes capture, cancellation and recovery. Their request
+// IDs are distinct, so deduplication alone cannot protect the frozen pool.
+func prepareBatchImageBilling(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageJob, bool, error) {
+	repo := &batchImageRepository{sql: tx}
+	switch {
+	case cmd.CreateJob != nil:
+		job, err := repo.CreateBatchImageJob(ctx, *cmd.CreateJob)
+		return job, err == nil, err
+	case cmd.SettleJob != nil:
+		err := repo.markBatchImageJobSettledWithSQL(ctx, tx, *cmd.SettleJob)
+		return nil, err == nil, err
+	case cmd.EndJob != nil:
+		end := cmd.EndJob
+		if end.StaleBefore != nil {
+			ok, err := failStaleBatchImageJob(ctx, tx, cmd.BatchID, *end.StaleBefore, *end.Options.ErrorCode, *end.Options.ErrorMessage)
+			return nil, ok, err
+		}
+		if err := repo.transitionBatchImageJobStatusWithSQL(ctx, tx, cmd.BatchID, end.Status, end.Options); err != nil {
+			return nil, false, err
+		}
+		// An older server could have committed the charge before recording the
+		// terminal state. Recovery must finish that charge, never refund it.
+		if cmd.HoldAmount > 0 && cmd.PayerID == 0 && end.Options.EventType == "settlement_retry_exhausted" {
+			captured, err := batchImageHoldClaimExists(ctx, tx, service.BatchImageCaptureRequestID(cmd.BatchID), cmd.APIKeyID)
+			if err != nil {
+				return nil, false, err
+			}
+			if captured {
+				return nil, false, service.ErrBatchImageAlreadySettled
+			}
+		}
+	}
+	return nil, true, nil
 }
 
 func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult) error {
@@ -178,13 +244,30 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 	}
 
-	if cmd.BalanceCost > 0 {
-		newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
-		if err != nil {
-			return err
+	if cmd.BalanceCost > 0 && cmd.Partner == nil {
+		if payerID := cmd.BalancePayerID(); cmd.PayerID > 0 {
+			amount := usageBillingAmount(cmd.BalanceCost)
+			members := map[int64]*usageBillingAmountGroup{cmd.UserID: {sum: amount}}
+			balance, exhausted, alert, err := deductEnterpriseBalance(ctx, tx, payerID, amount, members, true)
+			if errors.Is(err, sql.ErrNoRows) {
+				balance, exhausted, alert, err = deductEnterpriseBalance(ctx, tx, payerID, amount, members, false)
+				result.BalanceOverdrafted = true
+			}
+			if err != nil {
+				return err
+			}
+			value := balance.InexactFloat64()
+			result.NewBalance = &value
+			result.EnterpriseQuotaExhausted = len(exhausted) != 0
+			result.EnterpriseAlert = alert
+		} else {
+			newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
+			if err != nil {
+				return err
+			}
+			result.NewBalance = &newBalance
+			result.BalanceOverdrafted = !sufficient
 		}
-		result.NewBalance = &newBalance
-		result.BalanceOverdrafted = !sufficient
 	}
 
 	// Key 已不存在时跳过其自身的额度/限速计数，其余结算项不受影响。
@@ -279,6 +362,9 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 }
 
 func reserveUsageBillingBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand, video bool) (*service.BatchImageBalanceHoldResult, error) {
+	if cmd.IsEnterpriseMember() {
+		return reserveEnterpriseMedia(ctx, tx, cmd)
+	}
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}
@@ -290,7 +376,7 @@ func reserveUsageBillingBalance(ctx context.Context, tx *sql.Tx, cmd *service.Ba
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
 		RETURNING balance, frozen_balance
-	`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
+	`, cmd.HoldAmount, cmd.BalancePayerID()).Scan(&balance, &frozen)
 	if err == nil {
 		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 	}
@@ -318,19 +404,26 @@ func reserveUsageBillingBalance(ctx context.Context, tx *sql.Tx, cmd *service.Ba
 
 func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
 	if cmd.HoldAmount <= 0 && cmd.ActualAmount <= 0 {
-		return &service.BatchImageBalanceHoldResult{}, nil
+		return captureZeroBalance(ctx, tx, cmd.Partner)
 	}
 	if cmd.ActualAmount-cmd.HoldAmount > 0.00000001 {
 		return nil, service.ErrBatchImageSettlementCostExceedsHold
 	}
-	return captureUsageBillingHeldBalance(ctx, tx, cmd.UserID, cmd.HoldAmount, cmd.ActualAmount)
+	if cmd.IsEnterpriseMember() {
+		return settleEnterpriseMedia(ctx, tx, cmd, cmd.HoldAmount, cmd.ActualAmount)
+	}
+	hold, due := cmd.HoldAmount, cmd.ActualAmount
+	if cmd.Partner != nil {
+		hold = service.QuantizeUsageBillingAmount(hold)
+		due = service.QuantizeUsageBillingAmount(due)
+	}
+	return captureUsageBillingHeldBalance(ctx, tx, cmd.BalancePayerID(), hold, due, cmd.Partner, 0)
 }
 
 // Reuse the original capture statement for both legacy floating amounts and
 // the locked, validated NUMERIC text of a partial video settlement.
-func captureUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, userID int64, holdAmount, actualAmount any) (*service.BatchImageBalanceHoldResult, error) {
-	var balance, frozen float64
-	err := tx.QueryRowContext(ctx, `
+func captureUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, userID int64, holdAmount, actualAmount any, partner *service.PartnerBilling, tokens int64) (*service.BatchImageBalanceHoldResult, error) {
+	query := `
 		UPDATE users
 		SET balance = balance
 				+ CASE WHEN $1 > $2 THEN $1 - $2 ELSE 0 END
@@ -338,10 +431,36 @@ func captureUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, userID int6
 			frozen_balance = COALESCE(frozen_balance, 0) - $1,
 			updated_at = NOW()
 		WHERE id = $3 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
-		RETURNING balance, frozen_balance
-	`, holdAmount, actualAmount, userID).Scan(&balance, &frozen)
+	`
+	if partner != nil {
+		query += " AND partner_site_id = $4 RETURNING balance, frozen_balance"
+		var balance, frozen decimal.Decimal
+		err := tx.QueryRowContext(ctx, query, holdAmount, actualAmount, userID, partner.SiteID).Scan(&balance, &frozen)
+		if err != nil {
+			return nil, err
+		}
+		due, err := decimal.NewFromString(fmt.Sprint(actualAmount))
+		if err != nil {
+			return nil, err
+		}
+		hour := partnerHour{}
+		if err := hour.add(partner, due, balance, frozen, tokens); err != nil {
+			return nil, err
+		}
+		if err := hour.write(ctx, tx, userID); err != nil {
+			return nil, err
+		}
+		b, f := balance.InexactFloat64(), frozen.InexactFloat64()
+		return &service.BatchImageBalanceHoldResult{NewBalance: &b, FrozenBalance: &f}, nil
+	}
+	var balance, frozen, cost float64
+	var company int64
+	var wallet enterpriseAlertWallet
+	err := tx.QueryRowContext(ctx, query+`		RETURNING balance, frozen_balance, COALESCE(enterprise_id,0),balance_notify_threshold,balance_notify_threshold_type,total_recharged,$2::numeric
+	`, holdAmount, actualAmount, userID).Scan(&balance, &frozen, &company, &wallet.threshold, &wallet.kind, &wallet.recharged, &cost)
 	if err == nil {
-		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+		wallet.frozen = frozen
+		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen, EnterpriseAlert: wallet.alert(company, balance, cost)}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -357,6 +476,10 @@ func captureUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, userID int6
 func releaseUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
+	}
+	if cmd.PayerID > 0 && cmd.EndJob != nil {
+		// New tasks and their reservations were committed atomically.
+		return releaseUsageBillingHeldBalance(ctx, tx, cmd)
 	}
 	// 释放前校验该 job 确实预留过 hold（hold request id 已被 claim），
 	// 防止从未成功冻结的 job 触发"幻影释放"，从其他用户的冻结资金池中凭空生成余额。
@@ -375,7 +498,10 @@ func releaseUsageBillingHeldBalance(ctx context.Context, tx *sql.Tx, cmd *servic
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}
-	return releaseUsageBillingHeldBalanceValue(ctx, tx, cmd.UserID, cmd.HoldAmount)
+	if cmd.IsEnterpriseMember() {
+		return settleEnterpriseMedia(ctx, tx, cmd, cmd.HoldAmount, 0)
+	}
+	return releaseUsageBillingHeldBalanceValue(ctx, tx, cmd.BalancePayerID(), cmd.HoldAmount)
 }
 
 func releaseUsageBillingHeldBalanceValue(ctx context.Context, tx *sql.Tx, userID int64, hold any) (*service.BatchImageBalanceHoldResult, error) {
@@ -385,7 +511,7 @@ func releaseUsageBillingHeldBalanceValue(ctx context.Context, tx *sql.Tx, userID
 		SET balance = balance + $1,
 			frozen_balance = COALESCE(frozen_balance, 0) - $1,
 			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
+		WHERE id = $2 AND COALESCE(frozen_balance, 0) >= $1
 		RETURNING balance, frozen_balance
 	`, hold, userID).Scan(&balance, &frozen)
 	if err == nil {

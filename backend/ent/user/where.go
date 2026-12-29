@@ -185,6 +185,16 @@ func RpmLimit(v int) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldRpmLimit, v))
 }
 
+// EnterpriseID applies equality check predicate on the "enterprise_id" field. It's identical to EnterpriseIDEQ.
+func EnterpriseID(v int64) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldEnterpriseID, v))
+}
+
+// EnterpriseRole applies equality check predicate on the "enterprise_role" field. It's identical to EnterpriseRoleEQ.
+func EnterpriseRole(v string) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldEnterpriseRole, v))
+}
+
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
 func CreatedAtEQ(v time.Time) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldCreatedAt, v))
@@ -1443,6 +1453,131 @@ func RpmLimitLT(v int) predicate.User {
 // RpmLimitLTE applies the LTE predicate on the "rpm_limit" field.
 func RpmLimitLTE(v int) predicate.User {
 	return predicate.User(sql.FieldLTE(FieldRpmLimit, v))
+}
+
+// EnterpriseIDEQ applies the EQ predicate on the "enterprise_id" field.
+func EnterpriseIDEQ(v int64) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldEnterpriseID, v))
+}
+
+// EnterpriseIDNEQ applies the NEQ predicate on the "enterprise_id" field.
+func EnterpriseIDNEQ(v int64) predicate.User {
+	return predicate.User(sql.FieldNEQ(FieldEnterpriseID, v))
+}
+
+// EnterpriseIDIn applies the In predicate on the "enterprise_id" field.
+func EnterpriseIDIn(vs ...int64) predicate.User {
+	return predicate.User(sql.FieldIn(FieldEnterpriseID, vs...))
+}
+
+// EnterpriseIDNotIn applies the NotIn predicate on the "enterprise_id" field.
+func EnterpriseIDNotIn(vs ...int64) predicate.User {
+	return predicate.User(sql.FieldNotIn(FieldEnterpriseID, vs...))
+}
+
+// EnterpriseIDGT applies the GT predicate on the "enterprise_id" field.
+func EnterpriseIDGT(v int64) predicate.User {
+	return predicate.User(sql.FieldGT(FieldEnterpriseID, v))
+}
+
+// EnterpriseIDGTE applies the GTE predicate on the "enterprise_id" field.
+func EnterpriseIDGTE(v int64) predicate.User {
+	return predicate.User(sql.FieldGTE(FieldEnterpriseID, v))
+}
+
+// EnterpriseIDLT applies the LT predicate on the "enterprise_id" field.
+func EnterpriseIDLT(v int64) predicate.User {
+	return predicate.User(sql.FieldLT(FieldEnterpriseID, v))
+}
+
+// EnterpriseIDLTE applies the LTE predicate on the "enterprise_id" field.
+func EnterpriseIDLTE(v int64) predicate.User {
+	return predicate.User(sql.FieldLTE(FieldEnterpriseID, v))
+}
+
+// EnterpriseIDIsNil applies the IsNil predicate on the "enterprise_id" field.
+func EnterpriseIDIsNil() predicate.User {
+	return predicate.User(sql.FieldIsNull(FieldEnterpriseID))
+}
+
+// EnterpriseIDNotNil applies the NotNil predicate on the "enterprise_id" field.
+func EnterpriseIDNotNil() predicate.User {
+	return predicate.User(sql.FieldNotNull(FieldEnterpriseID))
+}
+
+// EnterpriseRoleEQ applies the EQ predicate on the "enterprise_role" field.
+func EnterpriseRoleEQ(v string) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldEnterpriseRole, v))
+}
+
+// EnterpriseRoleNEQ applies the NEQ predicate on the "enterprise_role" field.
+func EnterpriseRoleNEQ(v string) predicate.User {
+	return predicate.User(sql.FieldNEQ(FieldEnterpriseRole, v))
+}
+
+// EnterpriseRoleIn applies the In predicate on the "enterprise_role" field.
+func EnterpriseRoleIn(vs ...string) predicate.User {
+	return predicate.User(sql.FieldIn(FieldEnterpriseRole, vs...))
+}
+
+// EnterpriseRoleNotIn applies the NotIn predicate on the "enterprise_role" field.
+func EnterpriseRoleNotIn(vs ...string) predicate.User {
+	return predicate.User(sql.FieldNotIn(FieldEnterpriseRole, vs...))
+}
+
+// EnterpriseRoleGT applies the GT predicate on the "enterprise_role" field.
+func EnterpriseRoleGT(v string) predicate.User {
+	return predicate.User(sql.FieldGT(FieldEnterpriseRole, v))
+}
+
+// EnterpriseRoleGTE applies the GTE predicate on the "enterprise_role" field.
+func EnterpriseRoleGTE(v string) predicate.User {
+	return predicate.User(sql.FieldGTE(FieldEnterpriseRole, v))
+}
+
+// EnterpriseRoleLT applies the LT predicate on the "enterprise_role" field.
+func EnterpriseRoleLT(v string) predicate.User {
+	return predicate.User(sql.FieldLT(FieldEnterpriseRole, v))
+}
+
+// EnterpriseRoleLTE applies the LTE predicate on the "enterprise_role" field.
+func EnterpriseRoleLTE(v string) predicate.User {
+	return predicate.User(sql.FieldLTE(FieldEnterpriseRole, v))
+}
+
+// EnterpriseRoleContains applies the Contains predicate on the "enterprise_role" field.
+func EnterpriseRoleContains(v string) predicate.User {
+	return predicate.User(sql.FieldContains(FieldEnterpriseRole, v))
+}
+
+// EnterpriseRoleHasPrefix applies the HasPrefix predicate on the "enterprise_role" field.
+func EnterpriseRoleHasPrefix(v string) predicate.User {
+	return predicate.User(sql.FieldHasPrefix(FieldEnterpriseRole, v))
+}
+
+// EnterpriseRoleHasSuffix applies the HasSuffix predicate on the "enterprise_role" field.
+func EnterpriseRoleHasSuffix(v string) predicate.User {
+	return predicate.User(sql.FieldHasSuffix(FieldEnterpriseRole, v))
+}
+
+// EnterpriseRoleIsNil applies the IsNil predicate on the "enterprise_role" field.
+func EnterpriseRoleIsNil() predicate.User {
+	return predicate.User(sql.FieldIsNull(FieldEnterpriseRole))
+}
+
+// EnterpriseRoleNotNil applies the NotNil predicate on the "enterprise_role" field.
+func EnterpriseRoleNotNil() predicate.User {
+	return predicate.User(sql.FieldNotNull(FieldEnterpriseRole))
+}
+
+// EnterpriseRoleEqualFold applies the EqualFold predicate on the "enterprise_role" field.
+func EnterpriseRoleEqualFold(v string) predicate.User {
+	return predicate.User(sql.FieldEqualFold(FieldEnterpriseRole, v))
+}
+
+// EnterpriseRoleContainsFold applies the ContainsFold predicate on the "enterprise_role" field.
+func EnterpriseRoleContainsFold(v string) predicate.User {
+	return predicate.User(sql.FieldContainsFold(FieldEnterpriseRole, v))
 }
 
 // HasAPIKeys applies the HasEdge predicate on the "api_keys" edge.

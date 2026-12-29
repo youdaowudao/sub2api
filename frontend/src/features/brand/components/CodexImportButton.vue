@@ -1,5 +1,6 @@
 <template>
   <button
+    v-bind="$attrs"
     type="button"
     class="codex-import-btn"
     :class="stacked ? 'codex-import-btn-stacked' : compact ? 'codex-import-btn-compact' : ''"
@@ -19,10 +20,13 @@
       <span>{{ buttonLabel }}</span>
     </template>
   </button>
+  <ConnectHint ref="hint" />
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import ConnectHint from './ConnectHint.vue'
+import { launchIntent } from '../toolIntent'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
@@ -30,6 +34,7 @@ import type { ApiKey } from '@/types'
 import { buildQuickConnectLink, type ImportApp } from '../config'
 import { getCurrentQuickImport } from '../quickKey'
 
+defineOptions({ inheritAttrs: false })
 const props = withDefaults(defineProps<{ apiKey?: ApiKey; app?: ImportApp; compact?: boolean; stacked?: boolean }>(), { app: 'codex' })
 const emit = defineEmits<{ 'missing-key': [] }>()
 const { t } = useI18n()
@@ -47,7 +52,22 @@ const buttonLabel = computed(() => {
   return t(props.app === 'claude' ? 'keys.importToClaude' : 'keys.importToCodex')
 })
 
+const hint = ref<InstanceType<typeof ConnectHint>>()
 async function launch() {
+  const site = appStore.cachedPublicSettings?.tool_site_id
+  if (site && props.apiKey) {
+    try {
+      hint.value?.open(launchIntent(site, props.apiKey, props.app), true)
+    } catch {
+      appStore.showError(t('keys.importCheckFailed'))
+    }
+    return
+  }
+  // The installed helper treats even an offline link as a main-site import.
+  if (appStore.cachedPublicSettings?.partner_customer) {
+    appStore.showError(t('keys.partnerImportUnavailable'))
+    return
+  }
   const selected = props.apiKey
   if (!selected?.key) {
     emit('missing-key')

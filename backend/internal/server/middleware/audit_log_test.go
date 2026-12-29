@@ -296,3 +296,10 @@ func TestAuditRecordsEveryMCPOAuthReadWithGrant(t *testing.T) {
 	require.Equal(t, "grant-1", logs[0].Extra["mcp_grant_id"])
 	require.Equal(t, "admin_list_users", logs[0].Extra["mcp_tool"])
 }
+
+func TestTicketReplyBodiesStayOutOfAudit(t *testing.T) {
+	for _, route := range []string{"POST /api/v1/user/tickets", "POST /api/v1/user/tickets/:id/actions",
+		"POST /api/v1/admin/tickets/:id/actions", "POST /api/v1/user/partner/tickets/:id/actions"} {
+		require.Contains(t, auditBodyOmittedRoutes, route)
+	}
+}

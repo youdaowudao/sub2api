@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { createPinia } from 'pinia'
+import { useAuthStore } from '@/stores/auth'
 import UsageView from '../UsageView.vue'
+import TicketsView from '../TicketsView.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
@@ -37,6 +41,14 @@ const {
   showSuccess: vi.fn(),
   showInfo: vi.fn(),
 }))
+
+const errors = vi.hoisted(() => ({ getMyErrorDetail: vi.fn() }))
+const tickets = vi.hoisted(() => ({ list: vi.fn(), submit: vi.fn() }))
+vi.mock('@/api/usage', () => errors)
+vi.mock('@/api/tickets', () => ({ ticketsAPI: tickets }))
+vi.mock('@/api/auth', () => ({ getAuthToken: () => localStorage.getItem('auth_token') }))
+vi.mock('@/api/client', () => ({ apiClient: {} }))
+vi.mock('@/stores', async () => await vi.importActual('@/stores/auth'))
 
 const messages: Record<string, string> = {
   'admin.dashboard.timeRange': 'Time range',
@@ -309,6 +321,60 @@ describe('user UsageView', () => {
     await flushPromises()
     expect(cards().props('stats').total_actual_cost).toBe(0)
     wrapper.unmount()
+  })
+
+  it('carries the clicked partner usage error into the personal ticket submission', async () => {
+    const prev = appStoreState.cachedPublicSettings
+    appStoreState.cachedPublicSettings = { ...prev, partner_customer: true, allow_user_view_error_requests: true }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/usage', component: UsageView }, { path: '/tickets', component: TicketsView }]
+    })
+    const pinia = createPinia()
+    const auth = useAuthStore(pinia)
+    const session = 'fixture.' + btoa(JSON.stringify({ user_id: 18, sid: 'site-a' })) + '.synthetic'
+    auth.user = { id: 18, role: 'user' } as NonNullable<typeof auth.user>
+    auth.token = session
+    localStorage.setItem('auth_token', session)
+    const row = { id: 87, status_code: 503, category: 'upstream', created_at: '2026-12-28', model: 'fixture' }
+    listMyErrorRequests.mockResolvedValueOnce({ items: [row], total: 1 })
+    errors.getMyErrorDetail.mockResolvedValueOnce(row)
+    tickets.list.mockResolvedValueOnce({ items: [], more: false })
+    tickets.submit.mockResolvedValueOnce({ id: 19, status: 'open', version: 1 })
+    await router.push('/usage')
+    await router.isReady()
+    const wrapper = mount(RouterView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          AppLayout: simpleStub, Pagination: true, Select: true, DateRangePicker: true, Icon: true,
+          IpGeoBatchToolbar: true, IpGeoCell: true, UsageStatsCards: true, UsageTable: true,
+          BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' }
+        }
+      }
+    })
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(b => b.text() === 'Error records')!.trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-row-id="87"]').trigger('click')
+      await flushPromises()
+      expect(errors.getMyErrorDetail).toHaveBeenCalledWith(87)
+      await wrapper.get('a[href="/tickets?error=87"]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/tickets')
+      expect(wrapper.get('input[required]').element).toHaveProperty('value', 'tickets.error #87')
+      await wrapper.get('textarea').setValue('Please check this request')
+      await wrapper.findAll('form')[1].trigger('submit')
+      await flushPromises()
+      expect(tickets.submit).toHaveBeenCalledWith(false, 0, expect.objectContaining({
+        action: 'create', error_id: 87, body: 'Please check this request'
+      }), [], expect.anything())
+    } finally {
+      wrapper.unmount()
+      localStorage.removeItem('auth_token')
+      appStoreState.cachedPublicSettings = prev
+    }
   })
 
   it('only accepts the current error page response and loading state', async () => {

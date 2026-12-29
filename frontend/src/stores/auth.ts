@@ -4,11 +4,13 @@
  */
 
 import { defineStore } from 'pinia'
-import { ref, computed, readonly } from 'vue'
+import { reactive, ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import { getStoredUserID } from '@/api/tokenRefresh'
 import { requestAccessToken } from '@/api/client'
+import type { TicketItem, TicketSummary } from '@/api/tickets'
 import { sessionIdentity } from '@/utils/authSessionIdentity'
+import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 import type {
   User,
   LoginRequest,
@@ -92,6 +94,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   const user = ref<User | null>(null)
   let balanceSeq = 0
+  let enterpriseSeq = 0
   const logoutVersion = ref(0)
   const isLoggingOut = ref(false)
   const token = ref<string | null>(null)
@@ -99,13 +102,132 @@ export const useAuthStore = defineStore('auth', () => {
   const tokenExpiresAt = ref<number | null>(null) // 过期时间戳（毫秒）
   const runMode = ref<'standard' | 'simple'>('standard')
   const pendingAuthSession = ref<PendingAuthSessionSummary | null>(null)
-  let refreshIntervalId: ReturnType<typeof setInterval> | null = null
+  let refreshIntervalId: ReturnType<typeof setTimeout> | null = null
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
   // Profile reads from the timer, dashboard and payments can finish out of order.
   // Token rotation keeps the session, while login, restoration and logout replace it.
   let sessionVersion = 0
   let profileRequest = 0
   let appliedProfileRequest = 0
+
+  const tickets = ref<Omit<TicketSummary, 'open' | 'unread'>>()
+  const openTickets = reactive(new Set<number>())
+  const ticketVersions = new Map<number, number>()
+  const unreadReplies = ref<Record<number, number>>({})
+  const unreadTickets = computed(() => Object.keys(unreadReplies.value).length)
+  // History keeps its own read receipts. Only live threads need a sidebar badge.
+  const activeUnreadTickets = computed(() => Object.keys(unreadReplies.value).filter(id => openTickets.has(Number(id))).length)
+  let readThrough: Record<number, number> = {}
+  let ticketRefreshAt = 0
+  let ticketGeneration = 0
+  let ticketChanges = 0
+  let financeChanges = 0
+  let nextOwnerRequest = 0
+  let appliedOwnerRequest = 0
+  let personalTicketsChecked = false
+
+  function resetTickets() {
+    personalTicketsChecked = false
+    tickets.value = undefined
+    openTickets.clear()
+    ticketVersions.clear()
+    unreadReplies.value = {}
+    readThrough = {}
+    ticketRefreshAt = 0
+    ticketGeneration++
+  }
+
+  // A tab reload can see the old queue while a reopen is committing.
+  // Only a later successful mutation can supersede an earlier receipt.
+  function ownerQueueReceipt(source: 'list' | 'change') {
+    const session = sessionVersion
+    const previous = appliedOwnerRequest
+    const request = source === 'change' ? ++nextOwnerRequest : 0
+    return (count: number) => {
+      if (session !== sessionVersion) return
+      if (source === 'change') {
+        if (request <= appliedOwnerRequest) return
+        appliedOwnerRequest = request
+      } else if (previous !== appliedOwnerRequest) return
+
+      ticketChanges++
+      tickets.value = { managed: 0, latest_event: 0, ...tickets.value, partner_open: count }
+    }
+  }
+
+  function updateFinance(count: number) {
+    financeChanges++
+    tickets.value = { managed: 0, latest_event: 0, ...tickets.value, finance: Math.max(0, count) }
+  }
+
+  function updateTickets(change: Pick<TicketSummary, 'managed'>) {
+    ticketChanges++
+    if (!tickets.value) return
+    tickets.value = { ...tickets.value, managed: Math.max(0, tickets.value.managed + change.managed) }
+  }
+
+  function syncStatus(id: number, version: number, open: boolean) {
+    if (version < (ticketVersions.get(id) ?? 0)) return
+    ticketVersions.set(id, version)
+    if (open) openTickets.add(id)
+    else openTickets.delete(id)
+  }
+
+  // Only a personal ticket response can confirm which reply was read.
+  function syncTicket({ id, answer_id, unread, status, version }: Pick<TicketItem, 'id' | 'answer_id' | 'unread'> & Partial<Pick<TicketItem, 'status' | 'version'>>) {
+    if (status && version !== undefined) {
+      syncStatus(id, version, status === 'open')
+    }
+    const latest = unreadReplies.value[id] ?? 0
+    if (unread) {
+      if (answer_id > latest && answer_id > (readThrough[id] ?? 0)) {
+        unreadReplies.value[id] = answer_id
+      }
+    } else if (answer_id) {
+      readThrough[id] = Math.max(readThrough[id] ?? 0, answer_id)
+      if (latest && latest <= answer_id) delete unreadReplies.value[id]
+    }
+    return !!unreadReplies.value[id]
+  }
+
+  function applyTicketSummary(summary: TicketSummary, before: { changes: number; financeChanges: number; open: Map<number, number>; unread: Record<number, number> }) {
+    const { open, unread, ...counts } = summary
+    for (const [id, version] of Object.entries(open)) {
+      syncStatus(Number(id), version, true)
+    }
+    // A missing ticket can only retire the version known when the request started.
+    for (const [id, version] of before.open) {
+      if (!open[id] && ticketVersions.get(id) === version) syncStatus(id, version, false)
+    }
+    // Absence only confirms a reply that was already known when this request started.
+    for (const [id, reply] of Object.entries(before.unread)) {
+      if (!unread[Number(id)]) {
+        syncTicket({ id: Number(id), answer_id: reply, unread: false })
+      }
+    }
+    for (const [id, reply] of Object.entries(unread)) {
+      syncTicket({ id: Number(id), answer_id: reply, unread: true })
+    }
+    // An owner list can populate its queue before the first personal profile.
+    // Merge independent counters without letting a stale response undo a local change.
+    const current = tickets.value
+    const incoming = !current || before.changes === ticketChanges ? counts :
+      personalTicketsChecked ? current : { ...counts, ...current }
+    tickets.value = {
+      ...incoming,
+      finance: before.financeChanges === financeChanges ? counts.finance : current?.finance,
+      latest_invoice: counts.latest_invoice,
+    }
+    personalTicketsChecked = true
+  }
+
+  function requestTicketSummary() {
+    const now = Date.now()
+    if (document.hidden || now < ticketRefreshAt) return false
+    if (personalTicketsChecked && !isAdmin.value && !openTickets.size && !tickets.value?.partner_open) return false
+    ticketRefreshAt = now + AUTO_REFRESH_INTERVAL
+    return true
+  }
 
   // ==================== Computed ====================
 
@@ -136,9 +258,11 @@ export const useAuthStore = defineStore('auth', () => {
 
     if (savedToken && savedUser) {
       try {
-        sessionVersion++
+        const profile: User = JSON.parse(savedUser)
+        if (user.value?.id !== profile.id) resetTickets()
+        if (user.value?.id !== profile.id || token.value !== savedToken) sessionVersion++
         token.value = savedToken
-        user.value = JSON.parse(savedUser)
+        user.value = profile
         refreshTokenValue.value = savedRefreshToken
         tokenExpiresAt.value = savedExpiresAt ? parseInt(savedExpiresAt, 10) : null
 
@@ -170,13 +294,21 @@ export const useAuthStore = defineStore('auth', () => {
     // Clear existing interval if any
     stopAutoRefresh()
 
-    refreshIntervalId = setInterval(() => {
+    const refresh = () => {
+      // A late tick can leave the next interval a few milliseconds short of the cooldown.
+      const remaining = ticketRefreshAt - Date.now()
+      if (remaining > 0 && remaining < 1000) {
+        refreshIntervalId = setTimeout(refresh, remaining)
+        return
+      }
       if (token.value) {
         refreshUser().catch((error) => {
           console.error('Auto-refresh user failed:', error)
         })
       }
-    }, AUTO_REFRESH_INTERVAL)
+      refreshIntervalId = setTimeout(refresh, AUTO_REFRESH_INTERVAL)
+    }
+    refreshIntervalId = setTimeout(refresh, AUTO_REFRESH_INTERVAL)
   }
 
   /**
@@ -184,7 +316,7 @@ export const useAuthStore = defineStore('auth', () => {
    */
   function stopAutoRefresh(): void {
     if (refreshIntervalId) {
-      clearInterval(refreshIntervalId)
+      clearTimeout(refreshIntervalId)
       refreshIntervalId = null
     }
   }
@@ -319,8 +451,10 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function setAuthFromResponse(response: AuthResponse): void {
+    if (user.value?.id !== response.user.id) localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
     sessionVersion++
     // Store token and user
+    resetTickets()
     token.value = response.access_token
 
     // Store refresh token if present
@@ -357,14 +491,11 @@ export const useAuthStore = defineStore('auth', () => {
    * @returns Promise resolving to the newly registered and authenticated user
    * @throws Error if registration fails
    */
-  async function register(userData: RegisterRequest): Promise<User> {
+  async function register(userData: RegisterRequest): Promise<LoginResponse> {
     try {
       const response = await authAPI.register(userData)
-
-      // Use the common helper to set auth state
-      setAuthFromResponse(response)
-
-      return user.value!
+      if (!isTotp2FARequired(response)) setAuthFromResponse(response)
+      return response
     } catch (error) {
       // Clear any partial state on error
       clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
@@ -380,11 +511,13 @@ export const useAuthStore = defineStore('auth', () => {
   async function setToken(newToken: string): Promise<User> {
     const session = ++sessionVersion
     // Clear any previous state first (avoid mixing sessions)
+    localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
     stopAutoRefresh()
     stopTokenRefresh()
     token.value = null
     user.value = null
+    resetTickets()
 
     token.value = newToken
     localStorage.setItem(AUTH_TOKEN_KEY, newToken)
@@ -441,6 +574,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Clears all authentication state and persisted data
    */
   async function logout(): Promise<void> {
+    sessionStorage.removeItem('enterprise.transfer')
     isLoggingOut.value = true
     const version = ++logoutVersion.value
     try {
@@ -469,6 +603,20 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user.value))
   }
 
+  function finishAccountTransfer() {
+    sessionStorage.removeItem('enterprise.transfer')
+    logoutVersion.value++
+    clearAuth()
+    sessionStorage.removeItem('register_data')
+  }
+
+  function applyEnterpriseIdentity(id: number, identity: Pick<User, 'enterprise_id' | 'enterprise_role' | 'enterprise_name' | 'enterprise_short_name' | 'balance_notify_enabled'>) {
+    if (user.value?.id !== id) return
+    enterpriseSeq++
+    user.value = { ...user.value, enterprise_name: undefined, enterprise_short_name: undefined, enterprise_daily: undefined, ...identity, company_disabled: false, owner_api_disabled: false }
+    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user.value))
+  }
+
   async function refreshUser(guardProfile = false): Promise<User> {
     if (!token.value) {
       throw new Error('Not authenticated')
@@ -477,15 +625,27 @@ export const useAuthStore = defineStore('auth', () => {
     const session = sessionVersion
     const request = ++profileRequest
     const requestBalanceSeq = balanceSeq
+    const requestEnterpriseSeq = enterpriseSeq
     const accountID = user.value?.id ?? 0
     const generation = logoutVersion.value
     const startedToken = localStorage.getItem(AUTH_TOKEN_KEY)
     const identity = sessionIdentity(startedToken, accountID)
     const isCurrent = (current: string | null) => generation === logoutVersion.value &&
-      !isLoggingOut.value && user.value?.id === accountID &&
+      !isLoggingOut.value && (user.value?.id ?? 0) === accountID &&
       !!current && (current === startedToken || (identity !== null && sessionIdentity(current, accountID) === identity))
+    const withTickets = requestTicketSummary()
+    const ticketMode = withTickets && !personalTicketsChecked && !isAdmin.value && !openTickets.size ? 'initial' : withTickets
+    const ticketRequest = withTickets
+      ? {
+          generation: ++ticketGeneration,
+          changes: ticketChanges,
+          financeChanges,
+          open: new Map(Array.from(openTickets, id => [id, ticketVersions.get(id)!] as const)),
+          unread: { ...unreadReplies.value }
+        }
+      : undefined
     try {
-      const response = guardProfile ? await authAPI.getCurrentUser({ sessionGuard: isCurrent }) : await authAPI.getCurrentUser()
+      const response = await authAPI.getCurrentUser(guardProfile ? { sessionGuard: isCurrent } : undefined, ticketMode)
       const current = localStorage.getItem(AUTH_TOKEN_KEY)
       if (
         session !== sessionVersion ||
@@ -494,16 +654,36 @@ export const useAuthStore = defineStore('auth', () => {
       ) {
         throw sessionChangedError()
       }
+      // Repeated startup reads the summary once. A faster profile-only reply
+      // supersedes the profile, but cannot supersede a same-session summary.
+      if (ticketRequest && ticketRequest.generation === ticketGeneration && response.data.tickets && isCurrent(localStorage.getItem(AUTH_TOKEN_KEY))) {
+        applyTicketSummary(response.data.tickets, ticketRequest)
+      }
       // Only a later successful profile read supersedes this one.
       if (request < appliedProfileRequest && user.value) return user.value
       appliedProfileRequest = request
       if (response.data.run_mode) {
         runMode.value = response.data.run_mode
       }
-      const { run_mode: _run_mode, ...userData } = response.data
+      const { run_mode: _run_mode, tickets: _summary, ...userData } = response.data
+      if (generation !== logoutVersion.value || isLoggingOut.value || (user.value?.id ?? 0) !== accountID) {
+        throw new Error('Authentication session changed before the profile returned')
+      }
+      if (accountID && userData.id !== accountID) resetTickets()
       if (requestBalanceSeq !== balanceSeq && user.value?.id === userData.id) {
         userData.balance = user.value.balance
       }
+      if (requestEnterpriseSeq !== enterpriseSeq && user.value?.id === userData.id) {
+        userData.enterprise_id = user.value.enterprise_id
+        userData.enterprise_role = user.value.enterprise_role
+        userData.enterprise_name = user.value.enterprise_name
+        userData.enterprise_short_name = user.value.enterprise_short_name
+        userData.enterprise_daily = user.value.enterprise_daily
+        userData.company_disabled = user.value.company_disabled
+        userData.owner_api_disabled = user.value.owner_api_disabled
+        userData.balance_notify_enabled = user.value.balance_notify_enabled
+      }
+      if (accountID && userData.id !== accountID) localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
       user.value = userData
 
       // Update localStorage
@@ -541,8 +721,10 @@ export const useAuthStore = defineStore('auth', () => {
     refreshTokenValue.value = null
     tokenExpiresAt.value = null
     user.value = null
+    resetTickets()
     localStorage.removeItem(AUTH_TOKEN_KEY)
     localStorage.removeItem(AUTH_USER_KEY)
+    localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
     localStorage.removeItem(REFRESH_TOKEN_KEY)
     localStorage.removeItem(TOKEN_EXPIRES_AT_KEY)
 
@@ -561,6 +743,13 @@ export const useAuthStore = defineStore('auth', () => {
     // State
     user,
     token,
+    tickets: readonly(tickets),
+    unreadTickets,
+    activeUnreadTickets,
+    syncTicket,
+    updateTickets,
+    updateFinance,
+    ownerQueueReceipt,
     runMode: readonly(runMode),
     pendingAuthSession: readonly(pendingAuthSession),
     logoutVersion: readonly(logoutVersion),
@@ -579,9 +768,12 @@ export const useAuthStore = defineStore('auth', () => {
     register,
     setToken,
     logout,
+    finishAccountTransfer,
+    clearAuth,
     checkAuth,
     refreshUser,
     applyBalance,
+    applyEnterpriseIdentity,
     setPendingAuthSession,
     clearPendingAuthSession
   }

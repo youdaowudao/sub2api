@@ -40,9 +40,9 @@ const (
 	ContentModerationActionHashBlock       = "hash_block"
 	ContentModerationActionKeywordBlock    = "keyword_block"
 	ContentModerationActionError           = "error"
-	ContentModerationActionCyberPolicy     = "cyber_policy"     // cyber_policy 硬阻断的风控日志 action（封号计数排除按此值过滤）
+	ContentModerationActionCyberPolicy     = "cyber_policy"     // cyber_policy 硬阻断的风控日志 action（与其余上游拒绝统一参与封号计数及排除策略）
 	ContentModerationActionClaudeSafeguard = "claude_safeguard" // Claude Safeguard / refusal 风控日志 action（与 cyber_policy 同口径处置）
-	ContentModerationActionOpenAISafety    = "openai_safety"    // 普通 OpenAI 模型非 cyber 上游安全拒绝留证 action
+	ContentModerationActionOpenAISafety    = "openai_safety"    // 普通 OpenAI 模型非 cyber 上游安全拒绝/模型拒答风控日志 action（同口径计入封号策略）
 
 	contentModerationKeywordCategory = "keyword"
 
@@ -175,9 +175,10 @@ type ContentModerationConfig struct {
 	BlockedKeywords      []string                     `json:"blocked_keywords"`
 	KeywordBlockingMode  string                       `json:"keyword_blocking_mode"`
 	ModelFilter          ContentModerationModelFilter `json:"model_filter"`
-	// CyberPolicyExcludeFromBanCount 为 true 时，cyber_policy 命中不参与自动封号计数：
-	// 当次不判定封号，且历史 cyber 行在 CountFlaggedByUserSince 中被排除。
-	// 默认 false（计入，与历史行为一致；旧配置 JSON 无此字段时反序列化为 false）。
+	// CyberPolicyExcludeFromBanCount 为 true 时，上游安全/护栏拒绝（cyber_policy、claude_safeguard、
+	// openai_safety）不参与自动封号计数：当次不判定封号，且历史上游拒绝行在
+	// CountFlaggedByUserSince 中被排除（生图 image_safety 始终仅留证不计入封号）。
+	// 默认 false（计入，与默认封号策略一致；旧配置 JSON 无此字段时反序列化为 false）。
 	CyberPolicyExcludeFromBanCount bool `json:"cyber_policy_exclude_from_ban_count"`
 }
 
@@ -321,6 +322,8 @@ type ContentModerationModelFilter struct {
 }
 
 type ContentModerationCheckInput struct {
+	// Trusted request provenance is not part of the customer payload.
+	station            *PartnerHost
 	riskControlLogOnly bool // Captured at admission and retained by asynchronous tasks.
 	releaseAuditMemory func()
 	RequestID          string
@@ -499,8 +502,8 @@ type ContentModerationClearHashesResult struct {
 type ContentModerationRepository interface {
 	CreateLog(ctx context.Context, log *ContentModerationLog) error
 	ListLogs(ctx context.Context, filter ContentModerationLogFilter) ([]ContentModerationLog, *pagination.PaginationResult, error)
-	// CountFlaggedByUserSince 统计窗口内计入封号的违规次数（排除 hash_block；
-	// excludeCyberPolicy 为 true 时额外排除 cyber_policy 行）。
+	// CountFlaggedByUserSince 统计窗口内计入封号的违规次数（排除 hash_block 与生图 image_safety；
+	// excludeCyberPolicy 为 true 时额外排除上游拒绝行：cyber_policy / claude_safeguard / openai_safety）。
 	CountFlaggedByUserSince(ctx context.Context, userID int64, since time.Time, excludeCyberPolicy bool) (int, error)
 	CleanupExpiredLogs(ctx context.Context, hitBefore time.Time, nonHitBefore time.Time) (*ContentModerationCleanupResult, error)
 	// UpdateLogEmailSent 回写邮件发送结果（F7：CreateLog 先行后补 EmailSent）。
@@ -898,6 +901,7 @@ func (s *ContentModerationService) TestAPIKeys(ctx context.Context, input TestCo
 }
 
 func (s *ContentModerationService) Check(ctx context.Context, input ContentModerationCheckInput) (decision *ContentModerationDecision, err error) {
+	input.station = PartnerFromContext(ctx)
 	allow := &ContentModerationDecision{Allowed: true, Action: ContentModerationActionAllow}
 	if s == nil || s.settingRepo == nil || s.repo == nil {
 		slog.Info("content_moderation.skip_unavailable",
@@ -1444,6 +1448,7 @@ func (s *ContentModerationService) enqueueRecord(input ContentModerationCheckInp
 		return
 	}
 	accepted, queueSize := s.enqueueTask(cfg, contentModerationTask{
+		input:            ContentModerationCheckInput{station: input.station},
 		inputHash:        inputHash,
 		log:              log,
 		config:           cloneContentModerationConfig(cfg),
@@ -1488,6 +1493,11 @@ func (s *ContentModerationService) worker(id int) {
 					slog.Error("content_moderation.worker_panic", "worker_id", id, "recover", r)
 				}
 			}()
+			// Both queued decisions and already classified log records run outside
+			// the HTTP request. Restore only the account scope, not its cancellation.
+			if task.input.station != nil {
+				ctx = WithPartnerHost(ctx, task.input.station)
+			}
 			if task.log != nil {
 				s.asyncActive.Add(1)
 				defer s.asyncActive.Add(-1)
@@ -1602,7 +1612,16 @@ func (s *ContentModerationService) UnbanUser(ctx context.Context, userID int64) 
 		}
 		return nil, fmt.Errorf("get content moderation unban user: %w", err)
 	}
-	if user.Status != StatusActive {
+	if user.EnterpriseRole == EnterpriseOwner {
+		repo, ok := s.userRepo.(EnterpriseRepository)
+		if !ok {
+			return nil, ErrEnterpriseForbidden
+		}
+		disabled := false
+		if err := repo.SaveEnterpriseControls(ctx, user.ID, EnterpriseControlChange{OwnerAPIDisabled: &disabled}); err != nil {
+			return nil, err
+		}
+	} else if user.Status != StatusActive {
 		user.Status = StatusActive
 		if err := s.userRepo.Update(ctx, user, UserUpdateFields{Status: true}); err != nil {
 			return nil, fmt.Errorf("update content moderation unban user: %w", err)
@@ -1613,7 +1632,7 @@ func (s *ContentModerationService) UnbanUser(ctx context.Context, userID int64) 
 	}
 	return &ContentModerationUnbanUserResult{
 		UserID: userID,
-		Status: StatusActive,
+		Status: user.Status,
 	}, nil
 }
 
@@ -2247,7 +2266,26 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 			// TODO: Disable the triggering API key instead when API key mutation is available here.
 			return false
 		}
-		if user.Status != StatusDisabled {
+		if user.EnterpriseRole == EnterpriseOwner {
+			repo, ok := s.userRepo.(EnterpriseRepository)
+			if !ok {
+				return false
+			}
+			disabled := true
+			err := repo.SaveEnterpriseControls(ctx, user.ID, EnterpriseControlChange{OwnerAPIDisabled: &disabled})
+			if errors.Is(err, ErrEnterpriseForbidden) {
+				// A switch may have committed between reading the user and acquiring
+				// the company lock. The bulk path resolves the current identity.
+				if accounts, ok := s.userRepo.(UserEmailBlacklistRepository); ok {
+					_, err = accounts.BatchDisableUsers(ctx, []int64{user.ID})
+				}
+			}
+			if err != nil {
+				slog.Warn("content_moderation.ban_update_user_failed", "user_id", user.ID, "error", err)
+				return false
+			}
+			autoBanJustApplied = true
+		} else if user.Status != StatusDisabled || user.IsEnterpriseMember() {
 			user.Status = StatusDisabled
 			if err := s.userRepo.Update(ctx, user, UserUpdateFields{Status: true}); err != nil {
 				slog.Warn("content_moderation.ban_update_user_failed", "user_id", *log.UserID, "error", err)
@@ -2381,6 +2419,9 @@ func contentModerationEmailVariables(log *ContentModerationLog, cfg *ContentMode
 }
 
 func (s *ContentModerationService) siteName(ctx context.Context) string {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().SiteName
+	}
 	if s == nil || s.settingRepo == nil {
 		return "Sub2API"
 	}
@@ -3389,13 +3430,15 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 		in.PromptConsumed = nil
 		consumed()
 	}
-	// 开关开时 cyber_policy 不参与封号计数：当次不判定（此处跳过），
+	// 开关开时上游拒绝不参与封号计数：当次不判定（此处跳过），
 	// 历史行由 CountFlaggedByUserSince 的 excludeCyberPolicy 排除。
+	_, allowlisted := runtimeSnapshot.allowlistedUsers[in.UserID]
+	logOnly := in.LogOnly || allowlisted
 	autoBanned := false
-	if in.LogOnly {
+	if logOnly {
 		log.Mode = ContentModerationModeCyberLogOnly
 	}
-	if !in.LogOnly && !cfg.CyberPolicyExcludeFromBanCount {
+	if !logOnly && !cfg.CyberPolicyExcludeFromBanCount {
 		autoBanned = s.applyFlaggedAccountSideEffects(ctx, cfg, log)
 	}
 	log.EmailSent = false
@@ -3405,7 +3448,7 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 		slog.Warn("content_moderation.cyber_create_log_failed", "user_id", in.UserID, "error", err)
 	}
 	emailSent := false
-	if !in.LogOnly && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
+	if !logOnly && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
 		if err := s.sendCyberPolicyEmail(ctx, log); err != nil {
 			slog.Warn("content_moderation.cyber_email_failed", "user_id", in.UserID, "error", err)
 		} else {

@@ -66,6 +66,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.FrontendURL != after.FrontendURL {
 		changed = append(changed, "frontend_url")
 	}
+	if !equalStringSlice(before.FrontendURLAllowlist, after.FrontendURLAllowlist) {
+		changed = append(changed, "frontend_url_allowlist")
+	}
 	if before.TotpEnabled != after.TotpEnabled {
 		changed = append(changed, "totp_enabled")
 	}
@@ -342,6 +345,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.APIBaseURL != after.APIBaseURL {
 		changed = append(changed, "api_base_url")
 	}
+	if !reflect.DeepEqual(before.PartnerPolicy, after.PartnerPolicy) {
+		changed = append(changed, "partner_policy")
+	}
+	if !reflect.DeepEqual(before.SiteBrand, after.SiteBrand) {
+		changed = append(changed, "site_brand")
+	}
 	if before.ContactInfo != after.ContactInfo {
 		changed = append(changed, "contact_info")
 	}
@@ -377,6 +386,30 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.QuickImportTextModelID != after.QuickImportTextModelID {
 		changed = append(changed, service.SettingKeyQuickImportTextModelID)
+	}
+	if before.EnterpriseOpeningEnabled != after.EnterpriseOpeningEnabled {
+		changed = append(changed, "enterprise_opening_enabled")
+	}
+	if before.EnterpriseConcurrency != after.EnterpriseConcurrency {
+		changed = append(changed, "enterprise_concurrency")
+	}
+	if before.EnterpriseMemberConcurrency != after.EnterpriseMemberConcurrency {
+		changed = append(changed, "enterprise_member_concurrency")
+	}
+	if before.EnterpriseMemberDailyLimit != after.EnterpriseMemberDailyLimit {
+		changed = append(changed, "enterprise_member_daily_limit")
+	}
+	if before.EnterpriseMemberTotalLimit != after.EnterpriseMemberTotalLimit {
+		changed = append(changed, "enterprise_member_total_limit")
+	}
+	if before.EnterpriseTransferPersonalLimit != after.EnterpriseTransferPersonalLimit {
+		changed = append(changed, "enterprise_transfer_personal_limit")
+	}
+	if before.EnterpriseTransferCompanyLimit != after.EnterpriseTransferCompanyLimit {
+		changed = append(changed, "enterprise_transfer_company_limit")
+	}
+	if before.EnterpriseBilling != after.EnterpriseBilling {
+		changed = append(changed, "enterprise_billing")
 	}
 	if before.DefaultConcurrency != after.DefaultConcurrency {
 		changed = append(changed, "default_concurrency")
@@ -654,6 +687,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.SubscriptionEnabled != after.SubscriptionEnabled {
 		changed = append(changed, "subscription_enabled")
+	}
+	if before.RedeemShops != after.RedeemShops {
+		changed = append(changed, "redeem_shops")
 	}
 	if before.RedeemPageEnabled != after.RedeemPageEnabled {
 		changed = append(changed, "redeem_page_enabled")

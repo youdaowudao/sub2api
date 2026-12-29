@@ -147,6 +147,7 @@ type usageLogBestEffortWriter interface {
 
 // postUsageBillingParams 统一扣费所需的参数
 type postUsageBillingParams struct {
+	customerMail          *PartnerHost
 	Cost                  *CostBreakdown
 	User                  *User
 	APIKey                *APIKey
@@ -375,12 +376,16 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	}
 
 	cmd := &UsageBillingCommand{
+		Partner:            p.Cost.partnerBill,
 		RequestID:          requestID,
 		APIKeyID:           p.APIKey.ID,
 		UserID:             p.User.ID,
 		AccountID:          p.Account.ID,
 		AccountType:        p.Account.Type,
 		RequestPayloadHash: strings.TrimSpace(p.RequestPayloadHash),
+	}
+	if p.User.EnterpriseID > 0 {
+		cmd.PayerID = p.User.EnterpriseID
 	}
 	if usageLog != nil {
 		cmd.Model = usageLog.Model
@@ -442,11 +447,14 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
+	if p.APIKey != nil && p.APIKey.PartnerSiteID > 0 && (cmd == nil || cmd.Partner == nil || cmd.Partner.SiteID != p.APIKey.PartnerSiteID || repo == nil || cmd.RequestID == "" || p.IsSubscriptionBill || p.SimpleModeKeyRateLimitOnly) {
+		return false, ErrBillingServiceUnavailable
+	}
 	if cmd != nil {
 		p.DeductionKey = balanceNotifyDeductionKey(cmd.APIKeyID, cmd.RequestID)
 	}
 	if cmd == nil || cmd.RequestID == "" || repo == nil {
-		if p.RequireDurable {
+		if p.RequireDurable || p.User.IsEnterpriseMember() {
 			return false, ErrBillingServiceUnavailable
 		}
 		if p.SimpleModeKeyRateLimitOnly {
@@ -480,6 +488,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		}
 	}
 
+	if result.EnterpriseQuotaExhausted && deps.billingCacheService != nil {
+		deps.billingCacheService.invalidateEnterpriseQuota(billingCtx, p.User.ID)
+	}
 	finalizePostUsageBilling(billingCtx, p, deps, result)
 	return true, nil
 }
@@ -531,6 +542,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	}
 
 	if deps.balanceNotifyService != nil {
+		p.customerMail = PartnerFromContext(ctx)
 		deps.balanceNotifyService.submitUsageNotifications(p, deps, result)
 	}
 }
@@ -567,10 +579,11 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 	if p == nil || p.Cost == nil || p.User == nil || deps == nil || deps.billingCacheService == nil {
 		return
 	}
+	payerID := p.User.BalancePayerID()
 	if result != nil && result.NewBalance != nil && deps.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
-		if err := deps.billingCacheService.InvalidateUserBalance(ctx, p.User.ID); err != nil {
+		if err := deps.billingCacheService.InvalidateUserBalance(ctx, payerID); err != nil {
 			slog.Warn("invalidate balance cache after exhausted deduction failed",
-				"user_id", p.User.ID,
+				"user_id", payerID,
 				"new_balance", *result.NewBalance,
 				"balance_overdrafted", result.BalanceOverdrafted,
 				"error", err,
@@ -582,19 +595,22 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 		// 在途预留开启时同步扣减余额缓存：计费任务结束后才会释放预留，
 		// 必须保证此时准入读取的缓存余额已反映本次扣费，否则释放与扣减之间
 		// 仍存在「在途=0 且余额未扣」的窗口。本函数运行在计费 worker 中，不在请求热路径。
-		err := deps.billingCacheService.DeductBalanceCache(ctx, p.User.ID, p.Cost.ActualCost)
+		err := deps.billingCacheService.DeductBalanceCache(ctx, payerID, p.Cost.ActualCost)
 		if err == nil {
 			return
 		}
-		logger.LegacyPrintf("service.gateway", "Warning: sync deduct balance cache failed for user %d, falling back to queue: %v", p.User.ID, err)
+		logger.LegacyPrintf("service.gateway", "Warning: sync deduct balance cache failed for user %d, falling back to queue: %v", payerID, err)
 	}
-	deps.billingCacheService.QueueDeductBalance(p.User.ID, p.Cost.ActualCost)
+	deps.billingCacheService.QueueDeductBalance(payerID, p.Cost.ActualCost)
 }
 
 // notifyBalanceLow sends balance low notification after deduction.
 // When result.NewBalance is available (from DB transaction RETURNING), it is used directly
 // to reconstruct oldBalance, avoiding stale Redis reads and concurrent-deduction races.
 func notifyBalanceLow(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
+	if p != nil && p.User != nil && p.User.EnterpriseID != 0 {
+		return
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("panic in notifyBalanceLow", "recover", r)
@@ -620,7 +636,14 @@ func notifyBalanceLow(ctx context.Context, p *postUsageBillingParams, deps *bill
 		"threshold", p.User.BalanceNotifyThreshold,
 		"result_has_new_balance", result != nil && result.NewBalance != nil,
 	)
-	deps.balanceNotifyService.checkBalanceTransitionWithKey(ctx, p.User, oldBalance, newBalance, p.DeductionKey)
+	var siteID int64
+	if p.APIKey != nil {
+		siteID = p.APIKey.PartnerSiteID
+	}
+	if p.customerMail != nil && p.customerMail.ID == siteID {
+		ctx = WithPartnerHost(ctx, p.customerMail)
+	}
+	deps.balanceNotifyService.checkBalanceTransitionWithKey(ctx, p.User, oldBalance, newBalance, p.DeductionKey, siteID)
 }
 
 // resolveBalanceTransition returns the balance before and after this deduction.
@@ -981,6 +1004,11 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	// 创建使用日志
 	accountRateMultiplier := account.BillingRateMultiplier()
+	if apiKey.PartnerSiteID != 0 {
+		if err := pinPartnerCharge(apiKey, cost, pricingAt, result.ImageCount > 0, false); err != nil {
+			return err
+		}
+	}
 	usageLog := s.buildRecordUsageLog(ctx, input, result, apiKey, user, account, subscription,
 		requestedModel, multiplier, imageMultiplier, accountRateMultiplier, billingType, cacheTTLOverridden, cost)
 
@@ -1040,8 +1068,8 @@ func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *API
 	}
 	if apiKey.GroupID != nil && apiKey.Group != nil {
 		multiplier = apiKey.Group.RateMultiplier
-		if user != nil {
-			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, multiplier)
+		if user != nil && apiKey.PartnerSiteID == 0 {
+			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.BalancePayerID(), *apiKey.GroupID, multiplier)
 		}
 	}
 	// 高峰因子按请求时刻现算，不并入 getUserGroupRateMultiplier，以免污染 user:group 倍率缓存。

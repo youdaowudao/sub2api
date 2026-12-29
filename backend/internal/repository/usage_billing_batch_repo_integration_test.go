@@ -18,6 +18,39 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
+// A soft-deleted account can still have a task whose frozen funds must be
+// returned. Check the wallet itself and the release retry, not the SQL text.
+func TestBatchImageReleaseAfterUserDeletion(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	f := newBatchBillingFixture(t, client, 10)
+	ledger := NewUsageBillingRepository(client, integrationDB)
+	batch := uuid.NewString()
+	cmd := func(request string) *service.BatchImageBalanceHoldCommand {
+		return &service.BatchImageBalanceHoldCommand{RequestID: request, UserID: f.userID, APIKeyID: f.keyA, BatchID: batch, HoldAmount: 4}
+	}
+	wallet := func(available, frozen float64) {
+		var balance, held float64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT balance,frozen_balance FROM users WHERE id=$1`, f.userID).Scan(&balance, &held))
+		require.Equal(t, available, balance)
+		require.Equal(t, frozen, held)
+	}
+	reserved, err := ledger.ReserveBatchImageBalance(ctx, cmd(service.BatchImageHoldRequestID(batch)))
+	require.NoError(t, err)
+	require.True(t, reserved.Applied)
+	wallet(6, 4)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE users SET deleted_at=NOW() WHERE id=$1`, f.userID)
+	require.NoError(t, err)
+	released, err := ledger.ReleaseBatchImageBalance(ctx, cmd(service.BatchImageReleaseRequestID(batch)))
+	require.NoError(t, err)
+	require.True(t, released.Applied)
+	wallet(10, 0)
+	again, err := ledger.ReleaseBatchImageBalance(ctx, cmd(service.BatchImageReleaseRequestID(batch)))
+	require.NoError(t, err)
+	require.False(t, again.Applied)
+	wallet(10, 0)
+}
+
 // batchBillingFixture 是一个用户及其计费相关的行：两个 Key（A 有额度）、两个支持额度的账号
 // （P 设总额度与日额度，Q 只设周额度）和一个订阅。
 type batchBillingFixture struct {

@@ -39,8 +39,8 @@ export async function list(
  * @param id - API key ID
  * @returns API key details
  */
-export async function getById(id: number, options?: SessionRequestOptions): Promise<ApiKey> {
-  const { data } = await apiClient.get<ApiKey>(`/keys/${id}`, options)
+export async function getById(id: number, options?: SessionRequestOptions, importGroup?: number): Promise<ApiKey> {
+  const { data } = await apiClient.get<ApiKey>(`/keys/${id}`, importGroup ? { ...options, params: { import_group: importGroup } } : options)
   return data
 }
 
@@ -101,9 +101,10 @@ export async function create(
 
 export async function createWithIdempotency(
   name: string, groupId: number, operation: string, options: SessionRequestOptions,
+  purpose?: ApiKey['assistant_app'],
 ): Promise<{ key: ApiKey; replayed: boolean }> {
   const config = { ...options, headers: { 'Idempotency-Key': operation } }
-  const { data, headers } = await apiClient.post<ApiKey>('/keys', { name, group_id: groupId }, config)
+  const { data, headers } = await apiClient.post<ApiKey>('/keys', { name, group_id: groupId, ...(purpose && { assistant_app: purpose }) }, config)
   return { key: data, replayed: AxiosHeaders.from(headers as AxiosHeaders).get('X-Idempotency-Replayed') === 'true' }
 }
 

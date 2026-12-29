@@ -1,9 +1,10 @@
 name: Security Scan
 
 on:
-  # dev 推送必须触发安全扫描，frontend-security 是主线必需检查。
-  push:
-    branches: [dev]
+  # 普通推送按需验证，主线 PR 的新提交必须重新检查。
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
   schedule:
     - cron: '0 3 * * 1'
@@ -17,6 +18,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
@@ -36,6 +39,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Set up pnpm
         uses: pnpm/action-setup@v6
         with:

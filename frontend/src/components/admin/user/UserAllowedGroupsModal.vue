@@ -8,7 +8,9 @@
         </div>
         <div class="flex-1">
           <p class="text-lg font-semibold text-gray-900 dark:text-white">{{ user.email }}</p>
-          <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">{{ t('admin.users.groupConfigHint', { email: user.email }) }}</p>
+          <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
+            {{ t(user.enterprise_role === 'admin' || user.enterprise_role === 'member' ? 'admin.users.companyGroupConfigHint' : 'admin.users.groupConfigHint', { email: user.email }) }}
+          </p>
         </div>
       </div>
 

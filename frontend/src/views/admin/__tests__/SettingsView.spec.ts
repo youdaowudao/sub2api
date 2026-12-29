@@ -426,6 +426,7 @@ const baseSettingsResponse = {
   custom_menu_items: [],
   custom_endpoints: [],
   frontend_url: "",
+  frontend_url_allowlist: [],
   smtp_host: "",
   smtp_port: 587,
   smtp_username: "",
@@ -656,6 +657,15 @@ async function openUsersTab(wrapper: ReturnType<typeof mountView>) {
   expect(usersTabButton).toBeDefined();
   await usersTabButton?.trigger("click");
   await flushPromises();
+}
+
+function shopFields(wrapper: ReturnType<typeof mountView>) {
+  const fields = wrapper.get('[aria-labelledby="settings-tab-partner"]').findAll("input");
+  return {
+    radios: fields.filter(node => node.attributes("name") === "redeem-shop"),
+    addresses: fields.filter(node => node.attributes("type") === "url"),
+    rates: fields.filter(node => node.attributes("type") === "number"),
+  };
 }
 
 function toggleByLabel(wrapper: ReturnType<typeof mountView>, labelKey: string) {
@@ -1011,6 +1021,81 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("saves the enterprise billing percentages and blocks a zero invoice fee", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    const tab = wrapper.findAll("button").find((item) => item.text().includes("admin.settings.tabs.enterprise"));
+    await tab!.trigger("click");
+    const bank = wrapper.get<HTMLInputElement>('input[name="enterprise_bank_credit_percent"]');
+    const fee = wrapper.get<HTMLInputElement>('input[name="enterprise_invoice_fee_percent"]');
+    await bank.setValue("90");
+    await fee.setValue("7.5");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toMatchObject({
+      enterprise_billing: { bank_credit_percent: 90, invoice_fee_percent: 7.5 },
+    });
+    updateSettings.mockClear();
+    await fee.setValue("0");
+    await wrapper.get("form").trigger("submit.prevent");
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalledWith("enterprise.billingInvalid");
+    wrapper.unmount();
+  });
+
+  it("saves the site defaults for new employees and rejects blank limits", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    const tab = wrapper.findAll("button").find((item) => item.text().includes("admin.settings.tabs.enterprise"));
+    await tab!.trigger("click");
+    const daily = wrapper.get<HTMLInputElement>('input[name="enterprise_member_daily_limit"]');
+    const monthly = wrapper.get<HTMLInputElement>('input[name="enterprise_member_total_limit"]');
+    expect(daily.element.value).toBe("100");
+    expect(monthly.element.value).toBe("3000");
+    await daily.setValue("0");
+    await monthly.setValue("1800.5");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toMatchObject({
+      enterprise_member_daily_limit: 0, enterprise_member_total_limit: 1800.5,
+    });
+    updateSettings.mockClear();
+    await monthly.setValue("");
+    await wrapper.get("form").trigger("submit.prevent");
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalledWith("enterprise.memberLimitsInvalid");
+    wrapper.unmount();
+  });
+
+  it("edits both transfer limits in the enterprise and subsites tab and preserves an explicit zero", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    const tab = wrapper.findAll("button").find((item) => item.text().includes("admin.settings.tabs.enterprise"));
+    expect(tab).toBeDefined();
+    await tab!.trigger("click");
+    const personal = wrapper.get<HTMLInputElement>('input[name="enterprise_transfer_personal_limit"]');
+    const company = wrapper.get<HTMLInputElement>('input[name="enterprise_transfer_company_limit"]');
+    expect(personal.isVisible()).toBe(true);
+    expect(company.isVisible()).toBe(true);
+    expect(personal.element.value).toBe("1");
+    expect(company.element.value).toBe("10");
+    await personal.setValue("1.25");
+    await company.setValue("0");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toMatchObject({
+      enterprise_transfer_personal_limit: 1.25,
+      enterprise_transfer_company_limit: 0,
+    });
+    updateSettings.mockClear();
+    await personal.setValue("");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalledWith("enterprise.transferInvalid");
+    wrapper.unmount();
+  });
+
   it("saves the user cache-rate switch without overwriting the old default range", async () => {
     const wrapper = mountView();
     await flushPromises();
@@ -1048,6 +1133,58 @@ describe("admin SettingsView payment visible method controls", () => {
         { ...menuItems[1], hide_open_button: false },
       ],
     }));
+    wrapper.unmount();
+  });
+
+  it("keeps enterprise opening and partner sites independent in the same tab", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    document.body.appendChild(wrapper.element);
+    const opening = wrapper.get<HTMLInputElement>('[aria-labelledby="enterprise-opening-label"]');
+    const partner = wrapper.get<HTMLInputElement>('[aria-labelledby="partner-enable-label"]');
+    expect(opening.isVisible()).toBe(false);
+    expect(partner.isVisible()).toBe(false);
+
+    await wrapper.get("#settings-tab-enterprise").trigger("click");
+    await flushPromises();
+    expect(opening.isVisible()).toBe(true);
+    expect(partner.isVisible()).toBe(true);
+    expect(opening.element.checked).toBe(false);
+    expect(partner.element.checked).toBe(false);
+
+    await opening.setValue(true);
+    await wrapper.get("#partner-enable-label").trigger("click");
+    expect(partner.element.checked).toBe(true);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toMatchObject({
+      enterprise_opening_enabled: true, partner_policy: { enabled: true },
+    });
+    await opening.setValue(false);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toMatchObject({
+      enterprise_opening_enabled: false, partner_policy: { enabled: true },
+    });
+    wrapper.unmount();
+  });
+
+  it("saves a platform offer override without losing choices for absent groups", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      partner_policy: { enabled: true, min_recharge: 100, min_days: 15, group_offers: { 19: false } },
+    });
+    getGroups.mockResolvedValueOnce([
+      { id: 48, name: "Retail", platform: "openai", subscription_type: "standard", status: "active" },
+    ]);
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get("#settings-tab-enterprise").trigger("click");
+    const selector = wrapper.get('[data-test="partner-offer-48"]');
+    await selector.setValue("disabled");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toHaveProperty("partner_policy.group_offers", { 19: false, 48: false });
     wrapper.unmount();
   });
 
@@ -1296,24 +1433,115 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
-  it("loads, disables and re-enables the redemption page using the existing settings save", async () => {
+  it("saves either partner shop alone, keeps its rate, and clears both without disabling redemption", async () => {
     const wrapper = mountView();
     await flushPromises();
-    const featuresTab = wrapper.findAll("button").find(node => node.text().includes("admin.settings.tabs.features"));
-    expect(featuresTab).toBeDefined();
-    await featuresTab!.trigger("click");
-    const toggle = toggleByLabel(wrapper, "admin.settings.features.redeemPage.enabled");
+    await wrapper.get("#settings-tab-partner").trigger("click");
+    const { radios, addresses, rates } = shopFields(wrapper);
+    const submit = async () => {
+      await wrapper.get("form").trigger("submit.prevent");
+      await flushPromises();
+      return updateSettings.mock.calls.at(-1)?.[0];
+    };
+    await addresses[0].setValue("https://shop.example.org/shop/A");
+    await rates[0].setValue("1.8");
+    expect((await submit())?.redeem_shops).toEqual({
+      active: 1,
+      first: { url: "https://shop.example.org/shop/A", fee_rate: 1.8 },
+      second: { url: "", fee_rate: 0 },
+    });
+    await addresses[1].setValue("https://shop.example.org/shop/B");
+    await rates[1].setValue("3");
+    expect((await submit())?.redeem_shops).toMatchObject({
+      active: 1, second: { url: "https://shop.example.org/shop/B", fee_rate: 3 },
+    });
+    await radios[1].setValue(true);
+    await addresses[0].setValue("");
+    expect((await submit())?.redeem_shops).toMatchObject({
+      active: 2, second: { url: "https://shop.example.org/shop/B", fee_rate: 3 },
+    });
+    await addresses[1].setValue("");
+    expect(await submit()).toMatchObject({
+      redeem_page_enabled: true,
+      redeem_shops: { first: { url: "" }, second: { url: "" } },
+    });
+  });
+
+  it("rejects invalid shop settings and brings the administrator back to the correct tab", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get("#settings-tab-partner").trigger("click");
+    const { radios, addresses, rates } = shopFields(wrapper);
+    for (const [url, fee, selected] of [
+      ["https://shop.example.org/shop/A", "1.8", 1],
+      ["https://shop.example.org/shop/A", "100", 0],
+      ["https://shop.example.org/shop/A", "-1", 0],
+      ["javascript:alert(1)", "1.8", 0],
+      ["https://person@shop.example.org/shop/A", "1.8", 0],
+    ] as const) {
+      await radios[selected].setValue(true);
+      await addresses[0].setValue(url);
+      await rates[0].setValue(fee);
+      await wrapper.get("#settings-tab-features").trigger("click");
+      await wrapper.get("form").trigger("submit.prevent");
+      await flushPromises();
+      expect(updateSettings).not.toHaveBeenCalled();
+      expect(showError).toHaveBeenLastCalledWith("admin.settings.partner.invalid");
+      expect(wrapper.get("#settings-tab-partner").attributes("aria-selected")).toBe("true");
+      expect((addresses[0].element as HTMLInputElement).value).toBe(url);
+    }
+  });
+
+  it("changes sidebar visibility independently of the selected shop and its rate", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    document.body.appendChild(wrapper.element);
+    await wrapper.get("#settings-tab-features").trigger("click");
+    await flushPromises();
+    const toggle = toggleByLabel(wrapper, "admin.settings.partner.enabled");
+    const panel = wrapper.get('[aria-labelledby="settings-tab-partner"]');
+    expect(panel.attributes("style")).toContain("display: none");
+    expect(wrapper.get('input[name="redeem-shop"]').isVisible()).toBe(false);
+    expect(toggle.isVisible()).toBe(false);
+    await wrapper.get("#settings-tab-partner").trigger("click");
+    await flushPromises();
+    expect(panel.attributes("style") ?? "").not.toContain("display: none");
+    expect(wrapper.get('input[name="redeem-shop"]').isVisible()).toBe(true);
+    expect(toggle.isVisible()).toBe(true);
+    expect(wrapper.get("#settings-tab-partner").attributes("aria-selected")).toBe("true");
+    expect(zhSettings.settings.tabs.partner).toBe("分站设置");
+    expect(zhSettings.settings.partner.shops).toBe("主站店铺");
     expect((toggle.element as HTMLInputElement).checked).toBe(true);
+    // Another tab may configure the shops after this page was loaded.
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.calls.at(-1)?.[0]).not.toHaveProperty("redeem_shops");
+    const { addresses, rates, radios } = shopFields(wrapper);
+    await addresses[0].setValue("https://shop.example.org/product/A");
+    await rates[0].setValue("1.8");
+    await addresses[1].setValue("https://shop.example.org/product/B");
+    await rates[1].setValue("3");
+    await radios[1].setValue(true);
     await toggle.setValue(false);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
-    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: false }));
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      redeem_page_enabled: false,
+      redeem_shops: {
+        active: 2,
+        first: { url: "https://shop.example.org/product/A", fee_rate: 1.8 },
+        second: { url: "https://shop.example.org/product/B", fee_rate: 3 },
+      },
+    }));
     expect(fetchPublicSettings).toHaveBeenCalledWith(true);
     expect((toggle.element as HTMLInputElement).checked).toBe(false);
     await toggle.setValue(true);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ redeem_page_enabled: true }));
+    expect(updateSettings.mock.calls.at(-1)?.[0]).not.toHaveProperty("redeem_shops");
+    wrapper.element.remove();
+    wrapper.unmount();
   });
 
   it.each([true, false])("keeps compact home value %s without a visible switch", async (enabled) => {
@@ -1800,6 +2028,56 @@ describe("admin SettingsView payment visible method controls", () => {
     );
   });
 
+  it("loads, validates, and saves frontend_url_allowlist under password reset settings", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      email_verify_enabled: true,
+      password_reset_enabled: true,
+      frontend_url: "https://main.example.com",
+      frontend_url_allowlist: [
+        "https://mirror.example.com",
+        "https://alt.example.com/portal",
+      ],
+    });
+    const wrapper = mountView();
+
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    const textarea = wrapper.get('[data-testid="frontend-url-allowlist-input"]');
+    expect((textarea.element as HTMLTextAreaElement).value).toBe(
+      "https://mirror.example.com\nhttps://alt.example.com/portal",
+    );
+
+    // Invalid entry blocks submit and surfaces an error
+    showError.mockClear();
+    updateSettings.mockClear();
+    await textarea.setValue("https://mirror.example.com\nhttps://user:pass@evil.example.com");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(showError).toHaveBeenCalledTimes(1);
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    // Valid entries trim trailing slashes, skip blank lines, and deduplicate
+    showError.mockClear();
+    await textarea.setValue(
+      "  https://mirror.example.com/ \n\nhttps://mirror.example.com\nhttps://new.example.com:8443/sub/\n",
+    );
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(showError).not.toHaveBeenCalled();
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        frontend_url: "https://main.example.com",
+        frontend_url_allowlist: [
+          "https://mirror.example.com",
+          "https://new.example.com:8443/sub",
+        ],
+      }),
+    );
+  });
+
   it("loads, edits, and saves recharge bonus tiers and the notice", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,
@@ -1943,12 +2221,14 @@ describe("admin SettingsView payment visible method controls", () => {
     const frontendUrl = "admin.settings.registration.frontendUrl";
     expect(wrapper.text()).toContain(smtpTitle);
     expect(wrapper.text()).toContain("admin.settings.testEmail.title");
-    expect(wrapper.text()).not.toContain(frontendUrl);
+    expect(wrapper.findAll(`input[placeholder="${frontendUrl}Placeholder"]`)).toHaveLength(1);
+    expect(wrapper.find('[data-testid="frontend-url-allowlist-input"]').exists()).toBe(false);
 
     await toggleByLabel(wrapper, "admin.settings.registration.passwordReset").setValue(true);
     expect(wrapper.text()).toContain(smtpTitle);
     expect(wrapper.text()).toContain("admin.settings.testEmail.title");
-    expect(wrapper.text()).toContain(frontendUrl);
+    expect(wrapper.findAll(`input[placeholder="${frontendUrl}Placeholder"]`)).toHaveLength(1);
+    expect(wrapper.find('[data-testid="frontend-url-allowlist-input"]').exists()).toBe(true);
 
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();

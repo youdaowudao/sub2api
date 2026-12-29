@@ -11,16 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type recordingBatchImageQueue struct {
-	*fakeBatchImageQueue
-	enqueued []string
-}
-
-func (q *recordingBatchImageQueue) Enqueue(_ context.Context, batchID string) error {
-	q.enqueued = append(q.enqueued, batchID)
-	return nil
-}
-
 func TestBatchImageBillingRecoveryService_ReleasesStaleUnsubmittedHold(t *testing.T) {
 	repo := newFakeBatchImageRepository()
 	apiKeyID := int64(22)
@@ -49,7 +39,7 @@ func TestBatchImageBillingRecoveryService_ReleasesStaleUnsubmittedHold(t *testin
 	}
 	repo.jobs[stale.BatchID] = stale
 	repo.jobs[active.BatchID] = active
-	billing := &fakeBatchImageBillingRepo{}
+	billing := &fakeBatchImageBillingRepo{repo: repo}
 	svc := &BatchImageBillingRecoveryService{Repo: repo, Billing: billing, StaleAfter: time.Minute, Limit: 10}
 
 	released, err := svc.ReleaseStaleUnsubmittedOnce(context.Background())
@@ -78,7 +68,7 @@ func TestBatchImageBillingRecoveryService_SkipsJobRefreshedByHeartbeat(t *testin
 		UpdatedAt:     time.Now(),
 	}
 	repo.jobs[fresh.BatchID] = fresh
-	billing := &fakeBatchImageBillingRepo{}
+	billing := &fakeBatchImageBillingRepo{repo: repo}
 	svc := &BatchImageBillingRecoveryService{Repo: repo, Billing: billing, StaleAfter: time.Minute, Limit: 10}
 
 	released, err := svc.ReleaseStaleUnsubmittedOnce(context.Background())
@@ -88,7 +78,7 @@ func TestBatchImageBillingRecoveryService_SkipsJobRefreshedByHeartbeat(t *testin
 	require.Empty(t, billing.releases)
 }
 
-func TestBatchImageBillingRecoveryService_EnqueuesRetryWhenReleaseFails(t *testing.T) {
+func TestBatchImageBillingRecoveryService_RetriesWhenReleaseFails(t *testing.T) {
 	repo := newFakeBatchImageRepository()
 	apiKeyID := int64(22)
 	holdAmount := 0.5
@@ -103,15 +93,17 @@ func TestBatchImageBillingRecoveryService_EnqueuesRetryWhenReleaseFails(t *testi
 		UpdatedAt:     time.Now().Add(-time.Hour),
 	}
 	repo.jobs[stale.BatchID] = stale
-	billing := &fakeBatchImageBillingRepo{releaseErr: errors.New("billing db down")}
-	queue := &recordingBatchImageQueue{fakeBatchImageQueue: newFakeBatchImageQueue("")}
-	svc := &BatchImageBillingRecoveryService{Repo: repo, Billing: billing, Queue: queue, StaleAfter: time.Minute, Limit: 10}
+	billing := &fakeBatchImageBillingRepo{repo: repo, releaseErr: errors.New("billing db down")}
+	svc := &BatchImageBillingRecoveryService{Repo: repo, Billing: billing, StaleAfter: time.Minute, Limit: 10}
 
 	released, err := svc.ReleaseStaleUnsubmittedOnce(context.Background())
-	// job 已转 failed、不会再出现在 stale 列表：释放失败必须入队重试
-	//（由 worker 的 releaseTerminalHold 兜底），否则冻结余额永久泄漏。
 	require.Error(t, err)
 	require.Equal(t, 0, released)
+	require.Equal(t, BatchImageJobStatusCreated, repo.jobs[stale.BatchID].Status)
+
+	billing.releaseErr = nil
+	released, err = svc.ReleaseStaleUnsubmittedOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
 	require.Equal(t, BatchImageJobStatusFailed, repo.jobs[stale.BatchID].Status)
-	require.Equal(t, []string{stale.BatchID}, queue.enqueued)
 }

@@ -116,6 +116,9 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 		slog.Error("order not found", "orderID", oid)
 		return false, nil
 	}
+	if o.PaymentType == enterpriseBankType {
+		return false, ErrOrderNotFound
+	}
 	instanceProviderKey := ""
 	if inst, instErr := s.getOrderProviderInstance(ctx, o); instErr == nil && inst != nil {
 		instanceProviderKey = inst.ProviderKey
@@ -208,10 +211,11 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	// an expired order is recovered no matter how long ago it expired, the
 	// same as a cancelled one. Gateways such as EasyPay keep the hosted
 	// cashier open after our local expiry, so late payments are normal.
-	c, err := s.entClient.PaymentOrder.Update().Where(
-		paymentorder.IDEQ(o.ID),
-		paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
-	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
+	eligible := paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired)
+	if isPartnerOrder(o.OrderType) && o.PaidAt == nil && o.Status == OrderStatusFailed {
+		eligible = paymentorder.And(paymentorder.StatusEQ(OrderStatusFailed), paymentorder.PaidAtIsNil())
+	}
+	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), eligible).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
 	if err != nil {
 		return false, fmt.Errorf("update to PAID: %w", err)
 	}
@@ -259,6 +263,8 @@ func (s *PaymentService) executeFulfillment(ctx context.Context, oid int64) (boo
 	switch o.OrderType {
 	case payment.OrderTypeSubscription:
 		return s.executeSubscriptionFulfillment(ctx, oid)
+	case PartnerCustomerOrder, PartnerStockOrder:
+		return s.fulfillPartnerOrder(ctx, o)
 	case payment.OrderTypeBalance:
 		return s.executeBalanceFulfillment(ctx, oid)
 	default:
@@ -269,7 +275,7 @@ func (s *PaymentService) executeFulfillment(ctx context.Context, oid int64) (boo
 }
 
 func isSupportedPaymentOrderType(orderType string) bool {
-	return orderType == payment.OrderTypeBalance || orderType == payment.OrderTypeSubscription
+	return isPartnerOrder(orderType) || orderType == payment.OrderTypeBalance || orderType == payment.OrderTypeSubscription
 }
 
 func (s *PaymentService) rejectUnsupportedOrderType(ctx context.Context, o *dbent.PaymentOrder) {
@@ -973,6 +979,24 @@ func (s *PaymentService) RetryFulfillment(ctx context.Context, oid int64) error 
 	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
 	if err != nil {
 		return infraerrors.NotFound("NOT_FOUND", "order not found")
+	}
+	if o.PaidAt == nil && psSliceContains([]string{OrderStatusPending, OrderStatusExpired, OrderStatusCancelled}, o.Status) {
+		if o.OrderType != payment.OrderTypeBalance || s.userRepo == nil {
+			return infraerrors.BadRequest("INVALID_STATUS", "order is not paid")
+		}
+		old, err := s.userRepo.GetByIDIncludeDeleted(ctx, o.UserID)
+		if err != nil {
+			return err
+		}
+		if old.DeletedAt == nil {
+			return infraerrors.BadRequest("INVALID_STATUS", "order is not paid")
+		}
+		// Reuse the original channel, amount and merchant validation. The
+		// payment notification can only ever credit the original user ID.
+		if s.checkPaidWithOptions(ctx, o, checkPaidOptions{closedAccount: true}) != checkPaidResultAlreadyPaid {
+			return infraerrors.Conflict("PAYMENT_UNCONFIRMED", "未能核实付款或缺少渠道交易号，请在商户后台按原订单号核对交易记录。")
+		}
+		return nil
 	}
 	if o.PaidAt == nil {
 		return infraerrors.BadRequest("INVALID_STATUS", "order is not paid")

@@ -119,6 +119,9 @@ func (s *SettingService) writeSystemSettings(ctx context.Context, updates map[st
 	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
 		return err
 	}
+	if raw, ok := updates[SettingKeyPartnerPolicy]; ok {
+		notifyPartnerPolicy(ParsePartnerPolicy(raw))
+	}
 	if value, ok := updates[SettingKeyOpenAIResponsesHistoryFailoverEnabled]; ok {
 		publishResponsesHistoryFailover(value == "true", nil)
 	}
@@ -162,6 +165,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, infraerrors.BadRequest("INVALID_FORWARDED_CLIENT_IP_HEADERS", err.Error())
 	}
 	settings.ForwardedClientIPHeaders = normalizedForwardedClientIPHeaders
+	normalizedFrontendURLAllowlist, err := config.NormalizeFrontendURLAllowlist(settings.FrontendURLAllowlist)
+	if err != nil {
+		return nil, infraerrors.BadRequest("INVALID_FRONTEND_URL_ALLOWLIST", err.Error())
+	}
+	settings.FrontendURLAllowlist = normalizedFrontendURLAllowlist
 	alipaySource, err := normalizeVisibleMethodSettingSource("alipay", settings.PaymentVisibleMethodAlipaySource, settings.PaymentVisibleMethodAlipayEnabled)
 	if err != nil {
 		return nil, err
@@ -223,6 +231,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyPromoCodeEnabled] = strconv.FormatBool(settings.PromoCodeEnabled)
 	updates[SettingKeyPasswordResetEnabled] = strconv.FormatBool(settings.PasswordResetEnabled)
 	updates[SettingKeyFrontendURL] = settings.FrontendURL
+	frontendURLAllowlistJSON, err := json.Marshal(settings.FrontendURLAllowlist)
+	if err != nil {
+		return nil, fmt.Errorf("marshal frontend url allowlist: %w", err)
+	}
+	updates[SettingKeyFrontendURLAllowlist] = string(frontendURLAllowlistJSON)
 	updates[SettingKeyInvitationCodeEnabled] = strconv.FormatBool(settings.InvitationCodeEnabled)
 	updates[SettingKeyTotpEnabled] = strconv.FormatBool(settings.TotpEnabled)
 	updates[SettingKeyPasskeyEnabled] = strconv.FormatBool(settings.PasskeyEnabled)
@@ -404,6 +417,27 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeySiteSubtitle] = settings.SiteSubtitle
 	updates[SettingKeyAPIBaseURL] = settings.APIBaseURL
 	updates[SettingKeyContactInfo] = settings.ContactInfo
+	if settings.PartnerPolicy != nil {
+		if err := settings.PartnerPolicy.Validate(); err != nil {
+			return nil, err
+		}
+		encoded, err := json.Marshal(settings.PartnerPolicy)
+		if err != nil {
+			return nil, err
+		}
+		updates[SettingKeyPartnerPolicy] = string(encoded)
+	}
+	if settings.SiteBrand != nil {
+		brand, err := NormalizeSiteBrand(settings.SiteBrand)
+		if err != nil {
+			return nil, err
+		}
+		encoded, err := json.Marshal(brand)
+		if err != nil {
+			return nil, err
+		}
+		updates[SettingKeySiteBrand] = string(encoded)
+	}
 	updates[SettingKeyDocURL] = settings.DocURL
 	updates[SettingKeyHomeContent] = settings.HomeContent
 	updates[SettingKeyCompactHomeEnabled] = strconv.FormatBool(settings.CompactHomeEnabled)
@@ -454,6 +488,25 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 
 	// 默认配置
 	updates[SettingKeyDefaultConcurrency] = strconv.Itoa(settings.DefaultConcurrency)
+	updates[SettingKeyEnterpriseOpeningEnabled] = strconv.FormatBool(settings.EnterpriseOpeningEnabled)
+	updates[SettingKeyEnterpriseConcurrency] = strconv.Itoa(settings.EnterpriseConcurrency)
+	updates[SettingKeyEnterpriseMemberConcurrency] = strconv.Itoa(settings.EnterpriseMemberConcurrency)
+	if !validEnterpriseAmount(settings.EnterpriseMemberDailyLimit) || !validEnterpriseAmount(settings.EnterpriseMemberTotalLimit) {
+		return nil, infraerrors.BadRequest("ENTERPRISE_MEMBER_LIMIT", "新员工额度须为非负金额，最多保留 8 位小数")
+	}
+	// Normalize negative zero so enrollment reads the same zero limit as the settings page.
+	updates[SettingKeyEnterpriseMemberDailyLimit] = strconv.FormatFloat(math.Abs(settings.EnterpriseMemberDailyLimit), 'f', -1, 64)
+	updates[SettingKeyEnterpriseMemberTotalLimit] = strconv.FormatFloat(math.Abs(settings.EnterpriseMemberTotalLimit), 'f', -1, 64)
+	if !validEnterpriseAmount(settings.EnterpriseTransferPersonalLimit) || !validEnterpriseAmount(settings.EnterpriseTransferCompanyLimit) {
+		return nil, infraerrors.BadRequest("ENTERPRISE_TRANSFER_LIMIT", "旧余额转入上限须为非负金额，最多保留 8 位小数")
+	}
+	updates[SettingKeyEnterpriseTransferPersonalLimit] = strconv.FormatFloat(settings.EnterpriseTransferPersonalLimit, 'f', -1, 64)
+	updates[SettingKeyEnterpriseTransferCompanyLimit] = strconv.FormatFloat(settings.EnterpriseTransferCompanyLimit, 'f', -1, 64)
+	if settings.EnterpriseBilling != (EnterpriseBillingRates{}) {
+		if err := settings.EnterpriseBilling.writeTo(updates); err != nil {
+			return nil, err
+		}
+	}
 	updates[SettingKeyDefaultBalance] = strconv.FormatFloat(settings.DefaultBalance, 'f', 8, 64)
 	settings.AffiliateRebateRate = clampAffiliateRebateRate(settings.AffiliateRebateRate)
 	updates[SettingKeyAffiliateRebateRate] = strconv.FormatFloat(settings.AffiliateRebateRate, 'f', 8, 64)
@@ -528,6 +581,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	// Subscription feature switch
 	updates[SettingKeySubscriptionEnabled] = strconv.FormatBool(settings.SubscriptionEnabled)
 	updates[SettingKeyRedeemPageEnabled] = strconv.FormatBool(settings.RedeemPageEnabled)
+	shops, err := json.Marshal(settings.RedeemShops)
+	if err != nil {
+		return nil, err
+	}
+	updates[SettingKeyRedeemShops] = string(shops)
 
 	// Model plaza feature switches + description
 	updates[SettingKeyModelPlazaEnabled] = strconv.FormatBool(settings.ModelPlazaEnabled)
@@ -847,6 +905,7 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings, capture
 	})
 	gatewayForwardingSF.Forget("gateway_forwarding")
 	publishGatewayForwardingSettings(epoch, &cachedGatewayForwardingSettings{
+		enterpriseThreshold:                  settings.BalanceLowNotifyThreshold,
 		geminiImageResponseReadMaxMiB:        settings.GeminiImageResponseReadMaxMiB,
 		openAINativeTPMStreamRecoveryEnabled: settings.OpenAINativeTPMStreamRecoveryEnabled,
 		openAITTFTMode:                       normalizeOpenAITTFTMode(settings.OpenAITTFTMode),

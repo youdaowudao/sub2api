@@ -343,6 +343,21 @@ describe('user KeysView column settings', () => {
     routerReplace.mockReset()
   })
 
+  it('renames a key whose group was withdrawn without resubmitting its group ID', async () => {
+    const key = { ...createApiKey(), group_id: 73 }
+    listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+    updateKey.mockResolvedValue({ ...key, name: 'Renamed' })
+    const wrapper = await mountView()
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    await wrapper.get('[data-tour="key-form-name"]').setValue('Renamed')
+    await wrapper.get('#key-form').trigger('submit')
+    await flushPromises()
+    expect(updateKey).toHaveBeenCalledOnce()
+    expect(updateKey.mock.calls[0]?.[1]).toMatchObject({ name: 'Renamed' })
+    expect(updateKey.mock.calls[0]?.[1]).not.toHaveProperty('group_id')
+    wrapper.unmount()
+  })
+
   it.each([
     { initialStatus: 'quota_exhausted', status: 'active', formStatus: 'active' },
     { initialStatus: 'inactive', status: 'inactive', formStatus: 'inactive' },
@@ -475,6 +490,16 @@ describe('user KeysView column settings', () => {
       open.mockRestore()
       wrapper.unmount()
     }
+  })
+
+  it('keeps automatic connection beside create, including when the key list is empty', async () => {
+    const w = await mountView()
+    const actions = w.get('[data-testid="key-connect-actions"]')
+    const open = actions.get('[data-testid="auto-connect-entry"]')
+    const create = actions.get('[data-tour="keys-create-btn"]')
+    expect(open.element.nextElementSibling).toBe(create.element)
+    expect(open.attributes('type')).toBe('button')
+    w.unmount()
   })
 
   it('uses the default API key columns with low-frequency columns hidden', async () => {
@@ -765,6 +790,25 @@ describe('user KeysView column settings', () => {
       }
     }
   )
+
+  it('does not offer a customer configuration on a backup-only hostname', async () => {
+    getPublicSettings.mockResolvedValue({ partner_customer: true, partner_preview_only: true })
+    listKeys.mockResolvedValueOnce({ items: [antigravityKey()], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-testid="codex-import"]').exists()).toBe(false)
+    expect(wrapper.find('[data-tour="key-use"]').exists()).toBe(false)
+    expect(wrapper.find('[data-tour="key-ccs"]').exists()).toBe(false)
+  })
+
+  it('keeps local configuration available without passing partner credentials to the old helper', async () => {
+    getPublicSettings.mockResolvedValue({ partner_customer: true })
+    listKeys.mockResolvedValueOnce({ items: [antigravityKey()], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-testid="codex-import"]').exists()).toBe(false)
+    expect(wrapper.find('[data-tour="key-use"]').exists()).toBe(true)
+    expect(wrapper.find('[data-tour="key-ccs"]').exists()).toBe(false)
+  })
+
 
   it('shows the real destination and launches the right protocol for all supported group types', async () => {
     const row = (id: number, platform: string | null, status = 'active', allowImage = false) => ({

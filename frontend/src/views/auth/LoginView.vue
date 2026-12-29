@@ -9,7 +9,7 @@
         <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
           {{ t('auth.signInToAccount') }}
         </p>
-        <QqGroupInline />
+        <QqGroupInline :brand="siteBrand" />
       </div>
       <!-- Login Form -->
       <form @submit.prevent="handleLogin" class="space-y-5">
@@ -217,6 +217,7 @@
     ref="totpModalRef"
     :temp-token="totpTempToken"
     :user-email-masked="totpUserEmailMasked"
+    :email-code="emailCode"
     @verify="handle2FAVerify"
     @cancel="handle2FACancel"
   />
@@ -267,6 +268,7 @@ const registerLink = computed(() => router.currentRoute.value.query.redirect ===
   : '/register')
 const authStore = useAuthStore()
 const appStore = useAppStore()
+const siteBrand = ref<import('@/types').SiteBrand | null>(null)
 
 // ==================== State ====================
 
@@ -328,6 +330,7 @@ const captchaEnabled = computed(
 
 // 2FA state
 const show2FAModal = ref<boolean>(false)
+const emailCode = ref(false)
 const totpTempToken = ref<string>('')
 const totpUserEmailMasked = ref<string>('')
 const totpModalRef = ref<InstanceType<typeof TotpLoginModal> | null>(null)
@@ -389,6 +392,7 @@ onMounted(async () => {
 
   try {
     const settings = await getPublicSettings()
+    siteBrand.value = settings.site_brand ?? null
     registrationEnabled.value = settings.registration_enabled === true
     const sceneFlags = captchaSceneFlags(settings, 'login')
     turnstileEnabled.value = sceneFlags.turnstile
@@ -599,6 +603,7 @@ async function handleLogin(): Promise<void> {
     // Check if 2FA is required
     if (isTotp2FARequired(response)) {
       const totpResponse = response as TotpLoginResponse
+      emailCode.value = !!totpResponse.email_code
       totpTempToken.value = totpResponse.temp_token || ''
       totpUserEmailMasked.value = totpResponse.user_email_masked || ''
       show2FAModal.value = true
@@ -735,6 +740,7 @@ async function handle2FAVerify(code: string): Promise<void> {
 }
 
 function handle2FACancel(): void {
+  emailCode.value = false
   show2FAModal.value = false
   totpTempToken.value = ''
   totpUserEmailMasked.value = ''

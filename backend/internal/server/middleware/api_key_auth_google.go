@@ -116,9 +116,14 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			abortWithGoogleError(c, 401, "User account is not active（账户已停用，请联系管理员）")
 			return
 		}
+		if apiKey.User.EnterpriseAPIRestricted && !enterpriseTaskReadOrCancel(c) {
+			abortWithGoogleError(c, 403, service.ErrEnterpriseAPIRestricted.Message)
+			return
+		}
 		// 请求头覆写变量（{{user_id}} 等）的取值来源，与 APIKeyAuth 保持一致。
 		c.Request = c.Request.WithContext(service.WithHeaderOverrideRequestScope(
 			c.Request.Context(), apiKey.User.ID, apiKey.ID, apiKey.GroupID))
+		c.Request = c.Request.WithContext(service.WithEnterpriseGatewayUser(c.Request.Context(), apiKey.User))
 		if code, message, ok := validateAPIKeyGroupAvailable(apiKey); !ok {
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonAPIKeyGroupUnavailable)
 			if code == "GROUP_DELETED" {
@@ -133,6 +138,10 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 		if !validateAPIKeyGroupAllowed(apiKey) {
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonAPIKeyGroupUnavailable)
 			MarkIngressRejected(c, IngressRejectGroupNotAllowed)
+			if apiKey.User.IsEnterpriseMember() {
+				abortWithGoogleError(c, 403, "当前密钥的分组超出企业或成员授权范围，请联系企业管理员")
+				return
+			}
 			abortWithGoogleError(c, 403, "API Key 所属专属分组不再允许当前用户使用")
 			return
 		}
@@ -208,7 +217,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 
 			c.Set(string(ContextKeySubscription), subscription)
 		} else {
-			if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+			if !apiKey.User.IsEnterpriseMember() && apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 				abortWithGoogleError(c, 403, "Insufficient account balance（账户余额不足，请及时充值）")
 				return
 			}

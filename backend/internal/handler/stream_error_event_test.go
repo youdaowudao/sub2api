@@ -241,7 +241,7 @@ func TestGatewayAdmissionError_MessagesStreamingIncludesGatewayCode(t *testing.T
 		gatewayConcurrencyLimitCode, "Concurrency limit exceeded for account, please retry later", true)
 
 	body := w.Body.String()
-	assert.True(t, strings.HasPrefix(body, `data: {"type":"error"`))
+	assert.True(t, strings.HasPrefix(body, "event: error\ndata: {\"type\":\"error\""), "got: %q", body)
 	payload := body[strings.Index(body, "{"):]
 	assert.Equal(t, "rate_limit_error", gjson.Get(payload, "error.type").String())
 	assert.Equal(t, gatewayConcurrencyLimitCode, gjson.Get(payload, "error.code").String())
@@ -257,15 +257,15 @@ func TestGatewayAdmissionError_BareResponsesFailedIncludesGatewayCode(t *testing
 	assert.Equal(t, gatewayQueueFullCode, errObj["code"])
 }
 
-// Gateway handler: /v1/messages preserves the legacy data:{type:error,...} format
-// (Anthropic spec accepts a type:"error" stream event).
-func TestGatewayHandleStreamingAwareError_MessagesStreamingKeepsLegacy(t *testing.T) {
+// Gateway handler: Anthropic SDKs dispatch on the SSE event name and skip frames
+// without one, so /v1/messages needs the event line as well as type:"error".
+func TestGatewayHandleStreamingAwareError_MessagesStreamingEmitsErrorEvent(t *testing.T) {
 	c, w := newGinContextForEndpoint(t, EndpointMessages)
 	h := &GatewayHandler{}
 	h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "boom", true)
 
 	body := w.Body.String()
-	assert.True(t, strings.HasPrefix(body, `data: {"type":"error"`), "got: %q", body)
+	assert.True(t, strings.HasPrefix(body, "event: error\ndata: {\"type\":\"error\""), "got: %q", body)
 }
 
 // 项目里 /responses 注册在多组路由：/v1/responses（gateway）、裸 /responses（top-level）、
@@ -384,9 +384,13 @@ func TestGatewayStreamingError_ChineseHintJSON(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, w.Code)
 	body := w.Body.String()
-	require.True(t, strings.HasPrefix(body, "data: "))
+	const prefix = "event: error\ndata: "
+	require.True(t, strings.HasPrefix(body, prefix))
+	require.Equal(t, 1, strings.Count(body, "event: error\n"))
+	require.Equal(t, 1, strings.Count(body, "data: "))
+	require.Equal(t, 1, strings.Count(body, "\n\n"))
 	require.True(t, strings.HasSuffix(body, "\n\n"))
-	payload := strings.TrimSuffix(strings.TrimPrefix(body, "data: "), "\n\n")
+	payload := strings.TrimSuffix(strings.TrimPrefix(body, prefix), "\n\n")
 	var event map[string]any
 	require.NoError(t, json.Unmarshal([]byte(payload), &event))
 	errorObject, ok := event["error"].(map[string]any)
@@ -396,6 +400,13 @@ func TestGatewayStreamingError_ChineseHintJSON(t *testing.T) {
 	require.Equal(t, "rate_limit_error", errorObject["type"])
 	require.Equal(t, gatewayQueueFullCode, errorObject["code"])
 	require.NotContains(t, event, "response")
+
+	plain, plainRec := newGinContextForEndpoint(t, EndpointMessages)
+	(&GatewayHandler{}).handleStreamingAwareErrorWithCode(plain, http.StatusTooManyRequests,
+		"rate_limit_error", gatewayQueueFullCode, message, false)
+	require.Equal(t, http.StatusTooManyRequests, plainRec.Code)
+	require.Contains(t, plainRec.Header().Get("Content-Type"), "application/json")
+	require.JSONEq(t, payload, plainRec.Body.String())
 }
 
 func TestResponsesFailedSSE_ChineseHintJSON(t *testing.T) {

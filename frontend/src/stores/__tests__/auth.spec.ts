@@ -74,6 +74,282 @@ describe('useAuthStore', () => {
     vi.useRealTimers()
   })
 
+  it.each([0, 1])('keeps checking for a first reply when creation beats the initial profile response, unread=%i', async unread => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    const empty = { open: {}, unread: {}, managed: 0, latest_event: 0 }
+    let complete!: (value: unknown) => void
+    mockGetCurrentUser.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    const first = store.refreshUser()
+    store.syncTicket({ id: 8, status: 'open', version: 11, answer_id: 0, unread: false })
+    const old = unread ? { ...empty, unread: { 9: 10 } } : empty
+    complete({ data: { ...fakeUser, tickets: old } })
+    await first
+    expect(store.unreadTickets).toBe(unread)
+    const replies = unread ? { 8: 12, 9: 10 } : { 8: 12 }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets: { ...empty, open: { 8: 12 }, unread: replies } } })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(mockGetCurrentUser.mock.calls.map(call => call[1])).toEqual(['initial', true])
+    expect(store.unreadTickets).toBe(unread + 1)
+  })
+
+  it('keeps the latest finance count and the support events from a slower profile', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue({ ...fakeAuthResponse, user: fakeAdminUser })
+    await store.login({ email: 'test@example.com', password: '123456' })
+    let complete!: (value: unknown) => void
+    mockGetCurrentUser.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    const first = store.refreshUser()
+    store.updateFinance(1)
+    complete({ data: { ...fakeAdminUser, tickets: { open: {}, unread: {}, managed: 4, latest_event: 15, finance: 2, latest_invoice: 13 } } })
+    await first
+    expect(store.tickets).toMatchObject({ managed: 4, latest_event: 15, finance: 1, latest_invoice: 13 })
+  })
+
+  it('checks on the next automatic refresh after a timer fires a few milliseconds late', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    const tickets = { open: { 8: 10 }, managed: 0, latest_event: 0, unread: {} }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets } })
+    const initial = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(initial + 60005)
+    try {
+      await vi.advanceTimersByTimeAsync(60005)
+      clock.mockReturnValue(initial + 120000)
+      await vi.advanceTimersByTimeAsync(59995)
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(1)
+      clock.mockReturnValue(initial + 120005)
+      await vi.advanceTimersByTimeAsync(5)
+      expect(mockGetCurrentUser.mock.calls.map(call => call[1])).toEqual(['initial', true])
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it.each([
+    { name: 'newer open summary after closure', local: 11, remote: 12, checks: true },
+    { name: 'older open summary after closure', local: 11, remote: 10, checks: false },
+    { name: 'stale archive list after another device reopens', local: 10, remote: 12, checks: true }
+  ])('respects the version in $name', async ({ local, remote, checks }) => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    const tickets = { open: { 8: 10 }, managed: 0, latest_event: 0, unread: {} }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets } })
+    await store.refreshUser()
+    vi.setSystemTime(Date.now() + 60000)
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets: { ...tickets, open: { 8: remote } } } })
+    const pending = store.refreshUser()
+    store.syncTicket({ id: 8, status: 'resolved', version: local, answer_id: 0, unread: false })
+    await pending
+    vi.setSystemTime(Date.now() + 60000)
+    await store.refreshUser()
+    expect(mockGetCurrentUser.mock.calls.map(call => call[1])).toEqual(['initial', true, checks])
+  })
+
+  it('keeps a ticket closed when an earlier summary first mentions it after a local closure', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    const tickets = { open: { 8: 11 }, managed: 0, latest_event: 0, unread: {} }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets } })
+    const pending = store.refreshUser()
+    store.syncTicket({ id: 8, status: 'open', version: 11, answer_id: 0, unread: false })
+    store.syncTicket({ id: 8, status: 'resolved', version: 12, answer_id: 0, unread: false })
+    await pending
+    vi.setSystemTime(Date.now() + 60000)
+    await store.refreshUser()
+    expect(mockGetCurrentUser.mock.calls.map(call => call[1])).toEqual(['initial', false])
+  })
+
+  it('keeps checking after a ticket is resolved and reopened during a summary request', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    const tickets = { open: { 8: 10 }, managed: 0, latest_event: 0, unread: {} }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets } })
+    await store.refreshUser()
+    vi.setSystemTime(Date.now() + 60000)
+    let finish!: (value: unknown) => void
+    mockGetCurrentUser.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const pending = store.refreshUser()
+    store.syncTicket({ id: 8, status: 'resolved', version: 12, answer_id: 0, unread: false })
+    store.syncTicket({ id: 8, status: 'open', version: 13, answer_id: 0, unread: false })
+    finish({ data: { ...fakeUser, tickets: { ...tickets, open: {} } } })
+    await pending
+    vi.setSystemTime(Date.now() + 60000)
+    await store.refreshUser()
+    expect(mockGetCurrentUser.mock.calls.map(call => call[1])).toEqual(['initial', true, true])
+  })
+
+  it('uses the first profile response after a third-party login with no cached account', async () => {
+    const store = useAuthStore()
+    const tickets = { open: {}, unread: { 8: 12 }, managed: 0, latest_event: 0 }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets } })
+    await store.setToken('synthetic-login')
+    expect(store.user?.id).toBe(fakeUser.id)
+    expect(store.unreadTickets).toBe(1)
+    expect(mockGetCurrentUser).toHaveBeenCalledTimes(1)
+  })
+
+  it('requests no reply summary for an idle profile after a fresh session check', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets: { open: {}, unread: {}, managed: 0, latest_event: 0 } } })
+    await store.refreshUser()
+    await vi.advanceTimersByTimeAsync(120000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(mockGetCurrentUser.mock.calls.map(call => call[1])).toEqual(['initial', false, false, false])
+  })
+
+  it('leaves idle tickets alone on tab return, stops at the last closure and resumes on reopen', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    const empty = { open: {}, unread: {}, managed: 0, latest_event: 0 }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets: empty } })
+    await store.refreshUser()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(mockGetCurrentUser).toHaveBeenLastCalledWith(undefined, false)
+    const change = (id: number, status: 'open' | 'closed' | 'resolved', version: number) =>
+      store.syncTicket({ id, status, version, answer_id: 0, unread: false })
+    change(1, 'open', 10)
+    change(2, 'open', 11)
+    store.syncTicket({ id: 1, answer_id: 11, unread: true })
+    expect(store.activeUnreadTickets).toBe(1)
+    change(1, 'resolved', 12)
+    expect(store.activeUnreadTickets).toBe(0)
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets: { ...empty, open: { 2: 11 } } } })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(mockGetCurrentUser).toHaveBeenLastCalledWith(undefined, true)
+    change(2, 'closed', 13)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(mockGetCurrentUser).toHaveBeenLastCalledWith(undefined, false)
+    change(1, 'open', 14)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(mockGetCurrentUser).toHaveBeenLastCalledWith(undefined, true)
+  })
+
+  it('reuses one login refresh for ticket summaries and leaves them out of stored profiles', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    const summary = { open: {}, unread: {}, managed: 0, latest_event: 0 }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets: summary } })
+    await store.refreshUser()
+    await store.refreshUser()
+    expect(mockGetCurrentUser.mock.calls.map(call => call[1])).toEqual(['initial', false])
+    expect(store.tickets).toEqual({ managed: 0, latest_event: 0 })
+    expect(store.unreadTickets).toBe(0)
+    expect(JSON.parse(localStorage.getItem('auth_user')!)).not.toHaveProperty('tickets')
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(mockGetCurrentUser).toHaveBeenLastCalledWith(undefined, false)
+    store.syncTicket({ id: 8, status: 'open', version: 11, answer_id: 0, unread: false })
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets: { ...summary, open: { 8: 12 }, unread: { 8: 12 } } } })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(mockGetCurrentUser).toHaveBeenLastCalledWith(undefined, true)
+    expect(store.unreadTickets).toBe(1)
+    mockLogout.mockResolvedValue(undefined)
+    await store.logout()
+    expect(store.tickets).toBeUndefined()
+  })
+
+  it('decrements just the one read ticket when two are unread', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    mockGetCurrentUser.mockResolvedValue({
+      data: { ...fakeUser, tickets: { open: {}, unread: { 8: 12, 9: 14 }, managed: 0, latest_event: 0 } }
+    })
+    await store.refreshUser()
+    store.syncTicket({ id: 8, answer_id: 12, unread: false })
+    store.syncTicket({ id: 8, answer_id: 12, unread: false })
+    expect(store.unreadTickets).toBe(1)
+  })
+
+  it('discards an older ticket response after a local action and skips hidden tabs', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    const summary = { open: { 8: 12 }, unread: { 8: 12 }, managed: 0, latest_event: 0 }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets: summary } })
+    await store.refreshUser()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    try {
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(mockGetCurrentUser).toHaveBeenLastCalledWith(undefined, false)
+      hidden.mockReturnValue(false)
+      const pending = store.refreshUser()
+      store.syncTicket({ id: 8, answer_id: 12, unread: false })
+      await pending
+      expect(store.unreadTickets).toBe(0)
+    } finally {
+      hidden.mockRestore()
+    }
+  })
+
+  it.each([false, true])('merges a pending summary with a newer reply and read receipt, summary first=%s', async first => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    const tickets = { open: { 8: 12 }, unread: { 8: 12 }, managed: 0, latest_event: 0 }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets } })
+    await store.refreshUser()
+    vi.setSystemTime(Date.now() + 60000)
+    const pending = store.refreshUser()
+    if (first) await pending
+    store.syncTicket({ id: 9, answer_id: 15, unread: true })
+    store.syncTicket({ id: 8, answer_id: 12, unread: false })
+    await pending
+    expect(store.unreadTickets).toBe(1)
+    store.syncTicket({ id: 8, answer_id: 12, unread: true })
+    expect(store.unreadTickets).toBe(1)
+    store.syncTicket({ id: 9, answer_id: 15, unread: false })
+    expect(store.unreadTickets).toBe(0)
+    expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a new reply on another ticket when a pending summary has a higher reply number', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    const tickets = { open: { 8: 12, 9: 13 }, unread: { 9: 13 }, managed: 0, latest_event: 0 }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets } })
+    const pending = store.refreshUser()
+    store.syncTicket({ id: 8, answer_id: 12, unread: true })
+    await pending
+    expect(store.unreadTickets).toBe(2)
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets: { ...tickets, unread: { 8: 12, 9: 13 } } } })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(store.unreadTickets).toBe(2)
+  })
+
+  it('does not request two summaries on repeated startup and clears old ticket data on a different account', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: 'test@example.com', password: '123456' })
+    const summary = { open: {}, unread: { 8: 5 }, managed: 0, latest_event: 0 }
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, tickets: summary } })
+    store.checkAuth()
+    store.checkAuth()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mockGetCurrentUser.mock.calls.map(call => call[1])).toEqual(['initial', false])
+    expect(store.unreadTickets).toBe(1)
+    mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, id: 2 } })
+    await store.refreshUser()
+    expect(store.user?.id).toBe(2)
+    expect(store.tickets).toBeUndefined()
+    expect(store.unreadTickets).toBe(0)
+    await store.refreshUser()
+    expect(mockGetCurrentUser).toHaveBeenLastCalledWith(undefined, 'initial')
+  })
+
   // --- login ---
 
   describe('login', () => {
@@ -538,6 +814,24 @@ describe('useAuthStore', () => {
       mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, balance: 12.1 } })
       await store.refreshUser()
       expect(store.user?.balance).toBe(12.1)
+    })
+
+    it('切回个人后，较早的资料请求不会恢复企业身份', async () => {
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+      let resolve!: (value: { data: typeof fakeUser }) => void
+      mockGetCurrentUser.mockReturnValueOnce(new Promise(r => { resolve = r }))
+      const pending = store.refreshUser()
+      store.applyEnterpriseIdentity(fakeUser.id, { enterprise_id: undefined, enterprise_role: undefined, balance_notify_enabled: false })
+      const previous = { ...fakeUser, enterprise_id: fakeUser.id, enterprise_role: 'owner', enterprise_name: 'Old company', enterprise_short_name: 'Old', balance_notify_enabled: true }
+      resolve({ data: previous })
+      await pending
+      expect(store.user?.enterprise_id).toBeUndefined()
+      expect(store.user?.enterprise_name).toBeUndefined()
+      expect(store.user?.enterprise_short_name).toBeUndefined()
+      expect(store.user?.balance_notify_enabled).toBe(false)
+      expect(JSON.parse(localStorage.getItem('auth_user')!).enterprise_role).toBeUndefined()
     })
 
     it('未认证时抛出错误', async () => {

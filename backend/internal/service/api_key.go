@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
@@ -28,14 +29,17 @@ func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
 }
 
 type APIKey struct {
-	ID          int64
-	UserID      int64
-	Key         string
-	Name        string
-	GroupID     *int64
-	Status      string
-	IPWhitelist []string
-	IPBlacklist []string
+	AssistantApp    string
+	PartnerRevision int64 `json:"-"`
+	PartnerSiteID   int64 `json:"-"`
+	ID              int64
+	UserID          int64
+	Key             string
+	Name            string
+	GroupID         *int64
+	Status          string
+	IPWhitelist     []string
+	IPBlacklist     []string
 	// 预编译的 IP 规则，用于认证热路径避免重复 ParseIP/ParseCIDR。
 	CompiledIPWhitelist *ip.CompiledIPRules `json:"-"`
 	CompiledIPBlacklist *ip.CompiledIPRules `json:"-"`
@@ -71,6 +75,15 @@ func (k *APIKey) IsActive() bool {
 // HasRateLimits returns true if any rate limit window is configured
 func (k *APIKey) HasRateLimits() bool {
 	return k.RateLimit5h > 0 || k.RateLimit1d > 0 || k.RateLimit7d > 0
+}
+
+// RateUserID uses the company rate only for a member's own key. Some callers
+// carry a key ID and user ID without the full user projection.
+func (k *APIKey) RateUserID() int64 {
+	if k.User.IsEnterpriseMember() {
+		return k.User.BalancePayerID()
+	}
+	return k.UserID
 }
 
 // IsExpired checks if the API key has expired
@@ -142,4 +155,17 @@ type APIKeyListFilters struct {
 	Search  string
 	Status  string
 	GroupID *int64 // nil=不筛选, 0=无分组, >0=指定分组
+}
+
+type selectedImportKey struct{}
+type importRowScope struct{ owner, group int64 }
+
+// Restrict the existing single-key lookup for a one-row assistant import.
+func WithSelectedImport(ctx context.Context, owner, group int64) context.Context {
+	return context.WithValue(ctx, selectedImportKey{}, importRowScope{owner, group})
+}
+
+func SelectedImport(ctx context.Context) (int64, int64, bool) {
+	x, ok := ctx.Value(selectedImportKey{}).(importRowScope)
+	return x.owner, x.group, ok
 }

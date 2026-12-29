@@ -14,7 +14,10 @@ const verifyOrderPublic = vi.hoisted(() => vi.fn())
 const resolveOrderPublicByResumeToken = vi.hoisted(() => vi.fn())
 const refreshUser = vi.hoisted(() => vi.fn())
 const fetchActiveSubscriptions = vi.hoisted(() => vi.fn())
-const session = vi.hoisted(() => ({ authenticated: true }))
+const session = vi.hoisted(() => ({
+  authenticated: true,
+  user: undefined as { id: number; enterprise_id?: number; enterprise_role?: string } | undefined,
+}))
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -41,10 +44,15 @@ vi.mock('@/stores/payment', () => ({
   }),
 }))
 
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({ cachedPublicSettings: { partner_customer: true, payment_enabled: routeState.query.resume_token !== 'resume-customer' } }),
+}))
+
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     refreshUser,
     isAuthenticated: session.authenticated,
+    user: session.user,
   }),
 }))
 
@@ -110,12 +118,31 @@ describe('PaymentResultView', () => {
     refreshUser.mockReset()
     refreshUser.mockResolvedValue({})
     session.authenticated = true
+    session.user = undefined
     fetchActiveSubscriptions.mockReset().mockResolvedValue([])
     window.localStorage.clear()
   })
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('uses the recorded customer credit after collection closes and keeps the invoice available', async () => {
+    routeState.query = { resume_token: 'resume-customer' }
+    resolveOrderPublicByResumeToken.mockResolvedValue({
+      data: { ...orderFactory('COMPLETED'), order_type: 'partner_customer', amount: 98.4, pay_amount: 100, fee_rate: 1.6 },
+    })
+    const wrapper = mount(PaymentResultView, {
+      global: { stubs: { OrderStatusBadge: true } },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('98.40')
+    expect(wrapper.text()).toContain('1.60')
+    expect(wrapper.text()).not.toContain('98.43')
+    expect(wrapper.text()).not.toContain('1.57')
+    expect(wrapper.text()).not.toContain('payment.result.backToRecharge')
+    expect(wrapper.text()).toContain('payment.result.viewOrders')
+    wrapper.unmount()
   })
 
   it('renders a pending state instead of a failure state when the restored order is still pending', async () => {
@@ -302,12 +329,30 @@ describe('PaymentResultView', () => {
     expect(refreshUser).not.toHaveBeenCalled()
   })
 
+  it.each(['personal', 'owner', 'admin', 'member'])('clears a completed checkout for a %s account', async (role) => {
+    session.user = role === 'personal'
+      ? { id: 9 }
+      : { id: 9, enterprise_id: role === 'owner' ? 9 : 5, enterprise_role: role }
+    routeState.query = { order_id: '42' }
+    const snapshot = { ...recoverySnapshotFactory(''), userId: 9, paymentType: 'stripe' }
+    window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, JSON.stringify(snapshot))
+    pollOrderStatus.mockResolvedValue({ ...orderFactory('COMPLETED'), payment_type: 'stripe' })
+
+    mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
+    await flushPromises()
+
+    expect(pollOrderStatus).toHaveBeenCalledWith(42)
+    expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBeNull()
+  })
+
   it('does not clear another checkout when the previous result arrives late', async () => {
+    session.user = { id: 9, enterprise_id: 5, enterprise_role: 'admin' }
     routeState.query = { resume_token: 'first' }
-    window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, JSON.stringify(recoverySnapshotFactory('first')))
+    const first = { ...recoverySnapshotFactory('first'), userId: 9 }
+    window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, JSON.stringify(first))
     resolveOrderPublicByResumeToken.mockResolvedValueOnce({ data: orderFactory('COMPLETED') })
     mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
-    const next = JSON.stringify({ ...recoverySnapshotFactory('second'), orderId: 99 })
+    const next = JSON.stringify({ ...recoverySnapshotFactory('second'), userId: 9, orderId: 99 })
     window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, next)
     await flushPromises()
     expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBe(next)

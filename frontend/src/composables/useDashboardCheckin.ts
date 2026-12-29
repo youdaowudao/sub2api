@@ -7,7 +7,7 @@ export function checkinErrorReason(error: unknown): string {
   return typeof error === 'object' && error !== null && 'reason' in error ? String(error.reason || '') : ''
 }
 
-export function useDashboardCheckin() {
+export function useDashboardCheckin(autoLoad = true) {
   const auth = useAuthStore()
   const state = shallowRef<CheckinState | null>(null)
   const details = computed(() => state.value && 'today' in state.value ? state.value : null)
@@ -80,7 +80,8 @@ export function useDashboardCheckin() {
   }
 
   async function load() {
-    if (!active || loading.value || submitting.value) return
+    const role = auth.user?.enterprise_role
+    if (role === 'member' || role === 'admin' || !active || loading.value || submitting.value) return
     const userId = auth.user?.id
     if (waitKey && performance.now() >= waitDeadline) attemptedWait = waitKey
     clearReset()
@@ -216,7 +217,11 @@ export function useDashboardCheckin() {
   }
 
   watch(() => auth.user?.id, () => { clearWait(); clearReset(); stopCooldown(); attemptedWait = ''; state.value = null; months.value = {}; viewingMonth.value = ''; maskedEmail.value = ''; ++monthSeq; ++monthBatch })
-  onMounted(() => { document.addEventListener('visibilitychange', tickWait); void load() })
+  onMounted(() => {
+    if (!autoLoad) return
+    document.addEventListener('visibilitychange', tickWait)
+    void load()
+  })
   onBeforeUnmount(() => { active = false; ++monthSeq; ++monthBatch; clearReset(); stopCooldown(); clearWait(); document.removeEventListener('visibilitychange', tickWait) })
   return { state, details, enabled, loading, loadError, submitting, viewingMonth, currentMonth,
     monthLoading, monthError, cooldown, sending, maskedEmail, waitingSeconds, waitingChecking, waitingTime, months: computed<Readonly<Record<string, CheckinMonth>>>(() => months.value), load, ensureMonth, showMonth, changeMonth, submit, sendCode }

@@ -21,19 +21,27 @@ import (
 
 type captureModerationRepo struct {
 	mu           sync.Mutex
+	siteIDs      []int64
 	logs         []service.ContentModerationLog
 	countCalls   int
 	emailUpdates int
 }
 
-func (r *captureModerationRepo) CreateLog(_ context.Context, log *service.ContentModerationLog) error {
+func (r *captureModerationRepo) CreateLog(ctx context.Context, log *service.ContentModerationLog) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if log != nil {
 		log.ID = int64(len(r.logs) + 1)
+		r.siteIDs = append(r.siteIDs, testModerationSiteID(ctx))
 		r.logs = append(r.logs, *log)
 	}
 	return nil
+}
+
+func (r *captureModerationRepo) firstSiteID() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.siteIDs[0]
 }
 
 func (r *captureModerationRepo) UpdateLogEmailSent(context.Context, int64, bool) error {

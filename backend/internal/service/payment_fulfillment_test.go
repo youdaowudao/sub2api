@@ -683,6 +683,10 @@ func TestValidateProviderNotificationMetadataRejectsStripeCurrencyMismatch(t *te
 	assert.ErrorContains(t, err, "stripe currency mismatch")
 }
 
+func paymentAmountToleranceForCurrency(currency string) float64 {
+	return paymentAmountToleranceDecimalForCurrency(currency).InexactFloat64()
+}
+
 func TestPaymentAmountToleranceForThreeDecimalCurrency(t *testing.T) {
 	t.Parallel()
 

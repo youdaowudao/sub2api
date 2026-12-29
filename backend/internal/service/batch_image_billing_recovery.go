@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"time"
-
-	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
-	"go.uber.org/zap"
 )
 
 const (
@@ -15,13 +12,14 @@ const (
 )
 
 type BatchImageBillingRecoveryService struct {
-	Ops        *AsyncTaskErrorRecorder
-	Repo       BatchImageRepository
-	Billing    UsageBillingRepository
-	AuthCache  APIKeyAuthCacheInvalidator
-	Queue      BatchImageQueue
-	StaleAfter time.Duration
-	Limit      int
+	Ops          *AsyncTaskErrorRecorder
+	Repo         BatchImageRepository
+	Queue        BatchImageQueue
+	Billing      UsageBillingRepository
+	BillingCache *BillingCacheService
+	AuthCache    APIKeyAuthCacheInvalidator
+	StaleAfter   time.Duration
+	Limit        int
 }
 
 func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx context.Context) (int, error) {
@@ -43,6 +41,7 @@ func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx conte
 	}
 	released := 0
 	var lastErr error
+	queueFailed := false
 	for _, job := range jobs {
 		if job == nil {
 			continue
@@ -50,58 +49,43 @@ func (s *BatchImageBillingRecoveryService) ReleaseStaleUnsubmittedOnce(ctx conte
 		if err := ctx.Err(); err != nil {
 			return released, err
 		}
-		msg := "batch image submission did not reach provider before recovery cutoff"
-		// 原子转 failed 并复核 stale 条件：List 与转态之间 job 可能已被慢提交
-		// 心跳续期或提交成功（provider_job_name 已写入），此时绝不能退款，
-		// 否则上游任务照常产生成本而用户已拿回冻结余额。
-		applied, err := s.Repo.FailStaleUnsubmittedBatchImageJob(ctx, job.BatchID, cutoff, "SUBMIT_STALE_BEFORE_PROVIDER", msg)
-		if err != nil {
-			// applied=true 时 UPDATE 已提交（仅审计事件写入失败）：必须继续释放，
-			// 否则 job 已转 failed、不再出现在 stale 列表，冻结余额会永久泄漏。
-			if !applied {
-				lastErr = err
+		if job.Status == BatchImageJobStatusSubmitted {
+			if s.Queue == nil || queueFailed {
 				continue
 			}
-			logger.L().Warn("batch_image.recovery_fail_event_append_failed",
-				zap.String("batch_id", job.BatchID),
-				zap.Error(err),
-			)
+			err := s.Queue.Enqueue(ctx, job.BatchID)
+			if err != nil && !errors.Is(err, ErrBatchImageAlreadyQueued) {
+				lastErr = err
+				queueFailed = true
+				continue
+			}
+			if err := s.Repo.ClearBatchImageQueueFailure(ctx, job.BatchID); err != nil {
+				lastErr = err
+			}
+			continue
+		}
+		msg := "batch image submission did not reach provider before recovery cutoff"
+		code := "SUBMIT_STALE_BEFORE_PROVIDER"
+		end := &BatchImageTerminalTransition{Status: BatchImageJobStatusFailed, StaleBefore: &cutoff, Options: BatchImageTransitionOptions{
+			ErrorCode: &code, ErrorMessage: &msg,
+		}}
+		applied, err := releaseBatchImageBalanceHold(ctx, s.Billing, job, end)
+		if errors.Is(err, ErrBatchImageCommitUncertain) {
+			syncBatchFunds(ctx, s.BillingCache, s.AuthCache, job, false, true)
+		}
+		if err != nil {
+			lastErr = err
+			continue
 		}
 		if !applied {
 			continue
 		}
+		syncBatchFunds(ctx, s.BillingCache, s.AuthCache, job, false, true)
 		job.Status = BatchImageJobStatusFailed
-		entry := batchImageOpsEntry(job, "generation", "SUBMIT_STALE_BEFORE_PROVIDER", msg, 0)
+		entry := batchImageOpsEntry(job, "generation", code, msg, 0)
 		entry.AsyncTask.ResultState = "unknown"
 		s.Ops.Report(ctx, nil, entry)
-		if err := releaseBatchImageBalanceHold(ctx, s.Billing, job, batchImageDerefString(job.RequestHash)); err != nil {
-			// job 已转 failed、不会再进入 stale 列表：必须给释放失败留下
-			// 自动重试路径（入队后由 worker 的 releaseTerminalHold 兜底），
-			// 否则冻结余额永久泄漏。
-			logger.L().Warn("batch_image.recovery_release_failed",
-				zap.String("batch_id", job.BatchID),
-				zap.Error(err),
-			)
-			s.enqueueReleaseRetry(ctx, job.BatchID)
-			lastErr = err
-			continue
-		}
-		if s.AuthCache != nil && job.UserID > 0 {
-			s.AuthCache.InvalidateAuthCacheByUserID(ctx, job.UserID)
-		}
 		released++
 	}
 	return released, lastErr
-}
-
-func (s *BatchImageBillingRecoveryService) enqueueReleaseRetry(ctx context.Context, batchID string) {
-	if s == nil || s.Queue == nil {
-		return
-	}
-	if err := s.Queue.Enqueue(ctx, batchID); err != nil && !errors.Is(err, ErrBatchImageAlreadyQueued) {
-		logger.L().Warn("batch_image.recovery_release_retry_enqueue_failed",
-			zap.String("batch_id", batchID),
-			zap.Error(err),
-		)
-	}
 }

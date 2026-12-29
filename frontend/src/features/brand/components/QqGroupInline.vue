@@ -1,49 +1,53 @@
 <template>
-  <div class="qq-inline" data-testid="qq-inline">
+  <div v-if="contact" class="qq-inline" data-testid="qq-inline">
     <span class="qq-tile">
-      <img :src="qqGroup.penguinImage" alt="" />
+      <img v-if="contact.isQQ" src="/brand/qq-penguin.png" alt="" />
+      <Icon v-else name="chat" size="md" />
     </span>
     <div class="qq-body">
       <div class="qq-line1">
-        <span class="qq-join">{{ t('community.joinGroup') }}</span>
+        <span class="qq-join">{{ contact.label }}</span>
         <button
           type="button"
+          v-if="contact.account"
           class="qq-num"
           :title="t('community.copyNumber')"
           data-testid="qq-copy"
           @click="copyNumber"
         >
-          {{ qqGroup.number }}
+          {{ contact.account }}
         </button>
       </div>
-      <div class="qq-line2">{{ t('community.newcomerReward') }}</div>
+      <div v-if="contact.welcome" class="qq-line2">{{ contact.welcome }}</div>
     </div>
-    <button type="button" class="qq-scan" data-testid="qq-scan" @click="showDialog = true">
-      {{ t('community.scanToJoin') }}
+    <button v-if="contact.qr" type="button" class="qq-scan" data-testid="qq-scan" @click="showDialog = true">
+      {{ contact.scanText }}
     </button>
-    <QqGroupDialog :show="showDialog" @close="showDialog = false" />
+    <a v-if="contact.link" class="qq-scan" :href="contact.link" target="_blank" rel="noopener noreferrer" data-testid="qq-link">
+      {{ t('community.openLink') }}
+    </a>
+    <QqGroupDialog v-if="contact.qr" :brand="brand" :show="showDialog" @close="showDialog = false" />
   </div>
 </template>
 
 <script setup lang="ts">
+import Icon from '@/components/icons/Icon.vue'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useClipboard } from '@/composables/useClipboard'
-import { qqGroup } from '../config'
+import type { SiteBrand } from '@/types'
+import { useSiteContact } from '../siteContact'
 import QqGroupDialog from './QqGroupDialog.vue'
 
+const props = defineProps<{ brand?: SiteBrand | null }>()
+const { contact, copyNumber } = useSiteContact(() => props.brand)
 const { t } = useI18n()
 const showDialog = ref(false)
-
-// 点击时才取复制工具（它依赖全局状态），组件本身挂载不依赖全局状态
-function copyNumber() {
-  void useClipboard().copyToClipboard(qqGroup.number, t('community.copied'))
-}
 </script>
 
 <style scoped>
 .qq-inline {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin-top: 16px;
@@ -78,7 +82,7 @@ function copyNumber() {
 .qq-line1 {
   font-size: 14px;
   color: #334155;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .qq-join {
@@ -103,6 +107,7 @@ function copyNumber() {
 }
 
 .qq-line2 {
+  overflow-wrap: anywhere;
   margin-top: 2px;
   font-size: 13px;
   font-weight: 650;
@@ -142,6 +147,7 @@ function copyNumber() {
 
 .dark .qq-num:hover,
 .dark .qq-line2 {
+  overflow-wrap: anywhere;
   color: #5eead4;
 }
 
@@ -159,8 +165,8 @@ function copyNumber() {
     gap: 10px;
   }
 
-  .qq-join {
-    display: none;
+  .qq-body {
+    flex: 1 1 110px;
   }
 }
 </style>

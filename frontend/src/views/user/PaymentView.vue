@@ -5,17 +5,21 @@
         <div class="h-8 w-8 animate-spin rounded-full border-4 border-primary-500 border-t-transparent"></div>
       </div>
       <template v-else>
+        <p v-if="checkout.target" class="mb-4 rounded-xl bg-primary-50 p-4 font-medium text-primary-800 dark:bg-primary-900/20 dark:text-primary-200">
+          {{ t('partner.online.' + checkout.target) }}
+        </p>
         <!-- Tab Switcher (hide during payment and subscription confirm) -->
         <div v-if="tabs.length > 1 && paymentPhase === 'select' && !selectedPlan" data-tour="recharge-tabs" class="flex space-x-1 rounded-xl bg-gray-100 p-1 dark:bg-dark-800">
           <button v-for="tab in tabs" :key="tab.key"
             class="flex-1 rounded-lg px-4 py-2.5 text-sm font-medium transition-all"
             :class="activeTab === tab.key ? 'bg-white text-gray-900 shadow dark:bg-dark-700 dark:text-white' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'"
-            @click="activeTab = tab.key">{{ tab.label }}</button>
+            @click="selectTab(tab.key)">{{ tab.label }}</button>
         </div>
         <!-- Payment in progress (shared by recharge and subscription) -->
         <template v-if="paymentPhase === 'paying'">
           <PaymentStatusPanel
             :order-id="paymentState.orderId"
+            :company="!!user?.enterprise_id"
             :amount="paymentState.amount"
             :pay-amount="paymentState.payAmount"
             :qr-code="paymentState.qrCode"
@@ -41,9 +45,10 @@
           <template v-else-if="activeTab === 'recharge'">
             <!-- Recharge Account Card -->
             <div class="card p-5">
-              <p class="text-xs font-medium text-gray-400 dark:text-gray-500">{{ t('payment.rechargeAccount') }}</p>
+              <p class="text-xs font-medium text-gray-400 dark:text-gray-500">{{ checkout.target === 'partner_stock' ? t('partner.online.stock') : t('payment.rechargeAccount') }}</p>
               <p class="mt-1 text-base font-semibold text-gray-900 dark:text-white">{{ user?.username || '' }}</p>
-              <p class="mt-0.5 text-sm font-medium text-green-600 dark:text-green-400">{{ t('payment.currentBalance') }}: {{ user?.balance?.toFixed(2) || '0.00' }}</p>
+              <p v-if="user?.enterprise_id && user.enterprise_role !== 'owner'" class="mt-0.5 text-sm text-gray-600 dark:text-gray-300">{{ t('enterprise.companyRecharge') }}</p>
+              <p v-else-if="checkout.target !== 'partner_stock'" class="mt-0.5 text-sm font-medium text-green-600 dark:text-green-400">{{ t(user?.enterprise_role === 'owner' ? 'enterprise.balance' : 'payment.currentBalance') }}: {{ user?.balance?.toFixed(2) || '0.00' }}</p>
             </div>
             <div v-if="enabledMethods.length === 0" class="card py-16 text-center">
               <p class="text-gray-500 dark:text-gray-400">{{ t('payment.notAvailable') }}</p>
@@ -88,7 +93,7 @@
                 </div>
                 <div v-if="feeRate > 0" class="flex justify-between">
                   <span class="text-gray-500 dark:text-gray-400">{{ t('payment.fee') }} ({{ feeRate }}%)</span>
-                  <span class="text-gray-900 dark:text-white">{{ formatSelectedPaymentAmount(feeAmount) }}</span>
+                  <span class="text-gray-900 dark:text-white">{{ collecting ? '−' : '' }}{{ formatSelectedPaymentAmount(feeAmount) }}</span>
                 </div>
                 <div v-if="showActualPay" class="flex justify-between border-t border-gray-200 pt-2 dark:border-dark-600">
                   <span class="font-medium text-gray-700 dark:text-gray-300">{{ t('payment.actualPay') }}</span>
@@ -102,7 +107,7 @@
                   <span class="text-gray-500 dark:text-gray-400">{{ t('payment.creditedBalance') }}</span>
                   <span :class="bonusQuote.percent > 0 ? 'font-semibold text-gray-900 dark:text-white' : 'text-gray-900 dark:text-white'">¥{{ creditedAmount.toFixed(2) }}</span>
                 </div>
-                <p class="border-t border-gray-200 pt-2 text-xs text-gray-500 dark:border-dark-600 dark:text-gray-400">
+                <p v-if="!checkout.target" class="border-t border-gray-200 pt-2 text-xs text-gray-500 dark:border-dark-600 dark:text-gray-400">
                   {{ t('payment.rechargeRatePreview', { rate: String(Number(formatBalanceRechargeMultiplier(balanceRechargeMultiplier))) }) }}
                 </p>
               </div>
@@ -116,6 +121,13 @@
             </button>
             </template>
           </template>
+          <EnterpriseBankTransfer
+            v-else-if="activeTab === 'bank' && user?.enterprise_id && checkout.enterprise_billing"
+            :rates="checkout.enterprise_billing"
+            :multiplier="balanceRechargeMultiplier"
+            :can-apply="enterprisePermissions(user.enterprise_role).manageCompany"
+            :contact="appStore.contactInfo"
+          />
           <!-- Subscribe Tab -->
           <template v-else-if="activeTab === 'subscription'">
             <!-- Subscription confirm (inline, replaces plan list) -->
@@ -240,7 +252,7 @@
             </template>
           </template>
         </template>
-        <div v-if="(checkout.help_text || checkout.help_image_url) && paymentPhase === 'select' && !selectedPlan" class="card p-4">
+        <div v-if="activeTab !== 'bank' && (checkout.help_text || checkout.help_image_url) && paymentPhase === 'select' && !selectedPlan" class="card p-4">
           <div class="flex flex-col items-center gap-3">
             <img v-if="checkout.help_image_url" :src="checkout.help_image_url" alt=""
               class="h-40 max-w-full cursor-pointer rounded-lg object-contain transition-opacity hover:opacity-80"
@@ -285,6 +297,7 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import '@/styles/announcement-markdown.css'
 import { useRoute, useRouter } from 'vue-router'
+import { purchaseWallet } from '@/components/payment/paymentFlow'
 import { useAuthStore } from '@/stores/auth'
 import { usePaymentStore } from '@/stores/payment'
 import { useSubscriptionStore } from '@/stores/subscriptions'
@@ -297,6 +310,8 @@ import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel, type PeakRateFi
 import type { SubscriptionPlan, CheckoutInfoResponse, CreateOrderResult, OrderType } from '@/types/payment'
 import { formatBalanceRechargeMultiplier, formatRechargeBonusNumber, normalizeRechargeBonusMode, normalizeRechargeBonusTiers, quoteRechargeBonus } from '@/utils/rechargeBonus'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import EnterpriseBankTransfer from '@/features/enterprise/EnterpriseBankTransfer.vue'
+import { enterprisePermissions } from '@/features/enterprise/permissions'
 import AmountInput from '@/components/payment/AmountInput.vue'
 import PaymentMethodSelector from '@/components/payment/PaymentMethodSelector.vue'
 import { METHOD_ORDER, getPaymentPopupFeatures, isBuiltInAlipayMethod, isBuiltInWxpayMethod } from '@/components/payment/providerConfig'
@@ -350,7 +365,8 @@ const loading = ref(true)
 const submitting = ref(false)
 const errorMessage = ref('')
 const errorHintMessage = ref('')
-const activeTab = ref<'recharge' | 'subscription'>('recharge')
+type CheckoutTab = 'recharge' | 'subscription' | 'bank'
+const activeTab = ref<CheckoutTab>('recharge')
 const amount = ref<number | null>(null)
 const selectedMethod = ref('')
 const selectedPlan = ref<SubscriptionPlan | null>(null)
@@ -436,7 +452,7 @@ const paymentState = ref<PaymentRecoverySnapshot>(emptyPaymentState())
 
 function persistRecoverySnapshot(snapshot: PaymentRecoverySnapshot) {
   if (typeof window === 'undefined' || !snapshot.orderId) return
-  writePaymentRecoverySnapshot(window.localStorage, snapshot, PAYMENT_RECOVERY_STORAGE_KEY)
+  writePaymentRecoverySnapshot(window.localStorage, { ...snapshot, userId: user.value?.id }, PAYMENT_RECOVERY_STORAGE_KEY)
 }
 
 function removeRecoverySnapshot() {
@@ -505,8 +521,10 @@ function buildWechatOAuthAuthorizeUrl(
 }
 
 function onPaymentDone() {
+  const stock = paymentState.value.orderType === 'partner_stock'
   const wasSubscription = paymentState.value.orderType === 'subscription'
   resetPayment()
+  if (stock) { void router.push('/partner'); return }
   selectedPlan.value = null
   if (wasSubscription) {
     subscriptionStore.fetchActiveSubscriptions(true).catch(() => {})
@@ -516,7 +534,7 @@ function onPaymentDone() {
 async function onPaymentSuccess() {
   const completedPayment = { ...paymentState.value }
   removeRecoverySnapshot()
-  authStore.refreshUser()
+  if (completedPayment.orderType !== 'partner_stock') authStore.refreshUser()
   if (paymentState.value.orderType === 'subscription') {
     subscriptionStore.fetchActiveSubscriptions(true).catch(() => {})
   }
@@ -547,13 +565,28 @@ const renderedBonusNotice = computed(() => {
 
 // 订阅功能开关（public settings 的 subscription_enabled，opt-out）。关闭后购买页只保留充值：
 // 不再渲染「订阅」tab，只剩单个 tab 时顶部切换器也随之隐藏。
-const subscriptionEnabled = computed(() => resolveFeatureFlag(appStore.cachedPublicSettings, FeatureFlags.subscription))
+const subscriptionEnabled = computed(() => !user.value?.enterprise_id && !checkout.value.target && resolveFeatureFlag(appStore.cachedPublicSettings, FeatureFlags.subscription))
 
 const tabs = computed(() => {
-  const result: { key: 'recharge' | 'subscription'; label: string }[] = []
+  const result: { key: CheckoutTab; label: string }[] = []
   if (!checkout.value.balance_disabled) result.push({ key: 'recharge', label: t('payment.tabTopUp') })
+  if (!checkout.value.target && user.value?.enterprise_id && checkout.value.enterprise_billing && !checkout.value.balance_disabled) {
+    result.push({ key: 'bank', label: t('enterprise.transfer') })
+  }
   if (subscriptionEnabled.value) result.push({ key: 'subscription', label: t('payment.tabSubscribe') })
   return result
+})
+
+function selectTab(tab: CheckoutTab) {
+  activeTab.value = tab
+  if (tab === 'bank' || route.query.tab === 'bank') {
+    void router.replace({ query: { ...route.query, tab: tab === 'bank' ? tab : undefined } })
+  }
+}
+
+watch(() => route.query.tab, (tab, previous) => {
+  if (tab === 'bank' && tabs.value.some(item => item.key === 'bank')) activeTab.value = 'bank'
+  else if (previous === 'bank') activeTab.value = 'recharge'
 })
 
 // tab 列表随 checkout（balance_disabled）与订阅开关变化。当前 tab 不在列表里时收敛到第一个可用 tab，
@@ -640,6 +673,13 @@ function roundPaymentAmount(value: number, currency: string): number {
   return Math.round(value * factor) / factor
 }
 
+function ceilCollectionCharge(amount: number, rate: number, currency: string): number {
+  // Round in gateway minor units. In particular 8.75 × 1.6% is exactly 14 cents.
+  const units = 10 ** currencyFractionDigits(currency)
+  const raw = Math.round(amount * 100) * rate * units / 10000
+  return Math.ceil(Number(raw.toPrecision(14))) / units
+}
+
 function ceilPaymentAmount(value: number, currency: string): number {
   if (!Number.isFinite(value)) return 0
   const factor = 10 ** currencyFractionDigits(currency)
@@ -669,9 +709,12 @@ const bonusQuote = computed(() => quoteRechargeBonus(rechargeBonusTiers.value, v
 }))
 const payBaseAmount = computed(() => bonusQuote.value.payBase)
 const discountAmount = computed(() => roundPaymentAmount(validAmount.value - payBaseAmount.value, selectedCurrency.value))
-const creditedAmount = computed(() => bonusQuote.value.credited)
+const collecting = computed(() => checkout.value.target === 'partner_customer')
+const creditedAmount = computed(() => collecting.value
+  ? Math.round((payBaseAmount.value - feeAmount.value) * 100) / 100
+  : bonusQuote.value.credited)
 const showBonusRow = computed(() => bonusQuote.value.mode !== 'discount' && bonusQuote.value.bonus > 0)
-const showCreditedBalance = computed(() => balanceRechargeMultiplier.value !== 1 || bonusQuote.value.percent > 0)
+const showCreditedBalance = computed(() => !!checkout.value.target || balanceRechargeMultiplier.value !== 1 || bonusQuote.value.percent > 0)
 
 const methodOptions = computed<PaymentMethodOption[]>(() =>
   enabledMethods.value.map((type) => {
@@ -686,17 +729,21 @@ const methodOptions = computed<PaymentMethodOption[]>(() =>
 )
 
 const feeRate = computed(() => checkout.value?.recharge_fee_rate ?? 0)
-const feeAmount = computed(() =>
+const feeAmount = computed(() => collecting.value
+  ? ceilCollectionCharge(payBaseAmount.value, feeRate.value, selectedCurrency.value)
+  :
   feeRate.value > 0 && payBaseAmount.value > 0
-    ? Math.ceil(((payBaseAmount.value * feeRate.value) / 100) * 100) / 100
+      ? Math.ceil(((payBaseAmount.value * feeRate.value) / 100) * 100) / 100
     : 0
 )
-const totalAmount = computed(() =>
+const totalAmount = computed(() => collecting.value
+  ? payBaseAmount.value
+  :
   feeRate.value > 0 && payBaseAmount.value > 0
     ? Math.round((payBaseAmount.value + feeAmount.value) * 100) / 100
     : payBaseAmount.value
 )
-const showActualPay = computed(() => feeRate.value > 0 || discountAmount.value > 0)
+const showActualPay = computed(() => (!collecting.value && feeRate.value > 0) || discountAmount.value > 0)
 
 const amountError = computed(() => {
   if (validAmount.value <= 0) return ''
@@ -824,7 +871,7 @@ function closeRenewalModal() {
 
 async function handleSubmitRecharge() {
   if (!canSubmit.value || submitting.value) return
-  await createOrder(validAmount.value, 'balance')
+  await createOrder(validAmount.value, checkout.value.target ?? 'balance')
 }
 
 async function confirmSubscribe() {
@@ -838,6 +885,10 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
   errorHintMessage.value = ''
   const requestType = normalizeVisibleMethod(options.paymentType || selectedMethod.value) || options.paymentType || selectedMethod.value
   try {
+    if ((purchaseWallet(route.query) === 'partner_stock') !== (orderType === 'partner_stock') ||
+        ((checkout.value.target || orderType.startsWith('partner_')) && orderType !== checkout.value.target)) {
+      throw new Error(t('partner.online.wrongTarget'))
+    }
     const payload = buildCreateOrderPayload({
       amount: orderAmount,
       paymentType: requestType,
@@ -1135,14 +1186,16 @@ async function resumeWechatPaymentFromQuery() {
   }
 
   selectedMethod.value = resume.paymentType
-  if (resume.orderType === 'balance' && resume.orderAmount > 0) {
+  if (resume.orderType !== 'subscription' && resume.orderAmount > 0) {
     amount.value = resume.orderAmount
   }
   if (resume.orderType === 'subscription' && resume.planId) {
     selectedPlan.value = checkout.value.plans.find(plan => plan.id === resume.planId) ?? null
   }
 
-  await router.replace({ path: route.path, query: stripWechatResumeQuery(route.query) })
+  const cleanQuery = stripWechatResumeQuery(route.query)
+  if (resume.orderType === 'partner_stock') cleanQuery.target = 'partner_stock'
+  await router.replace({ path: route.path, query: cleanQuery })
 
   if (resume.wechatResumeToken) {
     await createOrder(0, resume.orderType, resume.planId, {
@@ -1164,7 +1217,9 @@ async function resumeWechatPaymentFromQuery() {
 
 onMounted(async () => {
   try {
-    const res = await paymentAPI.getCheckoutInfo()
+    const stock = purchaseWallet(route.query) === 'partner_stock'
+    const res = stock ? await paymentAPI.getCheckoutInfo('partner_stock') : await paymentAPI.getCheckoutInfo()
+    if (stock && res.data.target !== 'partner_stock') throw new Error(t('partner.online.wrongTarget'))
     checkout.value = res.data
     if (enabledMethods.value.length) {
       const order: readonly string[] = METHOD_ORDER
@@ -1186,9 +1241,12 @@ onMounted(async () => {
           : undefined
       const restored = readPaymentRecoverySnapshot(
         window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY),
-        { resumeToken: routeResumeToken },
+        { resumeToken: routeResumeToken, userId: user.value?.id, legacyPersonal: !!user.value && !user.value.enterprise_id },
       )
-      if (restored) {
+      const shouldRestore = checkout.value.target
+        ? restored?.orderType === checkout.value.target
+        : !restored?.orderType.startsWith('partner_')
+      if (restored && shouldRestore) {
         paymentState.value = restored
         paymentPhase.value = 'paying'
         const restoredMethod = normalizeVisibleMethod(restored.paymentType)
@@ -1203,6 +1261,9 @@ onMounted(async () => {
     await resumeWechatPaymentFromQuery()
     // balance_disabled → the tabs watcher above moves activeTab to the subscription tab (when enabled).
     // Handle renewal navigation: ?tab=subscription&group=123 (ignored when subscriptions are disabled)
+    if (route.query.tab === 'bank' && tabs.value.some(tab => tab.key === 'bank')) {
+      activeTab.value = 'bank'
+    }
     if (route.query.tab === 'subscription' && subscriptionEnabled.value) {
       activeTab.value = 'subscription'
       if (route.query.group) {

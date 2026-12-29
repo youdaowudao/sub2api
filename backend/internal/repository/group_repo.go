@@ -291,11 +291,17 @@ func (r *groupRepository) GetByID(ctx context.Context, id int64) (*service.Group
 
 func (r *groupRepository) GetByIDLite(ctx context.Context, id int64) (*service.Group, error) {
 	// AccountCount is intentionally not loaded here; use GetByID when needed.
-	m, err := withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.IDEQ(id))).Only(ctx)
+	m, err := withPartnerOffer(ctx, withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.IDEQ(id)))).Only(ctx)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrGroupNotFound, nil)
 	}
-	out := groupEntityToService(m)
+	out, err := customerPartnerGroup(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return nil, service.ErrGroupNotAllowed
+	}
 	captureVideoQuoteGroup(ctx, m, out)
 	return out, nil
 }
@@ -757,15 +763,32 @@ func groupListOrder(params pagination.PaginationParams) []func(*entsql.Selector)
 	return []func(*entsql.Selector){dbent.Asc(field), dbent.Asc(tieField)}
 }
 
+func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, error) {
+	return r.listActive(ctx, 0)
+}
+
+// The assistant response contains only the selected ID, name and platform.
+// Spend the existing account-count query on customer pricing instead. Never
+// apply a main-site override to a partner's customer offer.
+func (r *groupRepository) ListActiveForAssistant(ctx context.Context, customerID int64) ([]service.Group, error) {
+	return r.listActive(ctx, customerID)
+}
+
 func (r *groupRepository) ListActiveForPlaza(ctx context.Context) ([]service.Group, error) {
-	groups, err := withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.StatusEQ(service.StatusActive)).Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID))).All(ctx)
+	groups, err := withPartnerOffer(ctx, withVideoQuoteGroup(ctx, r.client.Group.Query().Where(group.StatusEQ(service.StatusActive)).Order(dbent.Asc(group.FieldSortOrder), dbent.Asc(group.FieldID)))).All(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	outGroups := make([]service.Group, 0, len(groups))
 	for i := range groups {
-		g := groupEntityToService(groups[i])
+		g, err := customerPartnerGroup(ctx, groups[i])
+		if err != nil {
+			return nil, err
+		}
+		if g == nil {
+			continue
+		}
 		captureVideoQuoteGroup(ctx, groups[i], g)
 		outGroups = append(outGroups, *g)
 	}
@@ -773,10 +796,26 @@ func (r *groupRepository) ListActiveForPlaza(ctx context.Context) ([]service.Gro
 	return outGroups, nil
 }
 
-func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, error) {
+func (r *groupRepository) listActive(ctx context.Context, customerID int64) ([]service.Group, error) {
 	outGroups, err := r.ListActiveForPlaza(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if service.PartnerSiteID(ctx) > 0 || len(outGroups) == 0 {
+		return outGroups, nil
+	}
+	if customerID > 0 {
+		prices := &userGroupRateRepository{sql: r.sql}
+		rates, err := prices.GetByUserID(ctx, customerID)
+		if err != nil {
+			return nil, fmt.Errorf("read binding rates: %w", err)
+		}
+		for i := range outGroups {
+			if rate, present := rates[outGroups[i].ID]; present {
+				outGroups[i].RateMultiplier = rate
+			}
+		}
+		return outGroups, nil
 	}
 	groupIDs := make([]int64, 0, len(outGroups))
 	for i := range outGroups {

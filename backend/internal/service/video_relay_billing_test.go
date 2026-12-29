@@ -76,7 +76,7 @@ func TestVideoRelayInvalidatesBalanceAndWindowWithoutApplyingAnotherDebit(t *tes
 	require.Zero(t, cache.windowWrites)
 }
 
-func TestVideoRelayZeroHoldKeepsCustomerCaches(t *testing.T) {
+func videoRelayCacheFixture() (*videoRelayBillingCacheFixture, *videoRelayBillingKeysFixture, *VideoRelayService, *VideoRelayTask) {
 	const userID, keyID = int64(5), int64(7)
 	cache := &videoRelayBillingCacheFixture{
 		balances: map[int64]float64{userID: 10},
@@ -88,6 +88,12 @@ func TestVideoRelayZeroHoldKeepsCustomerCaches(t *testing.T) {
 		billingCacheService: &BillingCacheService{cache: cache},
 	}, keys)
 	task := &VideoRelayTask{UserID: userID, APIKeyID: keyID, HoldAmount: 0, TotalCost: 3}
+	return cache, userKeys, svc, task
+}
+
+func TestVideoRelayZeroHoldKeepsCustomerCaches(t *testing.T) {
+	cache, userKeys, svc, task := videoRelayCacheFixture()
+	userID, keyID := task.UserID, task.APIKeyID
 	for _, charged := range []bool{false, true} {
 		svc.invalidateFunds(context.Background(), task, charged)
 		require.Equal(t, float64(10), cache.balances[userID], "zero amount must leave the actual cached wallet intact")
@@ -103,10 +109,12 @@ func TestVideoRelayZeroHoldKeepsCustomerCaches(t *testing.T) {
 
 type videoRelayBillingKeysFixture struct {
 	APIKeyRepository
-	reads int
+	reads  int
+	lastID int64
 }
 
-func (r *videoRelayBillingKeysFixture) ListKeysByUserID(context.Context, int64) ([]string, error) {
+func (r *videoRelayBillingKeysFixture) ListKeysByUserID(_ context.Context, id int64) ([]string, error) {
 	r.reads++
+	r.lastID = id
 	return nil, nil
 }

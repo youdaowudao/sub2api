@@ -206,6 +206,13 @@ func (m *mockUserRepo) DeductBalance(ctx context.Context, id int64, amount float
 }
 
 func (m *mockUserRepo) DeductAvailableBalance(ctx context.Context, id int64, amount float64) (float64, error) {
+	return m.DeductRefundBalance(ctx, id, amount, true)
+}
+
+func (m *mockUserRepo) DeductRefundBalance(ctx context.Context, id int64, amount float64, allowPartial bool) (float64, error) {
+	if !allowPartial && m.getByIDUser != nil && m.getByIDUser.Balance < amount {
+		return 0, nil
+	}
 	if m.deductAvailableBalanceFn != nil {
 		return m.deductAvailableBalanceFn(ctx, id, amount)
 	}

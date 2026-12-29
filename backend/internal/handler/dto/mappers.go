@@ -18,6 +18,10 @@ func UserFromServiceShallow(u *service.User) *User {
 		Email:                      u.Email,
 		Username:                   u.Username,
 		Role:                       u.Role,
+		EnterpriseID:               u.EnterpriseID,
+		CompanyDisabled:            u.CompanyDisabled,
+		OwnerAPIDisabled:           u.OwnerAPIDisabled,
+		EnterpriseRole:             u.EnterpriseRole,
 		Balance:                    u.Balance,
 		FrozenBalance:              u.FrozenBalance,
 		Concurrency:                u.Concurrency,
@@ -41,6 +45,9 @@ func UserFromService(u *service.User) *User {
 		return nil
 	}
 	out := UserFromServiceShallow(u)
+	out.EnterpriseName = u.EnterpriseName
+	out.EnterpriseShortName = u.EnterpriseShortName
+	out.EnterpriseDaily = u.EnterpriseDaily
 	if len(u.APIKeys) > 0 {
 		out.APIKeys = make([]APIKey, 0, len(u.APIKeys))
 		for i := range u.APIKeys {
@@ -69,11 +76,13 @@ func UserFromServiceAdmin(u *service.User) *AdminUser {
 		return nil
 	}
 	return &AdminUser{
-		User:                 *base,
-		Notes:                u.Notes,
-		LastUsedAt:           u.LastUsedAt,
-		GroupRates:           u.GroupRates,
-		RestrictPublicGroups: u.RestrictPublicGroups,
+		CompanyInfo:           u.CompanyInfo,
+		EnterpriseGroupAccess: u.EnterpriseKeyAccess,
+		User:                  *base,
+		Notes:                 u.Notes,
+		LastUsedAt:            u.LastUsedAt,
+		GroupRates:            u.GroupRates,
+		RestrictPublicGroups:  u.RestrictPublicGroups,
 	}
 }
 
@@ -82,6 +91,7 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		return nil
 	}
 	out := &APIKey{
+		AssistantApp:       k.AssistantApp,
 		ID:                 k.ID,
 		UserID:             k.UserID,
 		Key:                k.Key,
@@ -658,6 +668,9 @@ func RedeemCodeFromService(rc *service.RedeemCode) *RedeemCode {
 		return nil
 	}
 	out := redeemCodeFromServiceBase(rc)
+	if rc.Type == service.RedeemTypePartnerCredit {
+		out.Type = service.RedeemTypeBalance
+	}
 	return &out
 }
 
@@ -859,7 +872,7 @@ func adminUpstreamReasoningEffort(l *service.UsageLog) *string {
 		return nil
 	}
 	requested := userFacingReasoningEffort(l)
-	if requested != nil && service.NormalizeMaxReasoningEffort(*requested) == service.NormalizeMaxReasoningEffort(forwarded) {
+	if requested != nil && service.ReasoningEffortValuesEqual(*requested, forwarded) {
 		return nil
 	}
 	return &forwarded

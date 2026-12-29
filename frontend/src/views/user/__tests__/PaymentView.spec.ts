@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { flushPromises, mount, shallowMount } from '@vue/test-utils'
+import EnterpriseBankTransfer from '@/features/enterprise/EnterpriseBankTransfer.vue'
+import UButton from '@/features/enterprise/ui/UButton.vue'
 import PaymentView from '../PaymentView.vue'
+import { purchaseWallet } from '@/components/payment/paymentFlow'
 import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 import { formatPaymentAmount } from '@/components/payment/currency'
 import AmountInput from '@/components/payment/AmountInput.vue'
@@ -18,11 +21,93 @@ describe('PaymentView recharge and existing payment states', () => {
     getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoFixture())
     createOrder.mockReset(); routerReplace.mockReset(); routerPush.mockReset()
   })
-  afterEach(() => { wrapper?.unmount(); wrapper = undefined; appStoreState.setPublicSettings(undefined) })
+  afterEach(() => { wrapper?.unmount(); wrapper = undefined; appStoreState.setPublicSettings(undefined); companyUser.role = undefined })
   function create() {
     wrapper = shallowMount(PaymentView, { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Teleport: true, Transition: false } } })
     return wrapper
   }
+  it.each([
+    { rate: 80, paid: 12500, extra: 2500, role: 'owner' },
+    { rate: 90, paid: 11111.11, extra: 1111.11, role: 'admin' },
+    { rate: 100, paid: 10000, extra: 0, role: 'member' },
+  ] as const)('uses the site rate in the bank tab for $role at $rate%', async ({ rate, paid, extra, role }) => {
+    companyUser.role = role
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ enterprise_billing: { bank_credit_percent: rate, invoice_fee_percent: 7 } }))
+    const view = create()
+    await flushPromises()
+    expect(view.find('[data-tour="recharge-amount"]').exists()).toBe(true)
+    const tabs = view.get('[data-tour="recharge-tabs"]').findAll('button')
+    expect(tabs[1].text()).toBe('enterprise.transfer')
+    await tabs[1].trigger('click')
+    const panel = view.getComponent(EnterpriseBankTransfer)
+    const rendered = mount(EnterpriseBankTransfer, {
+      props: panel.props(),
+      global: { stubs: { RouterLink: { props: ['to'], template: '<a><slot /></a>' } } },
+    })
+    expect(translate).toHaveBeenCalledWith('enterprise.bankTransferExample', expect.objectContaining({
+      credit: formatPaymentAmount(10000, 'CNY', 'zh-CN'), paid: formatPaymentAmount(paid, 'CNY', 'zh-CN'),
+      extra: formatPaymentAmount(extra, 'CNY', 'zh-CN'),
+    }))
+    expect(rendered.text().includes('enterprise.bankTransferExtra')).toBe(extra > 0)
+    expect(rendered.text().includes('enterprise.applyInvoice')).toBe(role !== 'member')
+    if (role !== 'member') {
+      expect(rendered.getComponent(UButton).props('to')).toEqual({ path: '/enterprise', query: { tab: 'finance', invoice: 'apply' } })
+    }
+    expect(getCheckoutInfo).toHaveBeenCalledTimes(1)
+    expect(createOrder).not.toHaveBeenCalled()
+    rendered.unmount()
+  })
+
+  it('keeps a company owner’s site stock purchase separate from the company bank tab', async () => {
+    companyUser.role = 'owner'
+    routeState.query = { target: 'partner_stock' }
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ target: 'partner_stock', enterprise_billing: { bank_credit_percent: 80, invoice_fee_percent: 6 } }))
+    const view = create()
+    await flushPromises()
+    expect(view.text()).toContain('partner.online.partner_stock')
+    expect(view.text()).not.toContain('enterprise.transfer')
+    expect(view.findComponent(EnterpriseBankTransfer).exists()).toBe(false)
+  })
+  it('displays the collection fee as a single deduction and keeps stock separate', async () => {
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ target: 'partner_customer', recharge_fee_rate: 1.6 }))
+    create()
+    await flushPromises()
+    const vm = wrapper!.vm as unknown as { amount: number; creditedAmount: number; totalAmount: number; feeAmount: number }
+    vm.amount = 100
+    await flushPromises()
+    expect(vm.totalAmount).toBe(100)
+    expect(vm.creditedAmount).toBe(98.4)
+    expect(vm.feeAmount).toBe(1.6)
+    vm.amount = 8.75
+    await flushPromises()
+    expect(vm.creditedAmount).toBe(8.61)
+    expect(vm.feeAmount).toBe(0.14)
+    vm.amount = 100
+    await flushPromises()
+    expect(wrapper!.text()).toContain('partner.online.partner_customer')
+    expect(wrapper!.text()).toContain('98.40')
+    wrapper!.unmount()
+    routeState.query = { target: 'partner_stock' }
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ target: 'partner_stock' }))
+    create()
+    await flushPromises()
+    expect(getCheckoutInfo).toHaveBeenLastCalledWith('partner_stock')
+    expect(wrapper!.text()).toContain('partner.online.partner_stock')
+    const owner = wrapper!.vm as unknown as typeof vm
+    owner.amount = 100
+    await flushPromises()
+    expect(owner.creditedAmount).toBe(100)
+    expect(owner.totalAmount).toBe(100)
+    const originalKey = purchaseWallet(routeState.query)
+    routeState.query = {}
+    expect(purchaseWallet(routeState.query)).not.toBe(originalKey)
+    wrapper!.unmount()
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture())
+    create()
+    await flushPromises()
+    expect(getCheckoutInfo.mock.calls.at(-1)).toEqual([])
+    expect(wrapper!.text()).not.toContain('partner.online.partner_stock')
+  })
   it('stays loading until checkout resolves, then exposes all three normal recharge targets', async () => {
     let done!: (value: ReturnType<typeof checkoutInfoFixture>) => void
     getCheckoutInfo.mockReturnValue(new Promise(resolve => { done = resolve }))
@@ -65,9 +150,11 @@ describe('PaymentView recharge and existing payment states', () => {
     expect(wrapper!.findAllComponents(SubscriptionPlanCard)).toHaveLength(0)
     expect(createOrder).not.toHaveBeenCalled()
   })
-  it('renders the restored unpaid order without changing the recovery snapshot', async () => {
+  it.each([undefined, 'member'] as const)('restores the unpaid order for %s even after new top-ups are disabled', async role => {
+    companyUser.role = role
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ balance_disabled: true }))
     const snapshot = { orderId: 901, amount: 10, qrCode: 'isolated-test-qr', expiresAt: '2099-01-01T00:10:00Z', paymentType: 'wxpay', payUrl: '', outTradeNo: 'guide-fixture', clientSecret: '', intentId: '', currency: 'CNY', countryCode: '', paymentEnv: '', payAmount: 10, orderType: 'balance', paymentMode: 'qr', resumeToken: '', createdAt: Date.now() }
-    const original = JSON.stringify(snapshot)
+    const original = JSON.stringify({ ...snapshot, userId: 7 })
     window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, original)
     create(); await flushPromises(); await flushPromises()
     expect(wrapper!.getComponent(PaymentStatusPanel).props('orderId')).toBe(snapshot.orderId)
@@ -87,6 +174,7 @@ const routerPush = vi.hoisted(() => vi.fn())
 const routerResolve = vi.hoisted(() => vi.fn(() => ({ href: '/payment/stripe?mock=1' })))
 const createOrder = vi.hoisted(() => vi.fn())
 const refreshUser = vi.hoisted(() => vi.fn())
+const companyUser = vi.hoisted(() => ({ role: undefined as 'owner' | 'admin' | 'member' | undefined }))
 const fetchActiveSubscriptions = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 const showError = vi.hoisted(() => vi.fn())
 const showInfo = vi.hoisted(() => vi.fn())
@@ -118,16 +206,24 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
+      locale: { value: 'zh-CN' },
       t: translate,
     }),
   }
 })
 
+vi.mock('@/composables/useClipboard', () => ({
+  useClipboard: () => ({ copyToClipboard: vi.fn() }),
+}))
+
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     user: {
+      id: 7,
       username: 'demo-user',
       balance: 0,
+      enterprise_id: companyUser.role ? 1 : undefined,
+      enterprise_role: companyUser.role,
     },
     refreshUser,
   }),

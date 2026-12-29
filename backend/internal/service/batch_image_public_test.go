@@ -46,6 +46,60 @@ func TestBatchImagePublicService_SelectAccountPriority(t *testing.T) {
 func TestBatchImagePublicService_Submit(t *testing.T) {
 	ctx := context.Background()
 
+	t.Run("full batch fits the persisted unit price", func(t *testing.T) {
+		svc, repo, _, _, _ := newTestBatchImagePublicService(true)
+		groupID := int64(7)
+		price := 0.01
+		svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{
+			groupID: {ID: groupID, Platform: PlatformGemini, AllowBatchImageGeneration: true, ImagePrice1K: &price,
+				RateMultiplier: 1.0001, BatchImageDiscountMultiplier: 0.5, BatchImageHoldMultiplier: 0.5},
+		}}
+		account := testBatchImageAccount(101, AccountTypeAPIKey)
+		rate := 1.0001
+		account.RateMultiplier = &rate
+		req := validBatchImageSubmitRequest()
+		req.ImageSize = "1K"
+		req.Items = make([]BatchImageSubmitItem, 200)
+		quote, err := svc.resolvePricingSnapshot(ctx, BatchImageOwner{UserID: 11, GroupID: &groupID}, req, BatchImageProviderGeminiAPI, &account)
+		require.NoError(t, err)
+		require.Equal(t, 0.0050010001, quote.BillableUnitPrice)
+		require.Equal(t, 1.00020002, quote.HoldAmount)
+		job := testSettlingBatchImageJob("imgbatch_precision")
+		job.ItemCount, job.SuccessCount, job.FailCount = 200, 200, 0
+		job.BillableUnitPrice, job.HoldAmount, job.PricingSnapshotVersion = quote.BillableUnitPrice, &quote.HoldAmount, 2
+		repo.jobs[job.BatchID] = job
+		settle := &BatchImageSettlementService{Repo: repo, BillingRepo: svc.BillingRepo, Pricing: svc.Pricing}
+		result, err := settle.Settle(ctx, job.BatchID)
+		require.NoError(t, err)
+		require.Equal(t, quote.HoldAmount, result.ActualCost)
+	})
+
+	t.Run("company price and accepted order survive client disconnect", func(t *testing.T) {
+		svc, repo, queue, provider, _ := newTestBatchImagePublicService(true)
+		groupID := int64(7)
+		svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{
+			groupID: {ID: groupID, Platform: PlatformGemini, AllowBatchImageGeneration: true, RateMultiplier: 2, BatchImageDiscountMultiplier: 0.5, BatchImageHoldMultiplier: 0.6},
+		}}
+		rates := &enterpriseRateFixture{}
+		svc.UserGroupRateRepo = rates
+		actor := &User{ID: 11, EnterpriseID: 8, EnterpriseRole: EnterpriseAdmin, Concurrency: 3}
+		requestCtx, cancel := context.WithCancel(WithEnterpriseGatewayUser(ctx, actor))
+		defer cancel()
+		provider.afterSubmit = cancel
+		owner := BatchImageOwner{UserID: 11, APIKeyID: 22, GroupID: &groupID}
+		got, err := svc.Submit(requestCtx, owner, validBatchImageSubmitRequest(), "once")
+		require.NoError(t, err)
+		require.Equal(t, []int64{8}, rates.users)
+		require.Equal(t, int64(8), repo.jobs[got.ID].PayerID)
+		require.Equal(t, 0.15, got.HoldAmount)
+		require.Equal(t, []string{got.ID}, queue.enqueued)
+		require.Equal(t, BatchImageJobStatusSubmitted, repo.jobs[got.ID].Status)
+		again, err := svc.Submit(WithEnterpriseGatewayUser(ctx, actor), owner, validBatchImageSubmitRequest(), "once")
+		require.NoError(t, err)
+		require.Equal(t, got.ID, again.ID)
+		require.Len(t, provider.submits, 1)
+	})
+
 	t.Run("rejects when disabled", func(t *testing.T) {
 		svc, _, _, _, _ := newTestBatchImagePublicService(false)
 		_, err := svc.Submit(ctx, testBatchImageOwner(), validBatchImageSubmitRequest(), "")
@@ -82,7 +136,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		require.Equal(t, "files/gemini_api/output", batchImageDerefString(job.ProviderOutputRef))
 		require.NotNil(t, job.AccountID)
 		require.Equal(t, int64(101), *job.AccountID)
-		require.Equal(t, 1, job.PricingSnapshotVersion)
+		require.Equal(t, 2, job.PricingSnapshotVersion)
 		require.InDelta(t, 0.25, job.BaseUnitPrice, 1e-12)
 		require.InDelta(t, 1.0, job.GroupRateMultiplier, 1e-12)
 		require.InDelta(t, 1.0, job.AccountRateMultiplier, 1e-12)
@@ -346,12 +400,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		require.Empty(t, gemini.submits)
 		require.Len(t, billing.reserves, 1)
 		require.Empty(t, billing.releases)
-		require.Len(t, repo.jobs, 1)
-		for _, job := range repo.jobs {
-			require.Equal(t, BatchImageJobStatusFailed, job.Status)
-			require.Equal(t, "INSUFFICIENT_BALANCE", batchImageDerefString(job.LastErrorCode))
-			require.NotNil(t, job.UserDeletedAt)
-		}
+		require.Empty(t, repo.jobs)
 	})
 
 	t.Run("provider failure marks failed and does not enqueue", func(t *testing.T) {
@@ -374,7 +423,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		}
 	})
 
-	t.Run("provider failure with release failure enqueues billing retry", func(t *testing.T) {
+	t.Run("provider failure with release failure leaves the job recoverable", func(t *testing.T) {
 		svc, repo, queue, gemini, _ := newTestBatchImagePublicService(true)
 		gemini.submitErr = errors.New("projects/secret-provider-job failed")
 		billing := svc.BillingRepo.(*fakeBatchImageBillingRepo)
@@ -386,19 +435,23 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		require.Len(t, billing.releases, 1)
 		require.Len(t, repo.jobs, 1)
 		for _, job := range repo.jobs {
-			require.Equal(t, BatchImageJobStatusFailed, job.Status)
-			require.Equal(t, "BILLING_RELEASE_FAILED", batchImageDerefString(job.LastErrorCode))
-			require.Equal(t, []string{job.BatchID}, queue.enqueued)
+			require.Equal(t, BatchImageJobStatusUploading, job.Status)
+			require.Empty(t, queue.enqueued)
 		}
 	})
 
-	t.Run("queue failure is recorded after provider submit", func(t *testing.T) {
-		svc, repo, queue, _, _ := newTestBatchImagePublicService(true)
+	t.Run("accepted batch recovers after queue failure", func(t *testing.T) {
+		svc, repo, queue, provider, _ := newTestBatchImagePublicService(true)
 		queue.err = errors.New("redis unavailable")
 		billing := svc.BillingRepo.(*fakeBatchImageBillingRepo)
 
-		_, err := svc.Submit(ctx, testBatchImageOwner(), validBatchImageSubmitRequest(), "")
-		require.ErrorIs(t, err, ErrBatchImageQueueFailed)
+		got, err := svc.Submit(ctx, testBatchImageOwner(), validBatchImageSubmitRequest(), "recover")
+		require.NoError(t, err)
+		require.Equal(t, "queued", got.Status)
+		retry, err := svc.Submit(ctx, testBatchImageOwner(), validBatchImageSubmitRequest(), "recover")
+		require.NoError(t, err)
+		require.Equal(t, got.ID, retry.ID)
+		require.Len(t, provider.submits, 1)
 		require.Len(t, billing.reserves, 1)
 		require.Empty(t, billing.releases)
 		require.Len(t, repo.jobs, 1)
@@ -407,6 +460,19 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 			require.Equal(t, "QUEUE_FAILED", batchImageDerefString(job.LastErrorCode))
 			require.Contains(t, repo.events[job.BatchID], "queue_failed")
 		}
+		recovery := &BatchImageBillingRecoveryService{Repo: repo, Billing: billing, Queue: queue}
+		_, err = recovery.ReleaseStaleUnsubmittedOnce(ctx)
+		require.Error(t, err)
+		require.Equal(t, "QUEUE_FAILED", batchImageDerefString(repo.jobs[got.ID].LastErrorCode))
+		queue.err = nil
+		_, err = recovery.ReleaseStaleUnsubmittedOnce(ctx)
+		require.NoError(t, err)
+		require.Equal(t, []string{got.ID}, queue.enqueued)
+		require.Nil(t, repo.jobs[got.ID].LastErrorCode)
+		queue.err = errors.New("second scan must skip recovered jobs")
+		_, err = recovery.ReleaseStaleUnsubmittedOnce(ctx)
+		require.NoError(t, err)
+		require.Empty(t, billing.releases)
 	})
 
 	t.Run("idempotency returns same batch without provider resubmit", func(t *testing.T) {
@@ -584,6 +650,17 @@ func TestBatchImagePublicService_ListModels(t *testing.T) {
 
 func TestBatchImagePublicService_StatusItemsAndCancel(t *testing.T) {
 	ctx := context.Background()
+
+	t.Run("cancel legacy free batch", func(t *testing.T) {
+		svc, repo, _, _, _ := newTestBatchImagePublicService(true)
+		owner := testBatchImageOwner()
+		job := &BatchImageJob{BatchID: "imgbatch_free", UserID: owner.UserID, APIKeyID: &owner.APIKeyID, Status: BatchImageJobStatusUploading}
+		repo.jobs[job.BatchID] = job
+		got, err := svc.Cancel(ctx, owner, job.BatchID)
+		require.NoError(t, err)
+		require.Equal(t, "cancelled", got.Status)
+		require.Equal(t, BatchImageJobStatusCancelled, job.Status)
+	})
 
 	t.Run("status is owner scoped and maps public status", func(t *testing.T) {
 		svc, repo, _, _, _ := newTestBatchImagePublicService(true)

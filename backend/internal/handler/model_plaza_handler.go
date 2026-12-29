@@ -66,6 +66,7 @@ type modelPlazaTimePricing struct {
 // modelPlazaModel 广场模型条目：实收口径展示定价（白名单形态）+ 官方参考价。
 type modelPlazaModel struct {
 	Name                string                         `json:"name"`
+	Endpoint            string                         `json:"endpoint,omitempty"`
 	OfficialComparisons []service.VideoOfficialOffer   `json:"official_comparisons,omitempty"`
 	OfficialContexts    []service.VideoOfficialContext `json:"official_contexts,omitempty"`
 	Video               *service.VideoModelSpec        `json:"video,omitempty"`
@@ -104,6 +105,7 @@ type modelPlazaGroup struct {
 	// 分组是否启用长上下文阶梯计费；关闭时模型实付列只展示最低档/基础价。
 	LongContextPricingEnabled bool              `json:"long_context_pricing_enabled"`
 	Models                    []modelPlazaModel `json:"models"`
+	CatalogUnavailable        bool              `json:"catalog_unavailable,omitempty"`
 	VideoCatalog              string            `json:"video_catalog,omitempty"`
 }
 
@@ -133,12 +135,18 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	}
 
 	// allowedGroups == nil 表示匿名；登录用户恒为非 nil（可能为空集合）。
-	var allowedGroups map[int64]struct{}
-	var restrictPublicGroups bool
+	var visibility service.GroupVisibility
 	var userRates map[int64]float64
 	var err error
-	if authed {
-		allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
+	if authed && subject.EnterpriseID > 0 && subject.EnterpriseID != subject.UserID {
+		visibility.Allowed, userRates, err = h.apiKeyService.MemberGroupPrices(c.Request.Context(), subject.UserID, subject.EnterpriseID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		visibility.Restricted = true
+	} else if authed {
+		visibility, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
 		if err != nil {
 			// 可见性数据拿不到时不能静默降级成匿名视图（会错漏专属分组），直接报错。
 			response.ErrorFrom(c, err)
@@ -152,8 +160,12 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		}
 	}
 
-	visible, err := h.plazaService.ListGroupsForViewer(c.Request.Context(), func(groupID int64, exclusive bool) bool {
-		return plazaGroupVisible(groupID, exclusive, allowedGroups, restrictPublicGroups)
+	visible, err := h.plazaService.ListGroupsForViewer(c.Request.Context(), func(group *service.Group) bool {
+		if authed && subject.EnterpriseID != 0 && group.IsSubscriptionType() {
+			_, active := visibility.Subscriptions[group.ID]
+			return active
+		}
+		return plazaGroupVisible(group.ID, group.IsExclusive, visibility.Allowed, visibility.Restricted)
 	}, userRates)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -206,6 +218,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		m := &g.Models[i]
 		models = append(models, modelPlazaModel{
 			Name:                m.Name,
+			Endpoint:            m.Endpoint,
 			Video:               m.Video,
 			OfficialComparisons: m.OfficialComparisons, OfficialContexts: m.OfficialContexts,
 			Platform:         m.Platform,
@@ -237,6 +250,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
 		Models:                    models,
 		VideoCatalog:              g.VideoCatalog,
+		CatalogUnavailable:        g.CatalogUnavailable,
 	}
 	if rate, ok := userRates[g.ID]; ok {
 		dto.UserRateMultiplier = &rate

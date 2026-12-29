@@ -1,20 +1,24 @@
 <template>
-  <section data-testid="profile-overview-hero" class="card idc">
+  <section data-testid="profile-overview-hero" class="card idc" :style="!showBalance ? { gridTemplateColumns: 'minmax(0,1fr)' } : undefined">
     <div class="id-l">
       <button :title="t('profile.redesign.changeAvatar')" type="button" class="av-lg av-btn" @click="avatarOpen = true"><img :src="avatarUrl" :alt="displayName" /></button>
       <div class="min-w-0">
-        <div class="id-name"><h2>{{ displayName }}</h2><span class="chip" :class="{ 'role-admin': user?.role === 'admin' }">{{ user?.role === 'admin' ? t('profile.administrator') : t('profile.user') }}</span><span class="chip" :class="user?.status === 'active' ? 'chip-ok' : 'chip-bad text-red-600'">{{ user?.status === 'active' ? t('common.active') : t('common.disabled') }}</span></div>
+        <div class="id-name"><h2>{{ displayName }}</h2><span class="chip">{{ t(user?.enterprise_id ? 'enterprise.business' : 'enterprise.personal') }}</span><span v-if="user?.role === 'admin'" class="chip" :class="{ 'role-admin': user?.role === 'admin' }">{{ user?.role === 'admin' ? t('profile.administrator') : t('profile.user') }}</span><span class="chip" :class="user?.status === 'active' ? 'chip-ok' : 'chip-bad text-red-600'">{{ user?.status === 'active' ? t('common.active') : t('common.disabled') }}</span></div>
         <div class="id-mail">{{ primaryEmailDisplay }}</div>
         <div v-if="sourceHints.length" class="id-hints"><span v-for="hint in sourceHints" :key="hint.key" class="chip"><Icon name="link" size="xs" />{{ hint.text }}</span></div>
       </div>
     </div>
-    <div class="bal" data-testid="profile-overview-metric-balance">
-      <div class="bal-l"><span class="bal-ic"><Icon name="creditCard" size="sm" /></span>{{ t('profile.accountBalance') }}</div>
+    <div v-if="showBalance" class="bal" data-testid="profile-overview-metric-balance">
+      <div class="bal-l"><span class="bal-ic"><Icon name="creditCard" size="sm" /></span>{{ t(user?.enterprise_role === 'owner' ? 'enterprise.balance' : 'profile.accountBalance') }}</div>
       <div class="bal-amt big num"><small>¥</small>{{ formatBalance(user?.balance || 0) }}</div>
       <div class="hero-acts"><router-link v-if="canRecharge" class="btn btn-primary btn-sm" to="/purchase">{{ t('dashboard.quickStart.step2') }}</router-link><slot name="balance-actions" /></div>
     </div>
-    <div class="id-facts">
-      <div class="fact" data-testid="profile-overview-metric-concurrency"><span>{{ t('profile.concurrencyLimit') }}</span><b>{{ user?.concurrency || 0 }}</b></div>
+    <div v-else-if="showOrders" class="hero-acts flex-wrap">
+      <router-link v-if="canRecharge" class="btn btn-primary btn-sm" to="/purchase">{{ t('dashboard.quickStart.step2') }}</router-link>
+      <router-link class="btn btn-secondary btn-sm" to="/orders">{{ t('nav.myOrders') }}</router-link>
+    </div>
+    <div class="id-facts" :class="{ 'enterprise-facts': user?.enterprise_id }">
+      <div v-if="!user?.enterprise_id" class="fact" data-testid="profile-overview-metric-concurrency"><span>{{ t('profile.concurrencyLimit') }}</span><b>{{ user?.concurrency || 0 }}</b></div>
       <div class="fact" data-testid="profile-overview-metric-member-since"><span>{{ t('profile.memberSince') }}</span><b class="num">{{ memberSinceLabel }}<small v-if="memberDays !== null">{{ t('profile.redesign.joinedDays', { days: memberDays }) }}</small></b></div>
       <div v-if="contactInfo" class="fact"><span>{{ t('common.contactSupport') }}</span><b>{{ contactInfo }}<button class="copy" type="button" @click="copyToClipboard(contactInfo)">{{ t('common.copy') }}</button></b></div>
     </div>
@@ -36,6 +40,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useClipboard } from '@/composables/useClipboard'
 import { canRechargeBalance } from '@/utils/balanceRecharge'
 import { isEmailBound } from '@/utils/profileEmailBound'
@@ -75,8 +80,11 @@ const { t } = useI18n()
 const avatarUrl = computed(() => resolveAvatar(props.user))
 const avatarOpen = ref(false)
 const appStore = useAppStore()
-const canRecharge = computed(() => canRechargeBalance(appStore.cachedPublicSettings))
+const auth = useAuthStore()
+const showOrders = computed(() => !auth.isSimpleMode && appStore.cachedPublicSettings?.payment_enabled === true)
+const canRecharge = computed(() => (!props.user?.enterprise_id || !auth.isSimpleMode) && canRechargeBalance(appStore.cachedPublicSettings))
 const { copyToClipboard } = useClipboard()
+const showBalance = computed(() => !props.user?.enterprise_role || props.user.enterprise_role === 'owner')
 const displayName = computed(() => props.user?.username?.trim() || props.user?.email?.trim() || t('profile.user'))
 const primaryEmailDisplay = computed(() => {
   const email = props.user?.email?.trim() || ''

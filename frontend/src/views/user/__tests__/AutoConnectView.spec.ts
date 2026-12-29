@@ -4,6 +4,8 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { enterAutoConnect, readRequest, type ConnectRequest } from '@/features/brand/autoConnectRequest'
 import { handoff } from '@/features/brand/autoConnect'
 import { clearAutoConnect, handleAutoConnectAuthFailure, trackAutoConnect, useAutoConnectLoginBridge } from '@/features/brand/autoConnectSession'
+import { keysAPI } from '@/api/keys'
+import { launchIntent, requestMatchesSite, startBatch } from '@/features/brand/toolIntent'
 import AutoConnectView from '../AutoConnectView.vue'
 
 const { list, create, groups, auth, router } = vi.hoisted(() => ({
@@ -11,9 +13,11 @@ const { list, create, groups, auth, router } = vi.hoisted(() => ({
   auth: { user: { id: 7, balance: 0 }, isAuthenticated: true, logoutVersion: 0, isLoggingOut: false },
   router: { currentRoute: { value: { hash: '' } }, replace: vi.fn() }
 }))
-vi.mock('@/api/keys', () => ({ keysAPI: { list, createWithIdempotency: create } }))
+vi.mock('@/api/keys', () => ({ keysAPI: { list, createWithIdempotency: create, getById: vi.fn() } }))
 vi.mock('@/api/groups', () => ({ userGroupsAPI: { getAutoConnectGroups: groups } }))
 vi.mock('@/api/auth', () => ({ getAuthToken: () => localStorage.getItem('auth_token') }))
+const publicSite = vi.hoisted(() => ({ cachedPublicSettings: {} as import('@/types').PublicSettings }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => publicSite }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('@/components/layout', () => ({ AuthLayout: { template: '<div><slot/></div>' } }))
 vi.mock('vue-router', () => ({ useRouter: () => router }))
@@ -23,12 +27,13 @@ enableAutoUnmount(afterEach)
 const origin = 'http://127.0.0.1:35701/'
 const group = (id: number, platform = 'openai') => ({ id, platform, status: 'active', name: 'group-' + id })
 const row = (group_id: number, extra = {}) => ({
-  id: group_id, group_id, user_id: 7, key: 'synthetic_fixture_' + group_id, status: 'active', expires_at: null,
+  id: group_id, group_id, group: group(group_id, group_id === 2 ? 'anthropic' : 'openai'), user_id: 7, key: 'synthetic_fixture_' + group_id, status: 'active', expires_at: null,
   name: 'key-' + group_id, created_at: '2026-01-01T00:00:00Z', ...extra
 })
 const ec = { name: 'ECDH', namedCurve: 'P-256' }
 let pair: CryptoKeyPair
 let request: ConnectRequest
+let baseline: ConnectRequest
 let rows: ReturnType<typeof row>[]
 const fragment = (changes = {}) => '#' + Buffer.from(JSON.stringify({ ...request, ...changes })).toString('base64url')
 const session = { accountId: 7, signal: new AbortController().signal, isCurrent: () => true }
@@ -42,9 +47,12 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
+  baseline ??= request
+  request = { ...baseline }
   vi.resetAllMocks()
   vi.stubGlobal('crypto', webcrypto)
   auth.isAuthenticated = true
+  publicSite.cachedPublicSettings = {} as import('@/types').PublicSettings
   sessionStorage.clear()
   localStorage.setItem('auth_token', 'test.' + btoa(JSON.stringify({ user_id: 7, sid: 'test' })) + '.test')
   rows = []
@@ -82,10 +90,10 @@ async function decrypt(url: string, stage = false) {
   const raw = await crypto.subtle.deriveBits({ name: 'ECDH', public: peer }, pair.privateKey, 256)
   const digest = await crypto.subtle.digest('SHA-256', Buffer.concat([Buffer.from(raw), Buffer.from(request.id)]))
   const key = await crypto.subtle.importKey('raw', digest, 'AES-GCM', false, ['decrypt'])
-  const additionalData = Buffer.from('usegoodai:1:35701:' + request.id + (stage ? ':login-required' : ''))
+  const additionalData = Buffer.from('usegoodai:' + request.v + ':35701:' + request.id + (stage ? ':login-required' : ''))
   const body = await crypto.subtle.decrypt({ name: 'AES-GCM', additionalData, iv: bytes.subarray(65, 77) }, key, bytes.subarray(77))
   const result = JSON.parse(Buffer.from(body).toString())
-  expect(result).toMatchObject({ id: request.id, port: 35701, v: 1 })
+  expect(result).toMatchObject({ id: request.id, port: 35701, v: request.v })
   return stage ? result.stage : result.items
 }
 
@@ -283,13 +291,16 @@ it.each([0, 20])('prioritizes actual quota exhaustion even when the key is still
   expect(list).toHaveBeenCalledOnce()
 })
 
-it('shares one lookup and creation when two apps select the same group', async () => {
+it('keeps the v1 envelope but assigns separate purposes for a dual-purpose group', async () => {
   groups.mockResolvedValueOnce({ codex: group(8), image: group(8), claude: null, antigravity: null })
+  create.mockImplementation(async (name, id, _operation, _opts, purpose) => ({
+    key: row(id, { name, id: purpose === 'image' ? 31 : 30, assistant_app: purpose, key: 'synthetic_fixture_' + purpose }), replayed: false
+  }))
   const items = await collect(['codex', 'image'])
   expect(items.map((item: { app: string }) => item.app)).toEqual(['codex', 'image'])
-  expect(items.map((item: { key: string }) => item.key)).toEqual([row(8).key, row(8).key])
-  expect(list).toHaveBeenCalledOnce()
-  expect(create).toHaveBeenCalledOnce()
+  expect(new Set(items.map((item: { key: string }) => item.key)).size).toBe(2)
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(create).toHaveBeenCalledTimes(2)
 })
 
 it('sends an encrypted login notice and restores the same batch through the bridge', async () => {
@@ -317,4 +328,132 @@ it('handles one current-session 401 and ignores superseded and duplicate respons
   await vi.waitFor(() => expect(replace).toHaveBeenCalledOnce())
   expect(await decrypt(replace.mock.calls[0][0], true)).toBe('LOGIN_REQUIRED')
   expect(enterAutoConnect('', '/login', false, true)).toEqual({ ...launch, bridge: true })
+})
+
+it('accepts a registered v2 site only on that site and keeps v1 out of customer sites', () => {
+  const site = { tool_site_id: '10', partner_customer: true } as import('@/types').PublicSettings
+  const v2 = readRequest(fragment({ v: 2, site_id: '10' }), origin)
+  expect(v2).not.toBeNull()
+  expect(requestMatchesSite(v2!.req, site)).toBe(true)
+  expect(requestMatchesSite(request, site)).toBe(false)
+  expect(requestMatchesSite(v2!.req, { ...site, tool_site_id: '11' })).toBe(false)
+  expect(readRequest(fragment({ site_id: '10' }), origin)).toBeNull()
+  expect(readRequest(fragment({ v: 2, site_id: '10', selected_key_id: '8' }), origin)).toBeNull()
+})
+
+it('v2 uses separate durable purposes even when a renamed image key is newer and only image is requested', async () => {
+  request = { ...request, v: 2, site_id: '10' }
+  groups.mockResolvedValue({ codex: group(8), image: group(8) })
+  rows = [
+    row(8, { id: 27, name: 'renamed', assistant_app: 'codex' }),
+    row(8, { id: 29, name: 'other', assistant_app: 'image', key: 'synthetic_fixture_image' })
+  ]
+  expect(await collect(['image'])).toEqual([expect.objectContaining({ app: 'image', name: 'other' })])
+  const items = await collect(['codex', 'image'])
+  expect(items.map((i: { name: string }) => i.name)).toEqual(['renamed', 'other'])
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('imports a selected DSH row on the registered main site and rechecks its category', async () => {
+  const original = row(8, { id: 27, group: { ...group(8), platform: 'openai', display_category: 'domestic' } })
+  const link = launchIntent('main', original as unknown as import('@/types').ApiKey, 'dsh')
+  expect(link).not.toContain(original.key)
+  const intent = new URL(link).searchParams.get('intent')!
+  request = { ...request, v: 2, site_id: 'main', selected_key_id: '27', apps: ['dsh'], intent }
+  const read = vi.mocked(keysAPI.getById)
+  read.mockResolvedValueOnce({ ...original, group: { ...original.group, display_category: 'openai' } } as unknown as import('@/types').ApiKey)
+  await expect(collect()).rejects.toThrow('SELECTION_CHANGED')
+  read.mockResolvedValueOnce(original as unknown as import('@/types').ApiKey)
+  expect(await collect()).toEqual([expect.objectContaining({ app: 'dsh', selected_key_id: '27' })])
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('v2 imports only the selected owner, row and app, even if a newer group key exists', async () => {
+  const original = row(8, { id: 27, group: group(8) })
+  const link = launchIntent('10', original as unknown as import('@/types').ApiKey, 'codex')
+  expect(link).not.toContain(original.key)
+  const intent = new URL(link).searchParams.get('intent')!
+  request = { ...request, v: 2, site_id: '10', selected_key_id: '27', intent }
+  const read = vi.mocked(keysAPI.getById)
+  read.mockResolvedValueOnce({ ...original, user_id: 8 } as unknown as import('@/types').ApiKey)
+  await expect(collect()).rejects.toThrow()
+  read.mockResolvedValueOnce({ ...original, id: 28 } as unknown as import('@/types').ApiKey)
+  await expect(collect()).rejects.toThrow()
+  read.mockResolvedValueOnce(original as unknown as import('@/types').ApiKey)
+  expect(await collect()).toEqual([expect.objectContaining({ app: 'codex', selected_key_id: '27', name: 'key-8' })])
+  await expect(collect()).rejects.toThrow()
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(groups).not.toHaveBeenCalled()
+  expect(list).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('v2 rejects a change of browser account or site before any group, list, or create call', async () => {
+  const original = row(8, { id: 27, group: group(8) })
+  const url = launchIntent('10', original as unknown as import('@/types').ApiKey, 'codex')
+  const intent = new URL(url).searchParams.get('intent')!
+  const exact = { ...request, v: 2 as const, site_id: '10', selected_key_id: '27', intent }
+  await expect(handoff({ ...exact, site_id: '11' }, session)).rejects.toThrow()
+  await expect(handoff(exact, { ...session, accountId: 9 })).rejects.toThrow()
+  await expect(handoff({ ...exact, apps: ['image'] }, session)).rejects.toThrow()
+  await expect(handoff({ ...exact, selected_key_id: '28' }, session)).rejects.toThrow()
+  expect(keysAPI.getById).not.toHaveBeenCalled()
+  expect(groups).not.toHaveBeenCalled()
+  expect(list).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('lets customers check the original group and row label before any authenticated row read', async () => {
+  publicSite.cachedPublicSettings = { tool_site_id: '10', partner_customer: true, site_name: 'Example A' } as import('@/types').PublicSettings
+  const selected = row(8, { name: 'Personal alias', group: group(8) })
+  const address = launchIntent('10', selected as unknown as import('@/types').ApiKey, 'codex')
+  const intent = new URL(address).searchParams.get('intent')
+  const launch = readRequest(fragment({ v: 2, site_id: '10', selected_key_id: '8', intent }), origin)
+  expect(launch).not.toBeNull()
+  const view = mount(AutoConnectView, { props: { launch } })
+  await flushPromises()
+  expect(view.text()).toContain('Personal alias')
+  expect(view.text()).toContain('group-8')
+  expect(view.text()).toContain('Example A')
+  expect(view.text()).not.toContain(selected.key)
+  expect(keysAPI.getById).not.toHaveBeenCalled()
+  expect(groups).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+  view.unmount()
+})
+
+it('stops the affected use when an offer is withdrawn between selection and key listing', async () => {
+  rows = [row(8, { group: null }), row(11)]
+  const output = await collect(['codex', 'image'])
+  expect(output[0]).toMatchObject({ app: 'codex', error: 'OFFLINE' })
+  expect(output[0]).not.toHaveProperty('key')
+  expect(output[1]).toMatchObject({ app: 'image', name: 'key-11' })
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('uses the existing account confirmation for a batch opened under another account', async () => {
+  publicSite.cachedPublicSettings = { tool_site_id: '10', partner_customer: true, site_name: 'Example A' } as import('@/types').PublicSettings
+  startBatch('10', 8)
+  const launch = readRequest(fragment({ v: 2, site_id: '10' }), origin)
+  expect(launch?.automatic).toBe(true)
+  const view = mount(AutoConnectView, { props: { launch } })
+  await flushPromises()
+  expect(view.text()).toContain('Example A')
+  expect(view.text()).toContain('codex')
+  expect(view.find('button').exists()).toBe(true)
+  expect(groups).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('continues automatically once for the same account that clicked on this registered site', async () => {
+  publicSite.cachedPublicSettings = { tool_site_id: '10', partner_customer: true } as import('@/types').PublicSettings
+  startBatch('10', 7)
+  const launch = readRequest(fragment({ v: 2, site_id: '10' }), origin)
+  const view = mount(AutoConnectView, { props: { launch } })
+  await vi.waitFor(() => expect(groups).toHaveBeenCalledOnce())
+  view.unmount()
+  const again = mount(AutoConnectView, { props: { launch } })
+  await flushPromises()
+  expect(again.find('button').exists()).toBe(true)
+  expect(groups).toHaveBeenCalledOnce()
 })

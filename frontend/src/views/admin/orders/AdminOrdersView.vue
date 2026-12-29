@@ -30,12 +30,21 @@
               <Icon name="x" size="sm" />
               {{ t('payment.orders.cancel') }}
             </button>
-            <button v-if="row.status === 'FAILED'" @click="handleRetryOrder(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20">
+            <button v-if="row.order_type === 'balance' && !row.paid_at && ['PENDING', 'EXPIRED', 'CANCELLED'].includes(row.status)"
+              @click="handleRetryOrder(row)" class="text-xs font-medium text-blue-600 dark:text-blue-400">
+              {{ t('enterprise.transferCheckPayment') }}
+            </button>
+            <button v-if="row.payment_type !== 'enterprise_bank' && row.status === 'FAILED' && row.order_type === 'balance' && row.paid_at"
+              @click="openRefundDialog(row)" class="text-xs font-medium text-red-600 dark:text-red-400">
+              {{ t('enterprise.transferRefund') }}
+            </button>
+            <button v-if="row.status === 'FAILED' || (row.payment_type === 'enterprise_bank' && ['PAID', 'RECHARGING'].includes(row.status))"
+              @click="handleRetryOrder(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20">
               <Icon name="refresh" size="sm" />
               {{ t('payment.admin.retry') }}
             </button>
             <template v-if="row.status === 'REFUND_REQUESTED'">
-              <span v-if="row.refund_amount" class="rounded-full bg-purple-100 px-1.5 py-0.5 text-xs font-medium text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">{{ creditedAmountSymbol }}{{ row.refund_amount.toFixed(2) }}</span>
+              <span v-if="row.refund_amount" class="rounded-full bg-purple-100 px-1.5 py-0.5 text-xs font-medium text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">{{ creditedAmountSymbol(row) }}{{ row.refund_amount.toFixed(2) }}</span>
               <button @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-purple-600 hover:bg-purple-50 dark:text-purple-400 dark:hover:bg-purple-900/20">
                 <Icon name="check" size="sm" />
                 {{ t('payment.admin.approveRefund') }}
@@ -45,11 +54,18 @@
               <Icon name="refresh" size="sm" />
               {{ t('payment.admin.retryRefund') }}
             </button>
+            <template v-else-if="row.status === 'REFUND_PENDING' && isManualRefund(row)">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-medium">{{ t('partner.online.due') }} {{ row.currency || 'CNY' }} {{ row.manual_refund_amount }}</span>
+                <button class="btn btn-primary btn-sm" :disabled="refundQueryingIds.has(row.id)" @click="settleManual(row, 'paid')">{{ t('partner.online.paid') }}</button>
+                <button class="btn btn-secondary btn-sm" :disabled="refundQueryingIds.has(row.id)" @click="settleManual(row, 'void')">{{ t('partner.online.void') }}</button>
+              </div>
+            </template>
             <button v-else-if="row.status === 'REFUND_PENDING'" :disabled="refundQueryingIds.has(row.id)" @click="handleQueryRefund(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-orange-600 hover:bg-orange-50 disabled:opacity-60 dark:text-orange-400 dark:hover:bg-orange-900/20">
               <Icon name="refresh" size="sm" :class="refundQueryingIds.has(row.id) ? 'animate-spin' : ''" />
               {{ t('payment.admin.queryRefundStatus') }}
             </button>
-            <button v-else-if="row.status === 'COMPLETED' || row.status === 'PARTIALLY_REFUNDED'" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20">
+            <button v-else-if="row.payment_type !== 'enterprise_bank' && (row.status === 'COMPLETED' || (row.status === 'PARTIALLY_REFUNDED' && row.order_type !== 'partner_stock' && row.order_type !== 'partner_customer'))" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20">
               <Icon name="dollar" size="sm" />
               {{ t('payment.admin.refund') }}
             </button>
@@ -66,14 +82,14 @@
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderId') }}</p><p class="font-mono text-sm font-medium text-gray-900 dark:text-white">#{{ selectedOrder.id }}</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderNo') }}</p><p class="text-sm font-medium text-gray-900 dark:text-white">{{ selectedOrder.out_trade_no }}</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.status') }}</p><OrderStatusBadge :status="selectedOrder.status" /></div>
-          <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.amount') }}</p><p class="text-sm font-medium text-gray-900 dark:text-white">{{ creditedAmountSymbol }}{{ selectedOrder.amount.toFixed(2) }}</p></div>
+          <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.amount') }}</p><p class="text-sm font-medium text-gray-900 dark:text-white">{{ selectedOrder.payment_type === 'enterprise_bank' ? '¥' : creditedAmountSymbol(selectedOrder) }}{{ selectedOrder.amount.toFixed(2) }}</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</p><p class="text-sm font-medium text-gray-900 dark:text-white">{{ paymentAmountSymbol(selectedOrder) }}{{ selectedOrder.pay_amount.toFixed(2) }}</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.paymentMethod') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ t('payment.methods.' + selectedOrder.payment_type, selectedOrder.payment_type) }}</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.feeRate') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ selectedOrder.fee_rate }}%</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.createdAt') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(selectedOrder.created_at) }}</p></div>
-          <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.expiresAt') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(selectedOrder.expires_at) }}</p></div>
-          <div v-if="selectedOrder.paid_at"><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.paidAt') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(selectedOrder.paid_at) }}</p></div>
-          <div v-if="selectedOrder.refund_amount"><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.refundAmount') }}</p><p class="text-sm font-medium text-red-600 dark:text-red-400">{{ creditedAmountSymbol }}{{ selectedOrder.refund_amount.toFixed(2) }}</p></div>
+          <div v-if="selectedOrder.payment_type !== 'enterprise_bank'"><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.expiresAt') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(selectedOrder.expires_at) }}</p></div>
+          <div v-if="selectedOrder.payment_type !== 'enterprise_bank' && selectedOrder.paid_at"><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.paidAt') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(selectedOrder.paid_at) }}</p></div>
+          <div v-if="selectedOrder.refund_amount"><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.refundAmount') }}</p><p class="text-sm font-medium text-red-600 dark:text-red-400">{{ creditedAmountSymbol(selectedOrder) }}{{ selectedOrder.refund_amount.toFixed(2) }}</p></div>
           <div v-if="selectedOrder.refund_reason" class="col-span-2"><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.refundReason') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ selectedOrder.refund_reason }}</p></div>
           <!-- Refund request info -->
           <div v-if="selectedOrder.refund_requested_at" class="col-span-2 border-t border-gray-200 pt-3 dark:border-dark-600">
@@ -157,7 +173,9 @@ const refundRequireForce = ref(false)
 const refundWarning = ref('')
 const refundQueryingIds = ref(new Set<number>())
 const orderAuditLogs = ref<AuditLog[]>([])
-const creditedAmountSymbol = currencySymbol('USD')
+function creditedAmountSymbol(order: PaymentOrder) {
+  return order.order_type === 'partner_customer' || order.order_type === 'partner_stock' ? '¥' : currencySymbol('USD')
+}
 
 function paymentAmountSymbol(order: PaymentOrder | null | undefined): string {
   return currencySymbol(order?.currency)
@@ -203,6 +221,7 @@ const statusFilterOptions = computed(() => [
 
 const paymentTypeFilterOptions = computed(() => [
   { value: '', label: t('payment.admin.allPaymentTypes') },
+  { value: 'enterprise_bank', label: t('enterprise.transfer') },
   { value: 'alipay', label: t('payment.methods.alipay') },
   { value: 'wxpay', label: t('payment.methods.wxpay') },
   { value: 'stripe', label: t('payment.methods.stripe') },
@@ -212,6 +231,8 @@ const paymentTypeFilterOptions = computed(() => [
 const orderTypeFilterOptions = computed(() => [
   { value: '', label: t('payment.admin.allOrderTypes') },
   { value: 'balance', label: t('payment.admin.balanceOrder') },
+  { value: 'partner_stock', label: t('payment.admin.partner_stockOrder') },
+  { value: 'partner_customer', label: t('payment.admin.partner_customerOrder') },
   { value: 'subscription', label: t('payment.admin.subscriptionOrder') },
 ])
 
@@ -233,8 +254,39 @@ async function handleCancelOrder(order: PaymentOrder) {
 }
 
 async function handleRetryOrder(order: PaymentOrder) {
-  try { await adminPaymentAPI.retryRecharge(order.id); appStore.showSuccess(t('payment.admin.retrySuccess')); loadOrders() }
+  try {
+    await adminPaymentAPI.retryRecharge(order.id)
+    appStore.showSuccess(t(order.paid_at ? 'payment.admin.retrySuccess' : 'enterprise.transferPaymentChecked'))
+    loadOrders()
+  }
   catch (err: unknown) { appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error'))) }
+}
+
+function isManualRefund(order: PaymentOrder) {
+  return order.order_type === 'partner_stock' || order.order_type === 'partner_customer'
+}
+
+async function settleManual(order: PaymentOrder, result: 'paid' | 'void') {
+  if (!order.updated_at || refundQueryingIds.value.has(order.id)) return
+  const detail = { ref: order.out_trade_no || String(order.id), amount: order.manual_refund_amount, currency: order.currency || 'CNY' }
+  if (!window.confirm(t(result === 'paid' ? 'partner.online.confirmPaid' : 'partner.online.confirmVoid', detail))) return
+  refundQueryingIds.value = new Set(refundQueryingIds.value).add(order.id)
+  try {
+    await adminPaymentAPI.refundOrder(order.id, {
+      manual_result: result,
+      reviewed_at: order.updated_at,
+      amount: order.refund_amount,
+      reason: order.refund_reason || '',
+    })
+    appStore.showSuccess(t(result === 'paid' ? 'partner.online.posted' : 'partner.online.restored'))
+    await loadOrders()
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  } finally {
+    const remaining = new Set(refundQueryingIds.value)
+    remaining.delete(order.id)
+    refundQueryingIds.value = remaining
+  }
 }
 
 function openRefundDialog(order: PaymentOrder) {
@@ -257,9 +309,16 @@ function isRefundPendingWarning(warning: string | undefined): boolean {
 async function handleRefund(data: { amount: number; reason: string; deduct_balance: boolean; force: boolean }) {
   if (!selectedOrder.value) return
   refundSubmitting.value = true
+  const original = selectedOrder.value
   try {
     const res = await adminPaymentAPI.refundOrder(selectedOrder.value.id, { amount: data.amount, reason: data.reason, deduct_balance: data.deduct_balance, force: data.force })
     if (res.data.success) {
+      if (isManualRefund(original)) {
+        appStore.showSuccess(t('partner.online.reserved'))
+        closeRefundDialog()
+        await loadOrders()
+        return
+      }
       appStore.showSuccess(t('payment.admin.refundSuccess'))
       closeRefundDialog()
       loadOrders()

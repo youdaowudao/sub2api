@@ -78,6 +78,10 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 	}
 
 	// Billing eligibility (same as other requests)
+	if apiKey.User.HasNoEnterpriseSlots() {
+		h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", service.ErrEnterpriseNoConcurrency.Message)
+		return
+	}
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		status, code, message, retryAfter := billingErrorDetails(err)
@@ -87,6 +91,13 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 		c.JSON(status, gin.H{"error": gin.H{"type": code, "message": message}})
 		return
 	}
+
+	userRelease, slotErr := h.concurrencyHelper.acquireEnterpriseUserSlot(c.Request.Context(), apiKey.User)
+	if slotErr != nil {
+		h.handleConcurrencyError(c, slotErr, "user", false)
+		return
+	}
+	defer userRelease()
 
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: "grok-" + strings.ReplaceAll(searchLabel, "_", "-"), Kind: service.InflightEstimatePerRequest, SearchCalls: 1})
@@ -157,6 +168,10 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 			c.Request.Context(), groupID, "", searchModel, failedAccounts, "", 0,
 		)
 		if selectErr != nil {
+			if errors.Is(selectErr, service.ErrEnterpriseFallbackGroup) {
+				h.errorResponse(c, http.StatusForbidden, "permission_error", service.ErrEnterpriseFallbackGroup.Message)
+				return
+			}
 			if attempt == 0 {
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
 					"type":    "scheduling_error",

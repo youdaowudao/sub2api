@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"golang.org/x/net/http/httpguts"
 )
 
 func normalizeLoginAgreementMode(raw string) string {
@@ -146,15 +149,152 @@ func buildLoginAgreementRevision(updatedAt string, docs []LoginAgreementDocument
 
 // GetFrontendURL 获取前端基础URL（数据库优先，fallback 到配置文件）
 func (s *SettingService) GetFrontendURL(ctx context.Context) string {
-	val, err := s.settingRepo.GetValue(ctx, SettingKeyFrontendURL)
-	if err == nil && strings.TrimSpace(val) != "" {
-		return strings.TrimSpace(val)
+	if s == nil {
+		return ""
 	}
-	return s.cfg.Server.FrontendURL
+	if s.settingRepo != nil {
+		val, err := s.settingRepo.GetValue(ctx, SettingKeyFrontendURL)
+		if err == nil && strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val)
+		}
+	}
+	if s.cfg != nil {
+		return strings.TrimSpace(s.cfg.Server.FrontendURL)
+	}
+	return ""
+}
+
+// GetFrontendURLAllowlist 获取允许生成密码重置链接的前端基础URL白名单（数据库优先，未设置时 fallback 到配置文件）
+func (s *SettingService) GetFrontendURLAllowlist(ctx context.Context) []string {
+	if s == nil {
+		return []string{}
+	}
+	if s.settingRepo != nil {
+		val, err := s.settingRepo.GetValue(ctx, SettingKeyFrontendURLAllowlist)
+		if err == nil && strings.TrimSpace(val) != "" {
+			parsed, parseErr := parseFrontendURLAllowlistSetting(val)
+			if parseErr != nil {
+				slog.Warn("invalid persisted frontend_url_allowlist; ignoring persisted value", "error", parseErr)
+				return []string{}
+			}
+			return parsed
+		}
+	}
+	if s.cfg != nil && len(s.cfg.Server.FrontendURLAllowlist) > 0 {
+		parsed, err := config.NormalizeFrontendURLAllowlist(s.cfg.Server.FrontendURLAllowlist)
+		if err == nil {
+			return parsed
+		}
+	}
+	return []string{}
+}
+
+// ResolvePasswordResetFrontendURL resolves the password reset base URL for a request Origin.
+// Only an exact origin match against the admin-configured allowlist selects an allowlist URL;
+// all other requests silently fall back to the default frontend_url.
+func (s *SettingService) ResolvePasswordResetFrontendURL(ctx context.Context, origin string) string {
+	defaultURL := s.GetFrontendURL(ctx)
+	if normalizeFrontendOrigin(origin, true) == "" {
+		return strings.TrimRight(strings.TrimSpace(defaultURL), "/")
+	}
+	return ResolveFrontendBaseURL(origin, defaultURL, s.GetFrontendURLAllowlist(ctx))
+}
+
+// ResolveFrontendBaseURL selects a configured base URL from allowed when origin matches its
+// canonical origin (scheme + host + normalized port) exactly. Otherwise returns defaultURL
+// with trailing slashes removed. Never returns the raw origin string.
+func ResolveFrontendBaseURL(origin, defaultURL string, allowed []string) string {
+	fallback := strings.TrimRight(strings.TrimSpace(defaultURL), "/")
+	if len(allowed) == 0 {
+		return fallback
+	}
+	requestOrigin := normalizeFrontendOrigin(origin, true)
+	if requestOrigin == "" {
+		return fallback
+	}
+	for _, entry := range allowed {
+		cleaned, err := config.ValidateFrontendBaseURL(entry)
+		if err != nil {
+			continue
+		}
+		if entryOrigin := normalizeFrontendOrigin(cleaned, false); entryOrigin != "" && entryOrigin == requestOrigin {
+			return cleaned
+		}
+	}
+	return fallback
+}
+
+// normalizeFrontendOrigin normalizes an http(s) URL or Origin header to canonical
+// "scheme://host[:port]" form (lowercase scheme/host, default ports stripped, IPv6 bracketed).
+// When requireEmptyPath is true, any non-empty path is rejected (strict Origin header validation).
+func normalizeFrontendOrigin(raw string, requireEmptyPath bool) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "null") {
+		return ""
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n#") {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !u.IsAbs() {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return ""
+	}
+	if requireEmptyPath && u.Path != "" {
+		return ""
+	}
+	if u.Host == "" || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(u.Host, "*%") || !httpguts.ValidHostHeader(u.Host) {
+		return ""
+	}
+	hostname := strings.ToLower(u.Hostname())
+	if hostname == "" {
+		return ""
+	}
+	port := u.Port()
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return ""
+		}
+		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+			port = ""
+		}
+	}
+	var hostPort string
+	if port != "" {
+		hostPort = net.JoinHostPort(hostname, port)
+	} else if strings.Contains(hostname, ":") {
+		hostPort = "[" + hostname + "]"
+	} else {
+		hostPort = hostname
+	}
+	return scheme + "://" + hostPort
 }
 
 // GetPublicSettings 获取公开设置（无需登录）
 func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings, error) {
+	return s.readPublicSettings(ctx, nil)
+}
+
+// Only the router's startup and post-save refresh publish a directory. Normal
+// user responses never publish tenant data or replace a newer registration.
+func (s *SettingService) readPublicSettings(ctx context.Context, sites *PartnerService) (*PublicSettings, error) {
+	if sites != nil {
+		sites.ToolDirectory.mu.Lock()
+		defer sites.ToolDirectory.mu.Unlock()
+	}
+	if site := PartnerFromContext(ctx); site != nil {
+		if !site.Enabled {
+			return nil, ErrPartnerSiteNotFound
+		}
+		return site.PublicSettings(), nil
+	}
 	keys := []string{
 		SettingKeyRegistrationEnabled,
 		SettingKeyEmailVerifyEnabled,
@@ -186,6 +326,9 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeySiteSubtitle,
 		SettingKeyAPIBaseURL,
 		SettingKeyContactInfo,
+		SettingKeySiteBrand,
+		SettingKeyEnterpriseOpeningEnabled,
+		SettingKeyPartnerPolicy,
 		SettingKeyDocURL,
 		SettingKeyHomeContent,
 		SettingKeyCompactHomeEnabled,
@@ -241,6 +384,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyAvailableChannelsEnabled,
 		SettingKeySubscriptionEnabled,
 		SettingKeyRedeemPageEnabled,
+		SettingKeyRedeemShops,
 		SettingKeyModelPlazaEnabled,
 		SettingKeyModelPlazaRequireAuth,
 		SettingKeyPluginManagementEnabled,
@@ -252,6 +396,9 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 
 	settings, err := s.settingRepo.GetMultiple(ctx, keys)
 	if err != nil {
+		if sites != nil {
+			sites.ToolDirectory.markRefreshFailed()
+		}
 		return nil, fmt.Errorf("get public settings: %w", err)
 	}
 
@@ -305,7 +452,31 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 	}
 
 	policy, policyInvalid := captchaScenePolicyFromSettings(settings)
+	if sites != nil {
+		if err := sites.loadInitial(ctx, settings); err != nil {
+			sites.ToolDirectory.markRefreshFailed()
+			return nil, err
+		}
+	}
+	partnerPolicy := ParsePartnerPolicy(settings[SettingKeyPartnerPolicy])
+	var codexScripts string
+	if partnerPolicy.Tools != nil {
+		codexScripts = partnerPolicy.Tools.CodexScripts
+	}
+	toolSiteID := ""
+	apiURL := settings[SettingKeyAPIBaseURL]
+	for _, verified := range partnerPolicy.VerifiedSites {
+		if verified.SiteID == "main" && len(verified.Web) > 0 {
+			toolSiteID = "main"
+			apiURL = verified.Web[0]
+			if len(verified.API) > 0 {
+				apiURL = verified.API[0]
+			}
+		}
+	}
+
 	return &PublicSettings{
+		ToolSiteID:         toolSiteID,
 		CaptchaScenePolicy: policy, CaptchaScenePolicyInvalid: policyInvalid,
 		RegistrationEnabled:                 settings[SettingKeyRegistrationEnabled] == "true",
 		EmailVerifyEnabled:                  emailVerifyEnabled,
@@ -333,40 +504,46 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AliyunCaptchaRegion:                 normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
 		SiteName:                            s.getStringOrDefault(settings, SettingKeySiteName, "Sub2API"),
 		SiteLogo:                            settings[SettingKeySiteLogo],
-		SiteSubtitle:                        s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform"),
-		APIBaseURL:                          settings[SettingKeyAPIBaseURL],
+		SiteSubtitle:                        strings.TrimSpace(settings[SettingKeySiteSubtitle]),
+		APIBaseURL:                          apiURL,
 		ContactInfo:                         settings[SettingKeyContactInfo],
-		DocURL:                              settings[SettingKeyDocURL],
-		HomeContent:                         settings[SettingKeyHomeContent],
-		CompactHomeEnabled:                  settings[SettingKeyCompactHomeEnabled] == "true",
-		HideCcsImportButton:                 settings[SettingKeyHideCcsImportButton] == "true",
-		QuickImportImageGroupID:             parseQuickImportGroupID(settings[SettingKeyQuickImportImageGroupID]),
-		QuickImportGPTGroupIDs:              parseQuickImportGPTGroupIDs(settings[SettingKeyQuickImportGPTGroupIDs]),
-		QuickImportTextModelID:              strings.TrimSpace(settings[SettingKeyQuickImportTextModelID]),
-		PurchaseSubscriptionEnabled:         settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
-		PurchaseSubscriptionURL:             strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
-		TableDefaultPageSize:                tableDefaultPageSize,
-		TablePageSizeOptions:                tablePageSizeOptions,
-		CustomMenuItems:                     settings[SettingKeyCustomMenuItems],
-		CustomEndpoints:                     settings[SettingKeyCustomEndpoints],
-		LinuxDoOAuthEnabled:                 linuxDoEnabled,
-		DingTalkOAuthEnabled:                dingTalkEnabled,
-		WeChatOAuthEnabled:                  weChatEnabled,
-		WeChatOAuthOpenEnabled:              weChatOpenEnabled,
-		WeChatOAuthMPEnabled:                weChatMPEnabled,
-		WeChatOAuthMobileEnabled:            weChatMobileEnabled,
-		BackendModeEnabled:                  settings[SettingKeyBackendModeEnabled] == "true",
-		MCPEnabled:                          s.cfg != nil && s.cfg.MCP.Enabled(),
-		PaymentEnabled:                      settings[SettingPaymentEnabled] == "true",
-		PaymentBalanceDisabled:              settings[SettingBalancePayDisabled] == "true",
-		OIDCOAuthEnabled:                    oidcEnabled,
-		OIDCOAuthProviderName:               oidcProviderName,
-		GitHubOAuthEnabled:                  gitHubEnabled,
-		GoogleOAuthEnabled:                  googleEnabled,
-		BalanceLowNotifyEnabled:             settings[SettingKeyBalanceLowNotifyEnabled] == "true",
-		AccountQuotaNotifyEnabled:           settings[SettingKeyAccountQuotaNotifyEnabled] == "true",
-		BalanceLowNotifyThreshold:           balanceLowNotifyThreshold,
-		BalanceLowNotifyRechargeURL:         settings[SettingKeyBalanceLowNotifyRechargeURL],
+		SiteBrand:                           parseSiteBrand(settings[SettingKeySiteBrand]),
+
+		EnterpriseOpeningEnabled:    settings[SettingKeyEnterpriseOpeningEnabled] == "true",
+		PartnerEnabled:              partnerPolicy.Enabled,
+		HelperScript:                partnerPolicy.Tools.ScriptURL(),
+		CodexScripts:                codexScripts,
+		DocURL:                      settings[SettingKeyDocURL],
+		HomeContent:                 settings[SettingKeyHomeContent],
+		CompactHomeEnabled:          settings[SettingKeyCompactHomeEnabled] == "true",
+		HideCcsImportButton:         settings[SettingKeyHideCcsImportButton] == "true",
+		QuickImportImageGroupID:     parseQuickImportGroupID(settings[SettingKeyQuickImportImageGroupID]),
+		QuickImportGPTGroupIDs:      parseQuickImportGPTGroupIDs(settings[SettingKeyQuickImportGPTGroupIDs]),
+		QuickImportTextModelID:      strings.TrimSpace(settings[SettingKeyQuickImportTextModelID]),
+		PurchaseSubscriptionEnabled: settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
+		PurchaseSubscriptionURL:     strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
+		TableDefaultPageSize:        tableDefaultPageSize,
+		TablePageSizeOptions:        tablePageSizeOptions,
+		CustomMenuItems:             settings[SettingKeyCustomMenuItems],
+		CustomEndpoints:             settings[SettingKeyCustomEndpoints],
+		LinuxDoOAuthEnabled:         linuxDoEnabled,
+		DingTalkOAuthEnabled:        dingTalkEnabled,
+		WeChatOAuthEnabled:          weChatEnabled,
+		WeChatOAuthOpenEnabled:      weChatOpenEnabled,
+		WeChatOAuthMPEnabled:        weChatMPEnabled,
+		WeChatOAuthMobileEnabled:    weChatMobileEnabled,
+		BackendModeEnabled:          settings[SettingKeyBackendModeEnabled] == "true",
+		MCPEnabled:                  s.cfg != nil && s.cfg.MCP.Enabled(),
+		PaymentEnabled:              settings[SettingPaymentEnabled] == "true",
+		PaymentBalanceDisabled:      settings[SettingBalancePayDisabled] == "true",
+		OIDCOAuthEnabled:            oidcEnabled,
+		OIDCOAuthProviderName:       oidcProviderName,
+		GitHubOAuthEnabled:          gitHubEnabled,
+		GoogleOAuthEnabled:          googleEnabled,
+		BalanceLowNotifyEnabled:     settings[SettingKeyBalanceLowNotifyEnabled] == "true",
+		AccountQuotaNotifyEnabled:   settings[SettingKeyAccountQuotaNotifyEnabled] == "true",
+		BalanceLowNotifyThreshold:   balanceLowNotifyThreshold,
+		BalanceLowNotifyRechargeURL: settings[SettingKeyBalanceLowNotifyRechargeURL],
 
 		ChannelMonitorEnabled:                !isFalseSettingValue(settings[SettingKeyChannelMonitorEnabled]),
 		ChannelMonitorMode:                   normalizeChannelMonitorMode(settings[SettingKeyChannelMonitorMode]),
@@ -379,6 +556,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 
 		SubscriptionEnabled: !isFalseSettingValue(settings[SettingKeySubscriptionEnabled]),
 		RedeemPageEnabled:   !isFalseSettingValue(settings[SettingKeyRedeemPageEnabled]),
+		RedeemShopURL:       parseRedeemShops(settings[SettingKeyRedeemShops]).ActiveURL(),
 
 		ModelPlazaEnabled:       settings[SettingKeyModelPlazaEnabled] == "true",
 		ModelPlazaRequireAuth:   settings[SettingKeyModelPlazaRequireAuth] == "true",
@@ -603,6 +781,14 @@ type PublicSettingsInjectionPayload struct {
 	SiteSubtitle                        string                   `json:"site_subtitle"`
 	APIBaseURL                          string                   `json:"api_base_url"`
 	ContactInfo                         string                   `json:"contact_info"`
+	SiteBrand                           *SiteBrand               `json:"site_brand"`
+	HelperScript                        string                   `json:"helper_script,omitempty"`
+	CodexScripts                        string                   `json:"codex_scripts,omitempty"`
+	ToolSiteID                          string                   `json:"tool_site_id,omitempty"`
+	PartnerCustomer                     bool                     `json:"partner_customer"`
+	PartnerPreviewOnly                  bool                     `json:"partner_preview_only"`
+	EnterpriseOpeningEnabled            bool                     `json:"enterprise_opening_enabled"`
+	PartnerEnabled                      bool                     `json:"partner_enabled"`
 	DocURL                              string                   `json:"doc_url"`
 	HomeContent                         string                   `json:"home_content"`
 	CompactHomeEnabled                  bool                     `json:"compact_home_enabled"`
@@ -652,18 +838,19 @@ type PublicSettingsInjectionPayload struct {
 	// monitors; fail-closed (absent/false = hidden). Admin UI always shows it.
 	// ChannelMonitorHideUserRanking hides the user ranking tab and /users payload
 	// from non-admin channel-monitor v2 viewers; default false (visible).
-	ChannelMonitorHideUserRanking bool `json:"channel_monitor_hide_user_ranking"`
-	ChannelMonitorShowQuota       bool `json:"channel_monitor_show_quota"`
-	AvailableChannelsEnabled      bool `json:"available_channels_enabled"`
-	SubscriptionEnabled           bool `json:"subscription_enabled"`
-	RedeemPageEnabled             bool `json:"redeem_page_enabled"`
-	ModelPlazaEnabled             bool `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth         bool `json:"model_plaza_require_auth"`
-	PluginManagementEnabled       bool `json:"plugin_management_enabled"`
-	AffiliateEnabled              bool `json:"affiliate_enabled"`
-	RiskControlEnabled            bool `json:"risk_control_enabled"`
-	AllowUserViewErrorRequests    bool `json:"allow_user_view_error_requests"`
-	AllowUserViewCacheHitRate     bool `json:"allow_user_view_cache_hit_rate"`
+	ChannelMonitorHideUserRanking bool   `json:"channel_monitor_hide_user_ranking"`
+	ChannelMonitorShowQuota       bool   `json:"channel_monitor_show_quota"`
+	AvailableChannelsEnabled      bool   `json:"available_channels_enabled"`
+	SubscriptionEnabled           bool   `json:"subscription_enabled"`
+	RedeemPageEnabled             bool   `json:"redeem_page_enabled"`
+	RedeemShopURL                 string `json:"redeem_shop_url,omitempty"`
+	ModelPlazaEnabled             bool   `json:"model_plaza_enabled"`
+	ModelPlazaRequireAuth         bool   `json:"model_plaza_require_auth"`
+	PluginManagementEnabled       bool   `json:"plugin_management_enabled"`
+	AffiliateEnabled              bool   `json:"affiliate_enabled"`
+	RiskControlEnabled            bool   `json:"risk_control_enabled"`
+	AllowUserViewErrorRequests    bool   `json:"allow_user_view_error_requests"`
+	AllowUserViewCacheHitRate     bool   `json:"allow_user_view_cache_hit_rate"`
 }
 
 // GetPublicSettingsForInjection returns public settings in a format suitable for HTML injection.
@@ -675,6 +862,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 	}
 
 	return &PublicSettingsInjectionPayload{
+		ToolSiteID:                          settings.ToolSiteID,
 		RegistrationEnabled:                 settings.RegistrationEnabled,
 		EmailVerifyEnabled:                  settings.EmailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:    settings.RegistrationEmailSuffixWhitelist,
@@ -705,6 +893,13 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		SiteSubtitle:                        settings.SiteSubtitle,
 		APIBaseURL:                          settings.APIBaseURL,
 		ContactInfo:                         settings.ContactInfo,
+		SiteBrand:                           settings.SiteBrand,
+		PartnerCustomer:                     settings.PartnerCustomer,
+		PartnerPreviewOnly:                  settings.PartnerPreviewOnly,
+		HelperScript:                        settings.HelperScript,
+		CodexScripts:                        settings.CodexScripts,
+		EnterpriseOpeningEnabled:            settings.EnterpriseOpeningEnabled,
+		PartnerEnabled:                      settings.PartnerEnabled,
 		DocURL:                              settings.DocURL,
 		HomeContent:                         settings.HomeContent,
 		CompactHomeEnabled:                  settings.CompactHomeEnabled,
@@ -749,6 +944,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		AvailableChannelsEnabled:             settings.AvailableChannelsEnabled,
 		SubscriptionEnabled:                  settings.SubscriptionEnabled,
 		RedeemPageEnabled:                    settings.RedeemPageEnabled,
+		RedeemShopURL:                        settings.RedeemShopURL,
 		ModelPlazaEnabled:                    settings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:                settings.ModelPlazaRequireAuth,
 		PluginManagementEnabled:              settings.PluginManagementEnabled,
@@ -809,8 +1005,8 @@ func safeRawJSONArray(raw string) json.RawMessage {
 
 // GetFrameSrcOrigins returns deduplicated http(s) origins from home_content URL,
 // purchase_subscription_url, and all custom_menu_items URLs. Used by the router layer for CSP frame-src injection.
-func (s *SettingService) GetFrameSrcOrigins(ctx context.Context) ([]string, error) {
-	settings, err := s.GetPublicSettings(ctx)
+func (s *SettingService) GetFrameSrcOrigins(ctx context.Context, sites *PartnerService) ([]string, error) {
+	settings, err := s.readPublicSettings(ctx, sites)
 	if err != nil {
 		return nil, err
 	}
@@ -829,6 +1025,7 @@ func (s *SettingService) GetFrameSrcOrigins(ctx context.Context) ([]string, erro
 
 	// home content URL (when home_content is set to a URL for iframe embedding)
 	addOrigin(settings.HomeContent)
+	addOrigin(settings.RedeemShopURL)
 
 	// purchase subscription URL
 	if settings.PurchaseSubscriptionEnabled {

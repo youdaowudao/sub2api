@@ -548,6 +548,75 @@ func TestForwardAsCompatStreaming_UpstreamErrorEventFailsOver(t *testing.T) {
 	}
 }
 
+func TestForwardAsCompatStreaming_ScopesSafeguardToActualModel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, endpoint := range []string{"chat_completions", "responses"} {
+		for _, tc := range []struct {
+			name, model           string
+			afterOutput, wantMark bool
+		}{
+			{"first_error", "glm-4.7", false, false},
+			{"after_output", "glm-4.7", true, false},
+			{"claude_with_usage", "claude-sonnet-4-6", true, true},
+		} {
+			t.Run(endpoint+"/"+tc.name, func(t *testing.T) {
+				const msg = "Your request violates our usage policy."
+				stream := `event: error
+data: {"type":"error","error":{"type":"invalid_request_error","message":"` + msg + `"}}
+
+`
+				if tc.afterOutput {
+					stream = strings.ReplaceAll(anthropicStreamWithInBandError(msg, ""), "claude-sonnet-4-6", tc.model)
+					stream = strings.ReplaceAll(stream, "overloaded_error", "invalid_request_error")
+				}
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				payload := `{"model":"` + tc.model + `","messages":[{"role":"user","content":"hi"}],"stream":true}`
+				path := "/v1/chat/completions"
+				if endpoint == "responses" {
+					payload = `{"model":"` + tc.model + `","input":"hi","stream":true}`
+					path = "/v1/responses"
+				}
+				c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(payload))
+				svc := &GatewayService{
+					cfg: rawChatCompletionsTestConfig(),
+					httpUpstream: &anthropicHTTPUpstreamRecorder{resp: &http.Response{
+						StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+						Body: io.NopCloser(strings.NewReader(stream)),
+					}},
+					rateLimitService: &RateLimitService{accountRepo: &errorPolicyRepoStub{}, cfg: &config.Config{}},
+				}
+				account := &Account{
+					ID: 1, Platform: PlatformZhipu, Type: AccountTypeAPIKey,
+					Credentials: map[string]any{"api_key": "sk-test", "api_protocol": APIProtocolAnthropic},
+				}
+				var result *ForwardResult
+				var err error
+				if endpoint == "responses" {
+					result, err = svc.ForwardAsResponses(context.Background(), c, account, []byte(payload), nil)
+				} else {
+					result, err = svc.ForwardAsChatCompletions(context.Background(), c, account, []byte(payload), nil)
+				}
+				require.Error(t, err)
+				mark := GetOpsCyberPolicy(c)
+				if tc.wantMark {
+					require.NotNil(t, mark)
+					require.Equal(t, ContentModerationActionClaudeSafeguard, mark.EffectiveAction())
+					require.EqualValues(t, 20, mark.UpstreamInTok)
+					require.NotNil(t, result)
+					require.EqualValues(t, 20, result.Usage.InputTokens)
+				} else {
+					require.Nil(t, mark)
+					var failover *UpstreamFailoverError
+					require.ErrorAs(t, err, &failover)
+					require.Nil(t, result)
+				}
+				require.Equal(t, tc.afterOutput, rec.Body.Len() > 0)
+			})
+		}
+	}
+}
+
 func TestAnthropicCompatStreaming_LineTooLongFails(t *testing.T) {
 	for name, handle := range compatStreamHandlers() {
 		t.Run(name, func(t *testing.T) {

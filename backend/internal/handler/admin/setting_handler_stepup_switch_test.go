@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // step-up 开关转换的门控测试。
@@ -106,6 +108,100 @@ func TestUpdateSettingsDisableStepUpRejectsAdminAPIKey(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.Contains(t, rec.Body.String(), "STEP_UP_ADMIN_API_KEY_FORBIDDEN")
 	require.Equal(t, "true", repo.values[service.SettingKeyStepUpEnabled])
+}
+
+func TestUpdateSettingsEnterpriseOpening(t *testing.T) {
+	const key = service.SettingKeyEnterpriseOpeningEnabled
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeyPartnerPolicy: `{"enabled":true,"min_days":15,"min_recharge":100}`,
+	})
+	for _, step := range []struct {
+		body map[string]any
+		want bool
+	}{
+		{map[string]any{"site_name": "Example"}, false},
+		{map[string]any{key: true}, true},
+		{map[string]any{"site_name": "Renamed"}, true},
+		{map[string]any{key: nil}, true},
+		{map[string]any{key: false}, false},
+	} {
+		resp := doUpdateSettings(t, h, step.body, nil)
+		require.Equal(t, http.StatusOK, resp.Code)
+		value := gjson.Get(resp.Body.String(), "data."+key)
+		require.True(t, value.Exists())
+		require.Equal(t, step.want, value.Bool())
+		require.True(t, service.ParsePartnerPolicy(repo.values[service.SettingKeyPartnerPolicy]).Enabled)
+		public, err := h.settingService.GetPublicSettings(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, step.want, public.EnterpriseOpeningEnabled)
+		injected, err := h.settingService.GetPublicSettingsForInjection(context.Background())
+		require.NoError(t, err)
+		payload, ok := injected.(*service.PublicSettingsInjectionPayload)
+		require.True(t, ok)
+		require.Equal(t, step.want, payload.EnterpriseOpeningEnabled)
+	}
+}
+
+func TestUpdateSettingsEnterpriseBilling(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	resp := doUpdateSettings(t, h, map[string]any{"site_name": "Example"}, nil)
+	require.Equal(t, http.StatusOK, resp.Code)
+	require.Equal(t, 80.0, gjson.GetBytes(resp.Body.Bytes(), "data.enterprise_billing.bank_credit_percent").Float())
+	require.Equal(t, 6.0, gjson.GetBytes(resp.Body.Bytes(), "data.enterprise_billing.invoice_fee_percent").Float())
+	resp = doUpdateSettings(t, h, map[string]any{"enterprise_billing": map[string]any{"bank_credit_percent": 90, "invoice_fee_percent": 7.5}}, nil)
+	require.Equal(t, http.StatusOK, resp.Code)
+	require.Equal(t, "90", repo.values[service.SettingKeyEnterpriseBankCreditPercent])
+	require.Equal(t, "7.5", repo.values[service.SettingKeyEnterpriseInvoiceFeePercent])
+	resp = doUpdateSettings(t, h, map[string]any{"site_name": "Updated"}, nil)
+	require.Equal(t, http.StatusOK, resp.Code)
+	require.Equal(t, 7.5, gjson.GetBytes(resp.Body.Bytes(), "data.enterprise_billing.invoice_fee_percent").Float())
+	resp = doUpdateSettings(t, h, map[string]any{"enterprise_billing": map[string]any{"bank_credit_percent": 100, "invoice_fee_percent": 0}}, nil)
+	require.Equal(t, http.StatusBadRequest, resp.Code)
+	require.Equal(t, "90", repo.values[service.SettingKeyEnterpriseBankCreditPercent])
+}
+
+func TestUpdateSettingsEnterpriseMemberLimits(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	resp := doUpdateSettings(t, h, map[string]any{"site_name": "Example"}, nil)
+	require.Equal(t, http.StatusOK, resp.Code)
+	require.Equal(t, 100.0, gjson.GetBytes(resp.Body.Bytes(), "data.enterprise_member_daily_limit").Float())
+	require.Equal(t, 3000.0, gjson.GetBytes(resp.Body.Bytes(), "data.enterprise_member_total_limit").Float())
+
+	resp = doUpdateSettings(t, h, map[string]any{"enterprise_member_daily_limit": 20.5}, nil)
+	require.Equal(t, http.StatusOK, resp.Code)
+	resp = doUpdateSettings(t, h, map[string]any{"enterprise_member_total_limit": math.Copysign(0, -1)}, nil)
+	require.Equal(t, http.StatusOK, resp.Code)
+	require.Equal(t, "20.5", repo.values[service.SettingKeyEnterpriseMemberDailyLimit])
+	require.Equal(t, "0", repo.values[service.SettingKeyEnterpriseMemberTotalLimit])
+	resp = doUpdateSettings(t, h, map[string]any{"enterprise_member_daily_limit": -1}, nil)
+	require.Equal(t, http.StatusBadRequest, resp.Code)
+	require.Equal(t, "20.5", repo.values[service.SettingKeyEnterpriseMemberDailyLimit])
+}
+
+func TestUpdateSettingsEnterpriseTransferLimits(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	resp := doUpdateSettings(t, h, map[string]any{"site_name": "Example"}, nil)
+	require.Equal(t, http.StatusOK, resp.Code)
+	require.Equal(t, "1", gjson.GetBytes(resp.Body.Bytes(), "data.enterprise_transfer_personal_limit").Raw)
+	require.Equal(t, "10", gjson.GetBytes(resp.Body.Bytes(), "data.enterprise_transfer_company_limit").Raw)
+
+	resp = doUpdateSettings(t, h, map[string]any{
+		"enterprise_transfer_personal_limit": 1.25,
+		"enterprise_transfer_company_limit":  0,
+	}, nil)
+	require.Equal(t, http.StatusOK, resp.Code)
+	require.Equal(t, "1.25", repo.values[service.SettingKeyEnterpriseTransferPersonalLimit])
+	require.Equal(t, "0", repo.values[service.SettingKeyEnterpriseTransferCompanyLimit])
+	resp = doUpdateSettings(t, h, map[string]any{"enterprise_transfer_company_limit": 12.5}, nil)
+	require.Equal(t, http.StatusOK, resp.Code)
+	require.Equal(t, "1.25", repo.values[service.SettingKeyEnterpriseTransferPersonalLimit])
+	require.Equal(t, "12.5", repo.values[service.SettingKeyEnterpriseTransferCompanyLimit])
+
+	for _, value := range []float64{-1, 0.000000001} {
+		resp = doUpdateSettings(t, h, map[string]any{"enterprise_transfer_personal_limit": value}, nil)
+		require.Equal(t, http.StatusBadRequest, resp.Code)
+		require.Equal(t, "1.25", repo.values[service.SettingKeyEnterpriseTransferPersonalLimit])
+	}
 }
 
 // 无状态转换（false→false）：不触发任何转换校验，常规保存成功且默认持久化为 false。

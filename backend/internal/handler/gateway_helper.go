@@ -17,30 +17,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const gatewayStreamHeartbeatBytesKey = service.GatewayStreamHeartbeatBytesKey
-
 func recordGatewayStreamHeartbeat(c *gin.Context, written int) {
-	if c == nil || written <= 0 {
-		return
-	}
-	total, _ := c.Get(gatewayStreamHeartbeatBytesKey)
-	bytes, _ := total.(int)
-	c.Set(gatewayStreamHeartbeatBytesKey, bytes+written)
+	service.RecordGatewayQueueHeartbeat(c, written)
 }
 
 func gatewayStreamHasOnlyHeartbeats(c *gin.Context) bool {
-	if c == nil || c.Writer == nil {
-		return false
-	}
-	value, ok := c.Get(gatewayStreamHeartbeatBytesKey)
-	if !ok {
-		return false
-	}
-	heartbeatBytes, _ := value.(int)
-	if heartbeatBytes <= 0 {
-		return false
-	}
-	return service.OpenAICompactKeepaliveAdjustedWrittenSize(c) == heartbeatBytes
+	return c != nil && c.Writer != nil && c.Writer.Written() && service.OpenAICompactKeepaliveAdjustedWrittenSize(c) < 0
 }
 
 // claudeCodeValidator is a singleton validator for Claude Code client detection
@@ -234,6 +216,25 @@ func (h *ConcurrencyHelper) IncrementAccountWaitCount(ctx context.Context, accou
 // DecrementAccountWaitCount decrements the wait count for an account
 func (h *ConcurrencyHelper) DecrementAccountWaitCount(ctx context.Context, accountID int64) {
 	h.concurrencyService.DecrementAccountWaitCount(ctx, accountID)
+}
+
+// Enterprise voice and search requests share the user's ordinary slots across
+// keys and upstream accounts. Hold one slot for the entire request, including failover.
+func (h *ConcurrencyHelper) acquireEnterpriseUserSlot(ctx context.Context, user *service.User) (func(), error) {
+	if user == nil || user.EnterpriseID == 0 {
+		return func() {}, nil
+	}
+	if h == nil || h.concurrencyService == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	release, acquired, err := h.TryAcquireUserSlot(ctx, user.ID, user.Concurrency)
+	if err != nil {
+		return nil, err
+	}
+	if !acquired {
+		return nil, &ConcurrencyError{SlotType: "user"}
+	}
+	return wrapReleaseOnDone(ctx, release), nil
 }
 
 // TryAcquireUserSlot 尝试立即获取用户并发槽位。

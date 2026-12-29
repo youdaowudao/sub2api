@@ -45,6 +45,14 @@ const messages: Record<string, string> = {
   'keyUsage.limitWeekly': 'Weekly Limit',
   'keyUsage.limitMonthly': 'Monthly Limit',
   'keyUsage.remainingQuota': 'Remaining Quota',
+  'keyUsage.keyRemaining': 'Key remaining quota',
+  'keyUsage.effectiveRemaining': 'Available quota',
+  'keyUsage.exhausted': 'Quota exhausted',
+  'enterprise.unlimited': 'Unlimited',
+  'enterprise.quota': 'My limits',
+  'enterprise.held': 'Reserved for tasks',
+  'enterprise.dailyLimit': 'Daily limit',
+  'enterprise.totalLimit': 'Total limit',
   'keyUsage.usedQuota': 'Used Quota',
   'keyUsage.subscriptionType': 'Subscription Type',
   'keyUsage.billingType': 'Billing Type',
@@ -239,6 +247,8 @@ describe('KeyUsageView daily detail', () => {
 
     const text = wrapper.text()
     expect(text).toContain('Daily Detail')
+    expect(text).toContain('Remaining Quota$9.00')
+    expect(text).not.toContain('Key remaining quota')
     expect(text).toContain('Date')
     expect(text).toContain('Cache Read')
     expect(text).toContain('Cache Write')
@@ -250,6 +260,102 @@ describe('KeyUsageView daily detail', () => {
     expect(text).toContain('10')
     expect(text).toContain('$0.12')
 
+    wrapper.unmount()
+  })
+
+  it('separates a key limit from the member limits and the effective remaining amount', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        mode: 'quota_limited',
+        status: 'active',
+        quota: { limit: 60, used: 10, remaining: 50 },
+        enterprise_quota: { daily_limit: 15, daily_used: 13, total_limit: 100, total_used: 22, held: 1 },
+        remaining: 1,
+      }),
+    } as Response)
+    const wrapper = mount(KeyUsageView, {
+      global: {
+        stubs: {
+          RouterLink: { template: '<a><slot /></a>' },
+          LocaleSwitcher: true,
+          Icon: true,
+        },
+      },
+    })
+    await wrapper.find('input').setValue('sk-test-key')
+    await wrapper.find('input').trigger('keydown.enter')
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('Key remaining quota$50.00')
+    expect(text).toContain('My limits · Daily limit$13.00 / $15.00')
+    expect(text).toContain('My limits · Total limit$22.00 / $100.00')
+    expect(text).toContain('My limits · Reserved for tasks$1.00')
+    expect(text).toContain('Available quota$1.00')
+    expect(text).not.toContain('Wallet Balance')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('keeps sub-cent key and window limits consistent across the cards and details', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        mode: 'quota_limited',
+        status: 'active',
+        quota: { limit: 0.001, used: 0, remaining: 0.001 },
+        rate_limits: [{ window: '1d', limit: 0.002, used: 0.0005 }],
+        enterprise_quota: { daily_limit: null, total_limit: null },
+        remaining: 0.001,
+      }),
+    } as Response)
+    const wrapper = mount(KeyUsageView, {
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, LocaleSwitcher: true, Icon: true } },
+    })
+    await wrapper.find('input').setValue('sk-test-key')
+    await wrapper.find('input').trigger('keydown.enter')
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('$0.00 / $0.001')
+    expect(text.match(/\$0\.0005 \/ \$0\.002/g)).toHaveLength(2)
+    expect(text).toContain('Key remaining quota$0.001')
+    expect(text).toContain('Available quota$0.001')
+    wrapper.unmount()
+  })
+
+  it.each([
+    { daily_limit: null, total_limit: null, total_used: 0, remaining: undefined, daily: 'Unlimited', total: 'Unlimited' },
+    { daily_limit: 0, total_limit: null, total_used: 0, remaining: 0, daily: '$0.00 / $0.00', total: 'Unlimited' },
+    { daily_limit: 0.001, total_limit: null, total_used: 0, remaining: 0.001, daily: '$0.00 / $0.001', total: 'Unlimited' },
+    { daily_limit: null, total_limit: 15, total_used: 16, remaining: 0, daily: 'Unlimited', total: '$16.00 / $15.00' },
+  ])('shows member limits on an unrestricted key with daily $daily_limit and total $total_limit', async (tc) => {
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        mode: 'unrestricted',
+        enterprise_quota: { daily_limit: tc.daily_limit, daily_used: 0, total_limit: tc.total_limit, total_used: tc.total_used },
+        remaining: tc.remaining,
+      }),
+    } as Response)
+    const wrapper = mount(KeyUsageView, {
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, LocaleSwitcher: true, Icon: true } },
+    })
+    await wrapper.find('input').setValue('sk-test-key')
+    await wrapper.find('input').trigger('keydown.enter')
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain(`My limits · Daily limit${tc.daily}`)
+    expect(text).toContain(`My limits · Total limit${tc.total}`)
+    expect(text).not.toContain('Wallet Balance')
+    expect(text).not.toContain('Subscription Type')
+    if (tc.remaining != null) {
+      expect(text).toContain(tc.remaining === 0 ? 'Available quota$0.00' : 'Available quota$0.001')
+      if (tc.remaining === 0) expect(text).toContain('Quota exhausted')
+      else expect(text).not.toContain('Quota exhausted')
+      expect(text.indexOf('Available quota')).toBeGreaterThan(text.indexOf('My limits · Total limit'))
+    } else {
+      expect(text).not.toContain('Available quota')
+    }
     wrapper.unmount()
   })
 

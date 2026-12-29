@@ -157,3 +157,36 @@ func TestLegacyModerationErrorKeepsExistingClientPriority(t *testing.T) {
 	require.Contains(t, recorder.Body.String(), "content_policy_violation")
 	require.NotContains(t, recorder.Body.String(), securityaudit.ErrorCodeBlocked)
 }
+
+func TestSecurityAuditErrors_StreamingCommittedEmitsSSEEventsInsteadOfRawJSON(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	legacyBlock := &securityaudit.Decision{
+		Kind:           securityaudit.DecisionBlock,
+		HTTPStatus:     http.StatusForbidden,
+		ErrorCode:      "content_policy_violation",
+		ClientMessage:  "内容审计拦截测试",
+		AllowNextStage: false,
+		Legacy: &securityaudit.LegacyDecision{
+			Allowed:    false,
+			Blocked:    true,
+			StatusCode: http.StatusForbidden,
+			ErrorCode:  "content_policy_violation",
+			Message:    "内容审计拦截测试",
+		},
+	}
+
+	// Anthropic /v1/messages 已发出 SSE 心跳后延迟拦截：输出 event: error SSE 帧而非裸 JSON。
+	recAnth := httptest.NewRecorder()
+	cAnth, _ := gin.CreateTestContext(recAnth)
+	cAnth.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	cAnth.Header("Content-Type", "text/event-stream")
+	cAnth.Status(http.StatusOK)
+	_, _ = cAnth.Writer.WriteString(": ping\n\n")
+	cAnth.Writer.Flush()
+
+	(&GatewayHandler{}).anthropicSecurityAuditError(cAnth, legacyBlock)
+	anthOut := recAnth.Body.String()
+	require.Contains(t, anthOut, ": ping\n\nevent: error\ndata: {\"type\":\"error\"")
+	require.Contains(t, anthOut, "内容审计拦截测试")
+}

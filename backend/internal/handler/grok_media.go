@@ -155,12 +155,16 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 
-	userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, false, &streamStarted, reqLog)
-	if !acquired {
-		return
-	}
-	if userReleaseFunc != nil {
-		defer userReleaseFunc()
+	// A fully allocated owner can still retrieve or cancel an existing
+	// video. New generations must acquire a slot as usual.
+	if !endpoint.IsVideoLookupRequest() || !apiKey.User.HasNoEnterpriseSlots() {
+		userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, false, &streamStarted, reqLog)
+		if !acquired {
+			return
+		}
+		if userReleaseFunc != nil {
+			defer userReleaseFunc()
+		}
 	}
 
 	quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)

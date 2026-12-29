@@ -66,9 +66,16 @@ func (s *AuthService) loadRegistrationPolicy(ctx context.Context) (*registration
 	keys := append([]string{SettingKeyRegistrationEnabled, SettingKeyRegistrationIPBlacklist, SettingKeyEmailVerifyEnabled,
 		SettingKeyRegistrationOverseasVerifyEnabled, SettingKeyRegistrationOverseasEmailVerifyEnabled, SettingKeyRegistrationRepeatIPVerifyEnabled, SettingKeyBackendModeEnabled,
 		SettingKeyTurnstileSiteKey, SettingKeyAliyunCaptchaPrefix}, captchaProviderConfigKeys...)
-	values, err := s.settingService.settingRepo.GetMultiple(ctx, keys)
-	if err != nil {
-		return nil, ErrRegistrationVerificationUnavailable
+	var values map[string]string
+	if site := PartnerFromContext(ctx); site != nil {
+		values = site.Registration
+	} else {
+		var err error
+		values, err = s.settingService.settingRepo.GetMultiple(ctx, keys)
+		if err != nil {
+			return nil, ErrRegistrationVerificationUnavailable
+		}
+
 	}
 	flag := func(key string, defaultValue bool) bool {
 		if value, exists := values[key]; exists && value != "true" && value != "false" {
@@ -77,11 +84,19 @@ func (s *AuthService) loadRegistrationPolicy(ctx context.Context) (*registration
 		return registrationRiskSetting(values, key, defaultValue)
 	}
 	blacklist, _ := ParseRegistrationIPBlacklist(values[SettingKeyRegistrationIPBlacklist])
+	captchaValues := values
+	if site := PartnerFromContext(ctx); site != nil {
+		var err error
+		captchaValues, err = site.captchaSettings()
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &registrationPolicy{
 		registrationEnabled: values[SettingKeyRegistrationEnabled] == "true", emailVerifyEnabled: values[SettingKeyEmailVerifyEnabled] == "true",
 		backendModeEnabled: values[SettingKeyBackendModeEnabled] == "true", blacklist: blacklist,
 		overseasEnabled: flag(SettingKeyRegistrationOverseasVerifyEnabled, true), overseasEmailEnabled: flag(SettingKeyRegistrationOverseasEmailVerifyEnabled, false), repeatEnabled: flag(SettingKeyRegistrationRepeatIPVerifyEnabled, true),
-		captcha:          parseCaptchaProviderConfig(values),
+		captcha:          parseCaptchaProviderConfig(captchaValues),
 		turnstileSiteKey: values[SettingKeyTurnstileSiteKey], aliyunPrefix: values[SettingKeyAliyunCaptchaPrefix],
 	}, nil
 }
@@ -219,8 +234,8 @@ func registrationCaptchaError(err error) error {
 	return ErrRegistrationVerificationUnavailable
 }
 
-func (s *AuthService) registrationCaptchaRequired(cfg CaptchaProviderConfig) bool {
-	if s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required {
+func (s *AuthService) registrationCaptchaRequired(ctx context.Context, cfg CaptchaProviderConfig) bool {
+	if PartnerFromContext(ctx) == nil && s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required {
 		return true
 	}
 	if cfg.Policy != nil {
@@ -232,7 +247,7 @@ func (s *AuthService) registrationCaptchaRequired(cfg CaptchaProviderConfig) boo
 func (s *AuthService) verifyRegistrationSendCaptcha(ctx context.Context, input OAuthRegistrationCaptcha, p *registrationPolicy) (bool, error) {
 	network := s.registrationNetworkForPolicy(ctx, p)
 	req := p.requirements(network)
-	if !req.human && p.repeatEnabled && network.IP != "" && !input.humanVerified && !s.registrationCaptchaRequired(p.captcha) {
+	if !req.human && p.repeatEnabled && network.IP != "" && !input.humanVerified && !s.registrationCaptchaRequired(ctx, p.captcha) {
 		reader, ok := s.userRepo.(RegistrationActivityReader)
 		if !ok {
 			return false, ErrRegistrationVerificationUnavailable
@@ -267,10 +282,11 @@ func (s *AuthService) verifyRegistrationSendCaptcha(ctx context.Context, input O
 // query is performed during account creation: the repository's atomic registration
 // statement decides whether another successful signup occurred in the rolling window.
 type registrationAttempt struct {
-	policy       *registrationPolicy
-	network      RegistrationNetwork
-	dualVerified bool
-	codeErr      error
+	policy        *registrationPolicy
+	network       RegistrationNetwork
+	dualVerified  bool
+	emailVerified bool
+	codeErr       error
 }
 
 func WithRegistrationActivity(ctx context.Context, ip string, dualVerified, enabled bool) context.Context {
@@ -308,13 +324,18 @@ func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPo
 	// An overseas email-only switch must not cause unrelated domestic code lookups.
 	// If the existing global registration scene already requires human verification,
 	// a real proof attached to the required email code remains usable.
-	riskEvidence := p.riskActive() || req.email && s.registrationCaptchaRequired(p.captcha)
+	riskEvidence := p.riskActive() || req.email && s.registrationCaptchaRequired(ctx, p.captcha)
 	var riskConfigErr error
 	if req.human || riskEvidence && hasCode {
 		_, riskConfigErr = s.selectedRiskCaptcha(p)
 	}
 	if req.human && riskConfigErr != nil || req.email && s.emailService == nil {
 		return a, ErrRegistrationVerificationUnavailable
+	}
+	if site := PartnerFromContext(ctx); site != nil && (req.email || mode == registrationOrdinary && p.emailVerifyEnabled || hasCode) {
+		if err := site.checkMailer(); err != nil {
+			return a, ErrRegistrationVerificationUnavailable
+		}
 	}
 	if req.email && (!hasCode || isReservedEmail(email)) {
 		return a, req.requiredError()
@@ -347,7 +368,7 @@ func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPo
 		return nil
 	}
 	deferOrdinaryGlobal := !globalChecked && mode == registrationOrdinary && !p.emailVerifyEnabled &&
-		riskEvidence && hasCode && riskConfigErr == nil && s.emailService != nil && s.registrationCaptchaRequired(p.captcha) &&
+		riskEvidence && hasCode && riskConfigErr == nil && s.emailService != nil && s.registrationCaptchaRequired(ctx, p.captcha) &&
 		(p.captcha.Policy == nil || p.captcha.Policy.Register)
 	if !deferOrdinaryGlobal {
 		if err := checkGlobal(); err != nil {
@@ -455,6 +476,7 @@ func (s *AuthService) prepareRegistration(ctx context.Context, p *registrationPo
 	if err := ensureRiskHuman(); err != nil {
 		return a, err
 	}
+	a.emailVerified = true
 	a.dualVerified = riskEvidence && riskConfigErr == nil && currentHumanVerified
 	return a, nil
 }

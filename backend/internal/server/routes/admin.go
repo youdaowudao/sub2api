@@ -45,6 +45,7 @@ func RegisterAdminRoutes(
 		h.Admin.Account.ScopedAdminKeyAccounts,
 	}
 	admin := v1.Group("/admin", common...)
+	h.Tickets.Register(admin, true)
 	accountAdmin := accountRouteGroup{group: v1.Group("/admin"), common: common, account: h.Admin.Account}
 	registerExistingScopedAccountRoutes(accountAdmin, h)
 	{
@@ -313,10 +314,24 @@ func registerDashboardRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 }
 
 func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	partners := admin.Group("/partners")
+	partners.GET("", h.User.ListAdminPartners)
+	partners.PUT("/:siteID/state", h.User.SetPartnerState)
+	partners.GET("/:siteID/finance", h.User.AdminPartnerFinance)
+	partners.POST("/:siteID/finance", h.User.ChangeAdminPartnerFinance)
+	partners.GET("/:siteID/events", h.User.AdminPartnerEvents)
+	partners.GET("/:siteID/customers", h.User.AdminPartnerCustomers)
+	partners.GET("/:siteID/customers/:customerID/records/:book", h.User.AdminPartnerCustomerRecords)
+	partners.PUT("/:siteID/customers/:customerID/state", h.User.SetAdminPartnerCustomerState)
+
 	users := admin.Group("/users")
 	{
 		users.GET("", h.Admin.User.List)
 		users.GET("/:id", h.Admin.User.GetByID)
+		users.GET("/:id/enterprise", h.Admin.User.EnterpriseControls)
+		users.PUT("/:id/enterprise", h.Admin.User.EnterpriseControls)
+		users.POST("/:id/enterprise/transfer", h.Auth.EnterpriseTransfer)
+		users.PUT("/:id/enterprise/transfer", h.Auth.EnterpriseTransfer)
 		users.GET("/:id/inviter", h.Admin.User.GetInviter)
 		users.PUT("/:id/inviter", h.Admin.User.SetInviter)
 		users.POST("/:id/auth-identities", h.Admin.User.BindAuthIdentity)

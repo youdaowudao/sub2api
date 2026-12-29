@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -13,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 
 	"github.com/gin-gonic/gin"
 )
@@ -22,6 +22,7 @@ type AuthHandler struct {
 	cfg                  *config.Config
 	authService          *service.AuthService
 	userService          *service.UserService
+	tickets              ticket.Repository
 	settingSvc           *service.SettingService
 	promoService         *service.PromoService
 	redeemService        *service.RedeemService
@@ -48,6 +49,7 @@ func NewAuthHandler(cfg *config.Config, authService *service.AuthService, userSe
 
 // RegisterRequest represents the registration request payload
 type RegisterRequest struct {
+	EnterpriseInvitation  string `json:"enterprise_invitation"`
 	Email                 string `json:"email" binding:"required,email"`
 	Password              string `json:"password" binding:"required,min=6"`
 	VerifyCode            string `json:"verify_code"`
@@ -124,6 +126,10 @@ func respondWithTokenPair(c *gin.Context, authService *service.AuthService, user
 	tokenPair, err := authService.GenerateTokenPair(c.Request.Context(), user, "")
 	if err != nil {
 		slog.Error("failed to generate token pair", "error", err, "user_id", user.ID)
+		if user.EnterpriseID > 0 {
+			response.ErrorFrom(c, err)
+			return
+		}
 		// 回退到只返回Access Token
 		token, tokenErr := authService.GenerateToken(c.Request.Context(), user)
 		if tokenErr != nil {
@@ -194,7 +200,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	_, user, err := h.authService.RegisterWithVerification(
+	_, user, err := h.authService.RegisterEmail(
 		h.registrationContext(c),
 		req.Email,
 		req.Password,
@@ -202,6 +208,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		req.PromoCode,
 		req.InvitationCode,
 		req.AffCode,
+		req.EnterpriseInvitation,
 		service.OAuthRegistrationCaptcha{Proof: proof, RemoteIP: ip.GetClientIP(c)},
 	)
 	if err != nil {
@@ -209,6 +216,13 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
+	if user.EnterpriseID > 0 {
+		if user.EnterpriseRegistrationVerified {
+			c.Request = c.Request.WithContext(service.WithEnterpriseLoginProof(c.Request.Context(), user))
+		} else if h.enterpriseLoginChallenge(c, user, false, true) {
+			return
+		}
+	}
 	h.respondWithTokenPair(c, user)
 }
 
@@ -249,7 +263,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	token, user, err := h.authService.Login(c.Request.Context(), req.Email, req.Password)
+	token, user, err := h.authService.Login(service.WithEnterpriseStatus(c.Request.Context()), req.Email, req.Password)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -262,7 +276,11 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	// Check if TOTP 2FA is enabled for this user
-	if h.totpService != nil && h.settingSvc.IsTotpEnabled(c.Request.Context()) && user.TotpEnabled {
+	useTotp := h.totpService != nil && h.settingSvc.IsTotpEnabled(c.Request.Context()) && user.TotpEnabled
+	if user.EnterpriseID > 0 && h.enterpriseLoginChallenge(c, user, useTotp, false) {
+		return
+	}
+	if useTotp {
 		// Create a temporary login session for 2FA
 		tempToken, err := h.totpService.CreateLoginSession(c.Request.Context(), user.ID, user.Email)
 		if err != nil {
@@ -286,6 +304,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 // TotpLoginResponse represents the response when 2FA is required
 type TotpLoginResponse struct {
 	Requires2FA     bool   `json:"requires_2fa"`
+	EmailCode       bool   `json:"email_code,omitempty"`
 	TempToken       string `json:"temp_token,omitempty"`
 	UserEmailMasked string `json:"user_email_masked,omitempty"`
 }
@@ -327,17 +346,23 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 		"user_id", session.UserID,
 		"email", session.Email)
 
-	// Verify the TOTP code
-	if err := h.totpService.VerifyCode(c.Request.Context(), session.UserID, req.TotpCode); err != nil {
-		slog.Debug("login_2fa_verify_failed",
-			"user_id", session.UserID,
-			"error", err)
-		response.ErrorFrom(c, err)
-		return
-	}
+	if session.Enterprise == nil {
+		// Verify the TOTP code
+		if err := h.totpService.VerifyCode(c.Request.Context(), session.UserID, req.TotpCode); err != nil {
+			slog.Debug("login_2fa_verify_failed",
+				"user_id", session.UserID,
+				"error", err)
+			response.ErrorFrom(c, err)
+			return
+		}
 
+	}
 	// Get the user (before session deletion so we can check backend mode)
-	user, err := h.userService.GetByID(c.Request.Context(), session.UserID)
+	ctx := c.Request.Context()
+	if session.Enterprise != nil {
+		ctx = service.WithEnterpriseStatus(ctx)
+	}
+	user, err := h.userService.GetByID(ctx, session.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -352,7 +377,18 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 		return
 	}
 
+	if session.Enterprise != nil {
+		if err := h.totpService.VerifyEnterpriseSession(c.Request.Context(), session, user, req.TempToken, req.TotpCode, service.EnterpriseLogin); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		c.Request = c.Request.WithContext(service.WithEnterpriseLoginProof(c.Request.Context(), user))
+	}
 	if session.PendingOAuthBind != nil {
+		if err := h.authService.CheckEnterpriseLogin(c.Request.Context(), user); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
 		pendingSvc, err := h.pendingIdentityService()
 		if err != nil {
 			response.ErrorFrom(c, err)
@@ -414,7 +450,9 @@ func (h *AuthHandler) Login2FA(c *gin.Context) {
 	}
 
 	// Delete the login session (only after all checks pass)
-	_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
+	if session.Enterprise == nil {
+		_ = h.totpService.DeleteLoginSession(c.Request.Context(), req.TempToken)
+	}
 
 	if session.PendingOAuthBind == nil {
 		h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
@@ -432,7 +470,13 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		return
 	}
 
-	user, err := h.userService.GetByID(c.Request.Context(), subject.UserID)
+	profileCtx := service.WithEnterpriseStatus(c.Request.Context())
+	initialTickets := c.Query("tickets") == "initial"
+	checkTickets := (initialTickets || c.Query("tickets") == "1") && h.tickets != nil
+	if checkTickets && initialTickets {
+		profileCtx = service.WithTicketProfile(profileCtx)
+	}
+	user, err := h.userService.GetByID(profileCtx, subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -446,7 +490,8 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 
 	type UserResponse struct {
 		userProfileResponse
-		RunMode string `json:"run_mode"`
+		RunMode string          `json:"run_mode"`
+		Tickets *ticket.Summary `json:"tickets,omitempty"`
 	}
 
 	runMode := config.RunModeStandard
@@ -454,7 +499,20 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		runMode = h.cfg.RunMode
 	}
 
+	var summary *ticket.Summary
+	if checkTickets {
+		siteID := service.PartnerSiteID(c.Request.Context())
+		actor := ticket.Actor{ID: subject.UserID, Admin: siteID == 0 && user.IsAdmin(), SiteID: siteID, IncludeOwned: siteID == 0 && (!initialTickets || user.TicketOwnerSiteID != 0)}
+		if initialTickets && !actor.Admin && !user.HasOpenTickets && !actor.IncludeOwned {
+			summary = &ticket.Summary{Open: map[int64]int64{}, Unread: map[int64]int64{}}
+		} else if data, err := h.tickets.Summary(c.Request.Context(), actor); err == nil {
+			summary = &data
+		} else {
+			slog.Warn("ticket summary unavailable")
+		}
+	}
 	response.Success(c, UserResponse{
+		Tickets:             summary,
 		userProfileResponse: userProfileResponseFromService(user, identities),
 		RunMode:             runMode,
 	})
@@ -618,7 +676,12 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 		return
 	}
 
-	frontendBaseURL := strings.TrimSpace(h.settingSvc.GetFrontendURL(c.Request.Context()))
+	var frontendBaseURL string
+	if site := service.PartnerFromContext(c.Request.Context()); site != nil {
+		frontendBaseURL = site.ResetOrigin()
+	} else {
+		frontendBaseURL = h.settingSvc.ResolvePasswordResetFrontendURL(c.Request.Context(), c.GetHeader("Origin"))
+	}
 	if frontendBaseURL == "" {
 		slog.Error("frontend_url not configured in settings or config; cannot build password reset link")
 		response.InternalError(c, "Password reset is not configured")

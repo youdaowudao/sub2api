@@ -285,7 +285,7 @@ func TestUpdateSettingsAssistantGroupsAreIndependentAndPrivate(t *testing.T) {
 	const antigravity = service.SettingKeyAutoConnectAntigravityGroupID
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{claude: "5", service.SettingKeyQuickImportImageGroupID: "4"})
 	h.settingService.SetDefaultSubscriptionGroupReader(quickImportGroupReader{
-		4: {ID: 4, Platform: service.PlatformOpenAI, Status: service.StatusActive},
+		4: {ID: 4, Platform: service.PlatformOpenAI, Status: service.StatusActive, AllowImageGeneration: true},
 		5: {ID: 5, Platform: service.PlatformAnthropic, Status: service.StatusActive},
 		7: {ID: 7, Platform: service.PlatformOpenAI, Status: service.StatusActive},
 		8: {ID: 8, Platform: service.PlatformGemini, Status: service.StatusActive},
@@ -302,11 +302,15 @@ func TestUpdateSettingsAssistantGroupsAreIndependentAndPrivate(t *testing.T) {
 	rec = doUpdateSettings(t, h, map[string]any{dsh: 7}, nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "9", repo.values[dsh])
-	rec = doUpdateSettings(t, h, map[string]any{codex: 4, antigravity: 0}, nil)
+	rec = doUpdateSettings(t, h, map[string]any{codex: 5, antigravity: 0}, nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "8", repo.values[antigravity])
-	rec = doUpdateSettings(t, h, map[string]any{antigravity: 0}, nil)
+	require.Equal(t, "7", repo.values[codex])
+	// Coding and image generation can share a group, but the settings remain independent.
+	rec = doUpdateSettings(t, h, map[string]any{codex: 4, antigravity: 0}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "4", repo.values[codex])
+	require.Equal(t, "4", repo.values[service.SettingKeyQuickImportImageGroupID])
 	require.Equal(t, "0", repo.values[antigravity])
 
 	require.Equal(t, "9", repo.values[dsh])
@@ -440,4 +444,72 @@ func TestUpdateSettingsPasswordResetOmissionDoesNotAuditFalseChange(t *testing.T
 			require.Contains(t, auditLog.String(), service.SettingKeyPasswordResetEnabled)
 		})
 	}
+}
+
+func TestPublishAndClearSiteBrandWithoutChangingExistingPrivateContact(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeyContactInfo:   "Support for signed-in users",
+		service.SettingKeyPartnerPolicy: `{"enabled":false,"min_days":30,"min_recharge":45}`,
+	})
+	req := map[string]any{"site_brand": map[string]any{"kind": "wechat", "qr_url": "/images/qr.png", "welcome": "Demo site"}}
+	rec := doUpdateSettings(t, h, req, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"kind":"wechat","qr_url":"/images/qr.png","welcome":"Demo site"}`, repo.values[service.SettingKeySiteBrand])
+	before := repo.values[service.SettingKeySiteBrand]
+	rec = doUpdateSettings(t, h, map[string]any{"site_name": "Updated"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, before, repo.values[service.SettingKeySiteBrand])
+	require.JSONEq(t, `{"enabled":false,"min_days":30,"min_recharge":45}`, repo.values[service.SettingKeyPartnerPolicy])
+	rec = doUpdateSettings(t, h, map[string]any{"site_brand": map[string]any{"kind": "wechat", "link": "javascript:alert(1)"}}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, before, repo.values[service.SettingKeySiteBrand])
+	rec = doUpdateSettings(t, h, map[string]any{"site_brand": map[string]any{}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "null", repo.values[service.SettingKeySiteBrand])
+	require.Equal(t, "Support for signed-in users", repo.values[service.SettingKeyContactInfo])
+}
+
+func TestPartnerPolicySavedIndependently(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	rec := doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": 7, "min_recharge": 30}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"enabled":true,"min_days":7,"min_recharge":30,"collection_enabled":false,"collection_rate":1.6}`, repo.values[service.SettingKeyPartnerPolicy])
+	rec = doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": 7, "min_recharge": 30, "collection_enabled": true, "collection_rate": 0}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	rec = doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": 8, "min_recharge": 30}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"enabled":true,"min_days":8,"min_recharge":30,"collection_enabled":true,"collection_rate":0}`, repo.values[service.SettingKeyPartnerPolicy])
+
+	rec = doUpdateSettings(t, h, map[string]any{"partner_policy": map[string]any{"enabled": true, "min_days": -2}}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"enabled":true,"min_days":8,"min_recharge":30,"collection_enabled":true,"collection_rate":0}`, repo.values[service.SettingKeyPartnerPolicy])
+}
+
+func TestUpdateRedeemShopsPartialAndInvalid(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	shops := service.RedeemShops{
+		Active: 2,
+		First:  service.RedeemShop{URL: "https://first.example.org/shop/A", FeeRate: 1.8},
+		Second: service.RedeemShop{URL: "https://second.example.org/shop/B", FeeRate: 3},
+	}
+	rec := doUpdateSettings(t, h, map[string]any{"redeem_shops": shops}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var saved service.RedeemShops
+	require.NoError(t, json.Unmarshal([]byte(repo.values[service.SettingKeyRedeemShops]), &saved))
+	require.Equal(t, shops, saved)
+	rec = doUpdateSettings(t, h, map[string]any{"redeem_page_enabled": false}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), shops.Second.URL)
+	for _, bad := range []service.RedeemShop{
+		{URL: "javascript:alert(1)"},
+		{URL: "https://first.example.org", FeeRate: -1},
+		{},
+	} {
+		shops.Second = bad
+		rec = doUpdateSettings(t, h, map[string]any{"redeem_shops": shops}, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	}
+	var actual service.RedeemShops
+	require.NoError(t, json.Unmarshal([]byte(repo.values[service.SettingKeyRedeemShops]), &actual))
+	require.Equal(t, saved, actual)
 }

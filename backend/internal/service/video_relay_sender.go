@@ -16,12 +16,24 @@ import (
 // original context semantics.
 type videoRelaySenderCleanupKey struct{}
 
+// BoundAccount includes the claim's site/user/group relationship checked
+// under the repository's existing authorization snapshot and final sent CAS.
+func videoCustomerAllowed(claim *VideoRelayTask, u *User, k *APIKey, g *Group, bound bool) bool {
+	if !bound || claim.PartnerSiteID != k.PartnerSiteID {
+		return false
+	}
+	if claim.PartnerSiteID > 0 {
+		return true
+	}
+	return u.CanUseKeyGroup(g)
+}
+
 func (s *VideoRelayService) queueRoute(ctx context.Context, claim *VideoRelayTask, payload *videoRelayQueuePayload, sources *VideoRelayQueueSources, thresholds map[string]int) (*videoRelayRoute, error) {
 	u, k, g, a := sources.User, sources.Key, sources.Group, sources.Account
 	if u == nil || k == nil || g == nil || a == nil || !u.IsActive() || k.UserID != claim.UserID || k.GroupID == nil || *k.GroupID != claim.GroupID ||
 		k.Status != StatusActive && k.Status != StatusAPIKeyQuotaExhausted || k.ExpiresAt != nil && !sources.Now.Before(*k.ExpiresAt) ||
 		!g.IsActive() || !isVideoRelayGroupPlatform(g.Platform) || !GroupAllowsImageGeneration(g) || s.CheckSubmitMode(k) != nil ||
-		!u.CanBindGroup(g.ID, g.IsExclusive) || !sources.BoundAccount || a.ID != claim.AccountID || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey ||
+		!videoCustomerAllowed(claim, u, k, g, sources.BoundAccount) || a.ID != claim.AccountID || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey ||
 		g.RequirePrivacySet && !a.IsPrivacySet() || !a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos) {
 		return nil, ErrVideoRelayQueuePermission
 	}
@@ -131,6 +143,9 @@ func validateQueuedDynamicVideoSnapshot(claim *VideoRelayTask, snap *VideoRelayB
 // and inline preparation. On partial acquisition the caller still owns and
 // must release the returned user slot.
 func (s *VideoRelayService) acquireQueueSlots(ctx context.Context, releaseContext func() context.Context, claim *VideoRelayTask, sources *VideoRelayQueueSources, route *videoRelayRoute) (releaseUser, releaseAccount func(), err error) {
+	if sources.User.HasNoEnterpriseSlots() {
+		return nil, nil, ErrVideoRelayQueueUserBusy
+	}
 	concurrency := s.gateway.concurrencyService
 	if concurrency == nil {
 		if sources.User.Concurrency > 0 || route.account.Concurrency > 0 {

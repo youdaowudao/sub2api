@@ -3,6 +3,8 @@
  * Defines all application routes with lazy loading and navigation guards
  */
 
+import { visibleCustomMenuItems } from '@/utils/customMenuVisibility'
+import { enterprisePermissions } from '@/features/enterprise/permissions'
 import { createRouter, createWebHistory, START_LOCATION, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
@@ -225,6 +227,18 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Auto Connect', titleKey: 'dashboard.autoConnect.title' }
   },
   {
+    path: '/enterprise',
+    name: 'Enterprise',
+    component: () => import('@/features/enterprise/EnterpriseView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Enterprise management', titleKey: 'enterprise.management' }
+  },
+  {
+    path: '/enterprise/join',
+    name: 'EnterpriseJoin',
+    component: () => import('@/features/enterprise/EnterpriseJoin.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Join a company', titleKey: 'enterprise.transferTitle' }
+  },
+  {
     path: '/keys',
     name: 'Keys',
     component: () => import('@/views/user/KeysView.vue'),
@@ -262,6 +276,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/tickets',
+    name: 'Tickets',
+    component: () => import('@/views/user/TicketsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'My tickets', titleKey: 'tickets.personal' }
+  },
+  {
     path: '/usage',
     name: 'Usage',
     component: () => import('@/views/user/UsageView.vue'),
@@ -282,9 +302,20 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: false,
       title: 'Redeem Code',
       titleKey: 'redeem.title',
-      descriptionKey: 'redeem.description',
-      requiresRedeemPage: true
+      descriptionKey: 'redeem.description'
     }
+  },
+  {
+    path: '/partner/customers/:customerId',
+    name: 'PartnerCustomer',
+    component: () => import('@/views/user/PartnerCustomerView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Customer records', titleKey: 'partner.books.title' }
+  },
+  {
+    path: '/partner',
+    name: 'Partner',
+    component: () => import('@/views/user/PartnerView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Partner', titleKey: 'partner.title' }
   },
   {
     path: '/affiliate',
@@ -502,6 +533,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/partners/:siteId/customers/:customerId',
+    name: 'AdminPartnersCustomer',
+    component: () => import('@/views/user/PartnerCustomerView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Customer records', titleKey: 'partner.books.title' }
+  },
+  {
+    path: '/admin/partners',
+    name: 'AdminPartners',
+    component: () => import('@/views/admin/PartnersView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Partner sites', titleKey: 'partner.admin.directory' }
+  },
+  {
     path: '/admin/users',
     name: 'AdminUsers',
     component: () => import('@/views/admin/UsersView.vue'),
@@ -699,6 +742,13 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/tickets',
+    name: 'AdminTickets',
+    component: () => import('@/views/user/TicketsView.vue'),
+    props: { admin: true },
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Tickets', titleKey: 'tickets.management' }
+  },
+  {
     path: '/admin/usage',
     name: 'AdminUsage',
     component: () => import('@/views/admin/UsageView.vue'),
@@ -784,8 +834,7 @@ const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiresAdmin: true,
       title: 'Order Management',
-      titleKey: 'nav.orderManagement',
-      requiresPayment: true
+      titleKey: 'nav.orderManagement'
     }
   },
   {
@@ -915,12 +964,24 @@ router.beforeEach(async (to, _from, next) => {
 
   // Set page title
   const appStore = useAppStore()
+  if (appStore.cachedPublicSettings?.partner_customer) {
+    const publicPages = ['/home', '/login', '/register', '/email-verify', '/forgot-password', '/reset-password', '/payment/result']
+    const customerPages = [autoConnectPath, '/dashboard', '/keys', '/usage', '/redeem', '/profile', '/orders', '/tickets']
+    if (appStore.cachedPublicSettings.payment_enabled) {
+      customerPages.push('/purchase', '/payment/qrcode', '/payment/stripe', '/payment/stripe-popup')
+      publicPages.push('/payment/airwallex', '/auth/wechat/payment/callback')
+    }
+    if (!publicPages.includes(to.path) && !customerPages.includes(to.path)) {
+      next({ path: authStore.isAuthenticated ? '/dashboard' : '/home', replace: true })
+      return
+    }
+  }
   const adminSettingsStore = useAdminSettingsStore()
   const customMenuItems = [
-    ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
-    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
+    ...(visibleCustomMenuItems(appStore.cachedPublicSettings?.custom_menu_items, authStore.user)),
+    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin') : []),
   ]
-  document.title = resolveRouteDocumentTitle(to, appStore.siteName, customMenuItems)
+  document.title = resolveRouteDocumentTitle(to, appStore.siteName, customMenuItems, { billingMode: authStore.user?.enterprise_id ? 'recharge_only' : undefined })
 
   // Check if route requires authentication
   const requiresAuth = to.meta.requiresAuth !== false // Default to true
@@ -942,6 +1003,10 @@ router.beforeEach(async (to, _from, next) => {
   if (!requiresAuth) {
     // If already authenticated and trying to access login/register, redirect to appropriate dashboard
     if (authStore.isAuthenticated && (to.path === '/login' || to.path === '/register')) {
+      if (to.path === '/register' && new URLSearchParams(to.hash.slice(1)).has('enterprise')) {
+        next({ path: '/enterprise/join', hash: to.hash, replace: true })
+        return
+      }
       // In backend mode, non-admin users should NOT be redirected away from login
       // (they are blocked from all protected routes, so redirecting would cause a loop)
       if (appStore.backendModeEnabled && !authStore.isAdmin) {
@@ -1004,12 +1069,30 @@ router.beforeEach(async (to, _from, next) => {
     // Not authenticated, redirect to login
     next({
       path: '/login',
-      query: { redirect: to.fullPath } // Save intended destination
+      query: { redirect: to.name === 'EnterpriseJoin' ? to.path : to.fullPath }
     })
     return
   }
 
   // Check admin requirement
+  const companyRole = authStore.user?.enterprise_role
+  const permissions = enterprisePermissions(companyRole)
+  if (to.name === 'Enterprise' && !permissions.manageCompany) {
+    next('/profile')
+    return
+  }
+  if (companyRole && companyRole !== 'owner' && (to.path === '/partner' || to.path.startsWith('/partner/'))) {
+    next('/dashboard')
+    return
+  }
+  if (companyRole && (to.name === 'Affiliate' || to.name === 'Subscriptions')) {
+    next('/dashboard')
+    return
+  }
+  if (companyRole && !permissions.manageCompany && to.name === 'Redeem') {
+    next('/dashboard')
+    return
+  }
   if (requiresAdmin && !authStore.isAdmin) {
     // User is authenticated but not admin, redirect to user dashboard
     next('/dashboard')
@@ -1019,7 +1102,7 @@ router.beforeEach(async (to, _from, next) => {
   // 公共设置可能尚未加载（App.vue 的 onMounted 异步拉取晚于首次导航，且纯静态部署
   // 无 __APP_CONFIG__ 注入）。此时 cachedPublicSettings 为空会把 payment/risk_control
   // 误判为“未启用”而错误拦截，故这里先确保设置加载完成。
-  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription || to.meta.requiresRedeemPage) && !appStore.publicSettingsLoaded) {
+  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription) && !appStore.publicSettingsLoaded) {
     try {
       await appStore.fetchPublicSettings()
     } catch (error) {
@@ -1032,7 +1115,8 @@ router.beforeEach(async (to, _from, next) => {
   if (
     to.meta.requiresPayment &&
     appStore.publicSettingsLoaded &&
-    appStore.cachedPublicSettings?.payment_enabled === false
+    appStore.cachedPublicSettings?.payment_enabled === false &&
+    !(appStore.cachedPublicSettings?.partner_customer && ['/orders', '/payment/result'].includes(to.path))
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return
@@ -1052,15 +1136,6 @@ router.beforeEach(async (to, _from, next) => {
     to.meta.requiresSubscription &&
     appStore.publicSettingsLoaded &&
     appStore.cachedPublicSettings?.subscription_enabled === false
-  ) {
-    next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
-    return
-  }
-
-  if (
-    to.meta.requiresRedeemPage &&
-    appStore.publicSettingsLoaded &&
-    appStore.cachedPublicSettings?.redeem_page_enabled === false
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return

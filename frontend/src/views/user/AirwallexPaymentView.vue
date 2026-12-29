@@ -28,6 +28,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import {
@@ -37,6 +38,7 @@ import {
 } from '@/components/payment/paymentFlow'
 
 const { t, locale } = useI18n()
+const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -74,7 +76,7 @@ function restoreAirwallexSnapshot(): PaymentRecoverySnapshot | null {
   const resumeToken = queryString('resume_token')
   const snapshot = readPaymentRecoverySnapshot(
     window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY),
-    resumeToken ? { resumeToken } : {},
+    { resumeToken, userId: auth.user?.id, legacyPersonal: !!auth.user && !auth.user.enterprise_id },
   )
 
   if (!snapshot || snapshot.paymentType !== 'airwallex') {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -15,14 +16,14 @@ func (s *PaymentService) GetPublicOrderByResumeToken(ctx context.Context, token 
 		return nil, err
 	}
 
-	order, err := s.entClient.PaymentOrder.Get(ctx, claims.OrderID)
+	order, err := s.entClient.PaymentOrder.Query().Where(paymentorder.IDEQ(claims.OrderID), selectPaymentOperator).Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
 			return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 		}
 		return nil, fmt.Errorf("get order by resume token: %w", err)
 	}
-	if claims.UserID > 0 && order.UserID != claims.UserID {
+	if !paymentSiteMatches(ctx, order) || (claims.UserID > 0 && order.UserID != claims.UserID) {
 		return nil, invalidResumeTokenMatchError()
 	}
 	snapshot := psOrderProviderSnapshot(order)
@@ -48,7 +49,7 @@ func (s *PaymentService) GetPublicOrderByResumeToken(ctx context.Context, token 
 	if order.Status == OrderStatusPending || order.Status == OrderStatusExpired {
 		result := s.reconcilePaid(ctx, order)
 		if result == checkPaidResultAlreadyPaid || result == checkPaidResultPaidUnfulfilled {
-			order, err = s.entClient.PaymentOrder.Get(ctx, order.ID)
+			order, err = s.entClient.PaymentOrder.Query().Where(paymentorder.IDEQ(order.ID), selectPaymentOperator).Only(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("reload order by resume token: %w", err)
 			}

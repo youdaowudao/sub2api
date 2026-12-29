@@ -149,6 +149,10 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			err = service.ErrNoAvailableAccounts
 		}
 		if err != nil {
+			if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+				h.errorResponse(c, http.StatusForbidden, "permission_error", service.ErrEnterpriseFallbackGroup.Message)
+				return
+			}
 			if failoverClientGone(c) {
 				reqLog.Info("systemone.account_select_aborted_client_disconnected", zap.Error(err))
 				return

@@ -1,9 +1,10 @@
 name: CI
 
 on:
-  # dev 推送必须触发完整 CI，手动运行的结果无法满足主线的必需检查。
-  push:
-    branches: [dev]
+  # 普通推送按需验证，主线 PR 的新提交必须重新检查。
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -14,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
@@ -60,6 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
@@ -77,8 +81,12 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
@@ -114,6 +122,40 @@ jobs:
         if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' }}
         working-directory: backend
         run: go test -tags=embed -count=1 -v -run '^TestMissingAssetsAreNotFoundAndUncached$' ./internal/web
+      # 分站分支专用：取一份带网页的程序给本机预览，并对照归属清单。其他分支全部跳过。
+      - name: Partner preview program
+        id: partner_program
+        if: ${{ !cancelled() && github.ref_name == 'partner' && steps.frontend_build.outcome == 'success' }}
+        working-directory: backend
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/partner"
+          CGO_ENABLED=0 go build -tags=embed -trimpath \
+            -ldflags="-s -w -X main.Version=$(cat cmd/server/VERSION) -X main.Commit=${GITHUB_SHA} -X main.BuildType=release" \
+            -o "$RUNNER_TEMP/partner/sub2api" ./cmd/server
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/partner/COMMIT"
+      # 清单有变化只提示；收集不出来或工具自己的测试失败才算不通过。
+      - name: Partner ownership inventory
+        if: ${{ !cancelled() && steps.partner_program.outcome == 'success' }}
+        run: |
+          set -eu
+          python3 -B -m unittest discover -s tools/partner -p 'test_*.py'
+          go run tools/partner/user_scan.go backend > "$RUNNER_TEMP/partner/user_code.txt"
+          (cd backend && PARTNER_ROUTES_OUT="$RUNNER_TEMP/partner/routes.txt" \
+            go test -tags=unit -count=1 -v -run '^TestPartnerRouteInventory$' ./internal/server)
+          python3 -B tools/partner/inventory.py check \
+            --users "$RUNNER_TEMP/partner/user_code.txt" --routes "$RUNNER_TEMP/partner/routes.txt"
+      - name: Pack partner preview program
+        if: ${{ !cancelled() && steps.partner_program.outcome == 'success' }}
+        run: tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/partner-preview.tgz" partner
+      - name: Upload partner preview program
+        if: ${{ !cancelled() && steps.partner_program.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: partner-preview
+          path: ${{ runner.temp }}/partner-preview.tgz
+          if-no-files-found: error
+          retention-days: 1
       - name: Install Chinese fonts for browser validation
         id: browser_fonts
         if: ${{ !cancelled() && steps.frontend_build.outcome == 'success' }}
@@ -176,7 +218,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: admin-list-layout-${{ github.sha }}
+          name: admin-list-layout-${{ env.CANDIDATE_SHA }}
           path: .local/admin-list-layout-*/artifacts/
           include-hidden-files: true
           if-no-files-found: warn
@@ -188,7 +230,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: user-account-block-${{ github.sha }}
+          name: user-account-block-${{ env.CANDIDATE_SHA }}
           path: .local/user-account-block-browser/artifacts/
           include-hidden-files: true
           if-no-files-found: warn
@@ -197,7 +239,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: group-picker-layout-${{ github.sha }}
+          name: group-picker-layout-${{ env.CANDIDATE_SHA }}
           path: .local/group-picker-browser/artifacts/
           include-hidden-files: true
           if-no-files-found: warn
@@ -215,6 +257,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod

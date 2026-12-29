@@ -98,8 +98,8 @@ func (s *VideoRelayService) CheckSubmitMode(key *APIKey) *VideoRelayError {
 func (s *OpenAIGatewayService) videoRelayMultiplier(ctx context.Context, key *APIKey) float64 {
 	group := key.Group
 	multiplier := resolveVideoRateMultiplier(key, group.RateMultiplier)
-	if !group.VideoRateIndependent {
-		multiplier = s.ResolveUserGroupRateMultiplier(ctx, key.UserID, group.ID, group.RateMultiplier)
+	if key.PartnerSiteID == 0 && !group.VideoRateIndependent {
+		multiplier = s.ResolveUserGroupRateMultiplier(ctx, key.RateUserID(), group.ID, group.RateMultiplier)
 	}
 	return multiplier
 }
@@ -352,6 +352,8 @@ func (s *VideoRelayService) selectRoute(ctx context.Context, key *APIKey, input 
 			return nil, nil, nil, videoRelayBillingUnavailable()
 		}
 		task := &VideoRelayTask{
+			PayerID:       key.RateUserID(),
+			PartnerSiteID: key.PartnerSiteID, PartnerPurchaseRate: partnerVideoPurchase(key.Group),
 			TaskID: "video_" + hex.EncodeToString(randomID[:]), UserID: key.UserID, APIKeyID: key.ID, GroupID: key.Group.ID, AccountID: account.ID,
 			Model: input.Model, UpstreamModel: finalModel, Seconds: seconds, Resolution: resolution,
 			TotalCost: cost.TotalCost, HoldAmount: cost.ActualCost, RateMultiplier: multiplier, UpstreamCost: upstreamCost, ReservationQuote: quote, BillingSnapshotRaw: snapshot,
@@ -739,8 +741,11 @@ func (s *VideoRelayService) Submit(c *gin.Context, key *APIKey, input VideoRelay
 			s.wakeQueue()
 			return persisted, nil, false
 		}
-		if errors.Is(err, ErrBatchImageInsufficientBalance) {
+		if errors.Is(err, ErrBatchImageInsufficientBalance) || errors.Is(err, ErrEnterpriseBalanceInsufficient) {
 			return nil, videoRelayBalanceFailure(candidate.ReservationQuote, err), false
+		}
+		if errors.Is(err, ErrEnterpriseQuotaExceeded) {
+			return nil, &VideoRelayError{Status: http.StatusTooManyRequests, Code: "enterprise_quota_exceeded", Message: ErrEnterpriseQuotaExceeded.Message}, false
 		}
 		if err != nil {
 			return nil, videoRelayBillingUnavailable(), false
@@ -1086,11 +1091,18 @@ func (s *VideoRelayService) settleVideoRelayForCustomer(ctx context.Context, tas
 }
 
 func (s *VideoRelayService) videoRelayBillingParams(task *VideoRelayTask, sources *VideoRelayBillingSources, amounts VideoRelaySettlementAmounts) *postUsageBillingParams {
-	return &postUsageBillingParams{
+	// Video settlement reloads the user and key from its task after the web
+	// request is gone. Preserve the same site used to settle the charge.
+	sources.Key.PartnerSiteID = task.PartnerSiteID
+	params := &postUsageBillingParams{
 		Cost: &CostBreakdown{ActualCost: amounts.ActualCost, TotalCost: amounts.TotalCost},
 		User: &sources.User, APIKey: &sources.Key, Account: &sources.Account, APIKeyService: s.keys,
 		AccountRateMultiplier: sources.Account.BillingRateMultiplier(), Platform: PlatformOpenAI,
 	}
+	if sources.User.EnterpriseID != 0 {
+		params.DeductionKey = balanceNotifyDeductionKey(task.APIKeyID, task.UsageRequestID())
+	}
+	return params
 }
 
 func (s *VideoRelayService) settleVideoRelay(ctx, cleanup context.Context, task *VideoRelayTask, change VideoRelaySettlement) (*VideoRelayTask, *UsageBillingApplyResult, error) {
@@ -1130,7 +1142,7 @@ func (s *VideoRelayService) settleVideoRelay(ctx, cleanup context.Context, task 
 		default:
 		}
 	}
-	s.invalidateFunds(cleanup, task, charged)
+	s.invalidateFunds(cleanup, updated, charged)
 	if charged && params != nil && VideoRelayTrackingCanceled(cleanup) == nil {
 		s.finishCharge(cleanup, params, result)
 	}
@@ -1149,14 +1161,23 @@ func (s *VideoRelayService) invalidateFunds(ctx context.Context, task *VideoRela
 		cacheCtx, cancel = context.WithTimeout(ctx, postUsageBillingTimeout)
 	}
 	defer cancel()
+	refund := task.BillingState == VideoRelayRefunded || (charged && task.ChargedAmountText != nil && *task.ChargedAmountText != task.HoldAmountText)
 	if cache := s.gateway.billingCacheService; cache != nil && VideoRelayTrackingCanceled(cacheCtx) == nil {
-		_ = cache.InvalidateUserBalance(cacheCtx, task.UserID)
+		if !charged || refund || !task.IsEnterpriseMember() {
+			cache.invalidateMediaFunds(cacheCtx, task.BalancePayerID(), task.UserID, task.QuotaExceeded, refund)
+		}
 		if charged && VideoRelayTrackingCanceled(cacheCtx) == nil {
 			_ = cache.InvalidateAPIKeyRateLimit(cacheCtx, task.APIKeyID)
 		}
 	}
 	if s.keys != nil && VideoRelayTrackingCanceled(cacheCtx) == nil {
-		s.keys.InvalidateAuthCacheByUserID(cacheCtx, task.UserID)
+		if charged || !task.IsEnterpriseMember() {
+			// A charge can exhaust the original Key even if the member still
+			// has money available. Its cached status belongs to the actor.
+			s.keys.InvalidateAuthCacheByUserID(cacheCtx, task.UserID)
+		} else if refund {
+			s.keys.InvalidateAuthCacheByUserID(cacheCtx, task.BalancePayerID())
+		}
 	}
 }
 
@@ -1178,6 +1199,7 @@ func (s *VideoRelayService) finishCharge(ctx context.Context, params *postUsageB
 		}
 	}
 	if deps.balanceNotifyService != nil && VideoRelayTrackingCanceled(ctx) == nil {
+		params.customerMail = PartnerFromContext(ctx)
 		deps.balanceNotifyService.submitUsageNotifications(params, deps, result)
 	}
 }

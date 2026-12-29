@@ -1,9 +1,17 @@
 <template>
   <div class="card balance-notify-panel">
     <div class="set-sec">
+      <div v-if="authStore.user?.enterprise_role === 'admin'" class="set-row">
+        <span class="set-ic"><Icon name="bell" size="md" /></span>
+        <div class="set-main"><b>{{ t('enterprise.companyNotice') }}</b><small>{{ t('enterprise.companyNoticeHint') }}</small></div>
+        <label class="relative inline-flex items-center cursor-pointer">
+          <input type="checkbox" :checked="authStore.user.company_notify_enabled !== false" :disabled="savingCompany" :aria-label="t('enterprise.companyNotice')" @change="toggleCompany" class="sr-only peer" />
+          <span class="switch" :class="{ on: authStore.user.company_notify_enabled !== false }"></span>
+        </label>
+      </div>
       <div class="set-row">
         <span class="set-ic"><Icon name="bell" size="md" /></span>
-        <div class="set-main"><b>{{ t('profile.balanceNotify.title') }}</b><small>{{ t('profile.balanceNotify.description') }}</small></div>
+        <div class="set-main"><b>{{ t(ownQuota ? 'enterprise.ownNotice' : authStore.user?.enterprise_id ? 'enterprise.companyNotice' : 'profile.balanceNotify.title') }}</b><small>{{ t(ownQuota ? 'enterprise.ownNoticeHint' : authStore.user?.enterprise_id ? 'enterprise.companyNoticeHint' : 'profile.balanceNotify.description') }}</small></div>
         <label class="relative inline-flex items-center cursor-pointer">
           <input type="checkbox" v-model="notifyEnabled" :disabled="savingToggle" :aria-label="t('profile.balanceNotify.enabled')" @change="handleToggle" class="sr-only peer" />
           <span class="switch" :class="{ on: notifyEnabled }"></span>
@@ -13,8 +21,8 @@
         <!-- Custom threshold with save button -->
         <div class="form">
           <label class="input-label">
-            {{ t('profile.balanceNotify.threshold') }}
-            <span class="text-xs text-gray-400 ml-2">{{ t('profile.balanceNotify.thresholdHint') }}</span>
+            {{ t(ownQuota ? 'enterprise.quotaThreshold' : authStore.user?.enterprise_id ? 'enterprise.companyThreshold' : 'profile.balanceNotify.threshold') }}
+            <span class="text-xs text-gray-400 ml-2">{{ t(ownQuota ? 'enterprise.ownThreshold' : 'profile.balanceNotify.thresholdHint') }}</span>
           </label>
           <div class="flex items-center gap-2">
             <span class="text-gray-500">¥</span>
@@ -24,7 +32,7 @@
               min="0"
               step="0.01"
               class="input flex-1"
-              :placeholder="systemDefaultThreshold > 0 ? `${t('profile.balanceNotify.systemDefault')} ¥${systemDefaultThreshold.toFixed(2)}` : t('profile.balanceNotify.thresholdPlaceholder')"
+              :placeholder="thresholdPlaceholder"
             />
             <button
               @click="handleThresholdUpdate"
@@ -37,7 +45,7 @@
         </div>
 
         <!-- Email list with toggles -->
-        <div class="notify-email-settings">
+        <div v-if="!ownQuota" class="notify-email-settings">
           <div class="set-row"><span class="set-ic"><Icon name="mail" size="md" /></span><div class="set-main"><b>{{ t('profile.balanceNotify.extraEmails') }}</b><small>{{ t('profile.balanceNotify.extraEmailsHint') }}</small></div></div>
           <div class="notify-email-body">
           <div v-if="emailEntries.length === 0" class="mb-3 rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-700">
@@ -190,6 +198,25 @@ const { t } = useI18n()
 const authStore = useAuthStore()
 const appStore = useAppStore()
 
+const ownQuota = computed(() => authStore.user?.enterprise_role === 'admin' || authStore.user?.enterprise_role === 'member')
+const thresholdPlaceholder = computed(() => {
+  if (ownQuota.value) return t('enterprise.ownThreshold')
+  const threshold = props.systemDefaultThreshold || (authStore.user?.enterprise_id ? 10 : 0)
+  return threshold > 0 ? `${t('profile.balanceNotify.systemDefault')} ¥${threshold.toFixed(2)}` : t('profile.balanceNotify.thresholdPlaceholder')
+})
+const savingCompany = ref(false)
+async function toggleCompany(event: Event) {
+  const input = event.target as HTMLInputElement
+  savingCompany.value = true
+  try {
+    authStore.user = await userAPI.updateProfile({ company_notify_enabled: input.checked })
+  } catch (err: unknown) {
+    input.checked = !input.checked
+    appStore.showError(extractApiErrorMessage(err, t('common.error')))
+  } finally {
+    savingCompany.value = false
+  }
+}
 const notifyEnabled = ref(props.enabled)
 const customThreshold = ref<number | null>(props.threshold)
 const emailEntries = ref<NotifyEmailEntry[]>([...props.extraEmails])

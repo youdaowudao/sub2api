@@ -1158,10 +1158,6 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		return nil, s.writeGoogleError(c, http.StatusNotFound, "Unsupported action: "+action)
 	}
 
-	// Some Gemini upstreams validate tool call parts strictly; ensure any `functionCall` part includes a
-	// `thoughtSignature` to avoid frequent INVALID_ARGUMENT 400s.
-	body = ensureGeminiFunctionCallThoughtSignatures(body)
-
 	mappedModel := geminiNativeMappedModel(account, originalModel)
 	if action != "countTokens" && geminiImageGenerationDenied(c, body, originalModel, mappedModel) {
 		return nil, s.writeGoogleError(c, http.StatusBadRequest, ImageGenerationPermissionMessage())
@@ -1210,6 +1206,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 
 	if action != "countTokens" && !geminiImageCapabilityModelAllowed(ctx, account, mappedModel) {
 		return nil, ErrGeminiImageCapabilityUnavailable
+	}
+	if !isClaudeModelName(mappedModel) {
+		body = ensureGeminiFunctionCallThoughtSignatures(body)
 	}
 	if async != nil {
 		if !GeminiImageTaskAccountEligible(account) || action != "generateContent" || useUpstreamStream {

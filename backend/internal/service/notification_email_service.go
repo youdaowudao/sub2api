@@ -25,6 +25,8 @@ const (
 	NotificationEmailEventNotificationEmailVerifyCode = "notification_email.verify_code"
 	NotificationEmailEventSubscriptionPurchaseSuccess = "subscription.purchase_success"
 	NotificationEmailEventSubscriptionExpiryReminder  = "subscription.expiry_reminder"
+	NotificationEmailEventEnterpriseBalance           = "enterprise.balance_low"
+	NotificationEmailEventEnterpriseQuota             = "enterprise.quota_low"
 	NotificationEmailEventBalanceLow                  = "balance.low"
 	NotificationEmailEventBalanceRechargeSuccess      = "balance.recharge_success"
 	NotificationEmailEventAccountQuotaAlert           = "account.quota_alert"
@@ -182,9 +184,10 @@ func (e notificationEmailDeliveryError) Unwrap() error {
 }
 
 type notificationEmailUnsubscribeClaims struct {
-	Email string `json:"email"`
-	Event string `json:"event"`
-	Exp   int64  `json:"exp"`
+	SiteID int64  `json:"site_id,omitempty"`
+	Email  string `json:"email"`
+	Event  string `json:"event"`
+	Exp    int64  `json:"exp"`
 }
 
 func NewNotificationEmailService(settingRepo SettingRepository, emailService *EmailService) *NotificationEmailService {
@@ -372,6 +375,10 @@ func (s *NotificationEmailService) PreviewTemplate(ctx context.Context, input No
 	return renderNotificationEmail(normalizedEvent, subject, htmlBody, variables, nil)
 }
 
+// The standard balance templates in both locales use a recharge_url anchor.
+// Preserve all other links, including unsubscribe.
+var balanceRechargeAnchor = regexp.MustCompile(`(?i)<a\b[^>]*\bhref\s*=\s*["']{{\s*recharge_url\s*}}["'][^>]*>[^<]*</a>`)
+
 func (s *NotificationEmailService) Send(ctx context.Context, input NotificationEmailSendInput) error {
 	info, normalizedEvent, err := s.eventInfo(input.Event)
 	if err != nil {
@@ -401,6 +408,9 @@ func (s *NotificationEmailService) Send(ctx context.Context, input NotificationE
 		return notificationEmailTemplateErr(err)
 	}
 	variables := s.runtimeVariables(ctx, normalizedEvent, locale, input)
+	if site := PartnerFromContext(ctx); site != nil && normalizedEvent == NotificationEmailEventBalanceLow && variables["recharge_url"] == "" {
+		tmpl.HTML = balanceRechargeAnchor.ReplaceAllString(tmpl.HTML, "")
+	}
 	rendered, err := renderNotificationEmail(normalizedEvent, tmpl.Subject, tmpl.HTML, variables, input.RawHTMLVariables)
 	if err != nil {
 		return notificationEmailTemplateErr(err)
@@ -439,7 +449,7 @@ func (s *NotificationEmailService) RememberRecipientLocale(ctx context.Context, 
 	if userID > 0 {
 		_ = s.settingRepo.Set(ctx, notificationEmailLocaleUserKeyPrefix+strconv.FormatInt(userID, 10), locale)
 	}
-	if emailHash := notificationEmailHash(email); emailHash != "" {
+	if emailHash := notificationEmailHash(verificationMailboxKey(ctx, email)); emailHash != "" {
 		_ = s.settingRepo.Set(ctx, notificationEmailLocaleEmailKeyPrefix+emailHash, locale)
 	}
 }
@@ -453,7 +463,7 @@ func (s *NotificationEmailService) ResolveRecipientLocale(ctx context.Context, u
 			return normalizeNotificationLocale(locale)
 		}
 	}
-	if emailHash := notificationEmailHash(email); emailHash != "" {
+	if emailHash := notificationEmailHash(verificationMailboxKey(ctx, email)); emailHash != "" {
 		if locale, err := s.settingRepo.GetValue(ctx, notificationEmailLocaleEmailKeyPrefix+emailHash); err == nil && strings.TrimSpace(locale) != "" {
 			return normalizeNotificationLocale(locale)
 		}
@@ -469,7 +479,11 @@ func (s *NotificationEmailService) IsUnsubscribed(ctx context.Context, email, ev
 	if !info.Optional {
 		return false, nil
 	}
-	for _, key := range []string{notificationEmailPreferenceKey(normalizedEvent, email), legacyNotificationEmailPreferenceKey(normalizedEvent, email)} {
+	keys := []string{notificationEmailPreferenceKey(normalizedEvent, verificationMailboxKey(ctx, email))}
+	if PartnerFromContext(ctx) == nil {
+		keys = append(keys, legacyNotificationEmailPreferenceKey(normalizedEvent, email))
+	}
+	for _, key := range keys {
 		if strings.TrimSpace(key) == "" {
 			continue
 		}
@@ -489,6 +503,9 @@ func (s *NotificationEmailService) Unsubscribe(ctx context.Context, token string
 	if err != nil {
 		return NotificationEmailUnsubscribeResult{}, err
 	}
+	if claims.SiteID != PartnerSiteID(ctx) {
+		return NotificationEmailUnsubscribeResult{}, ErrPartnerSiteNotFound
+	}
 	info, normalizedEvent, err := s.eventInfo(claims.Event)
 	if err != nil {
 		return NotificationEmailUnsubscribeResult{}, err
@@ -496,7 +513,7 @@ func (s *NotificationEmailService) Unsubscribe(ctx context.Context, token string
 	if !info.Optional {
 		return NotificationEmailUnsubscribeResult{}, fmt.Errorf("%s is transactional and cannot be unsubscribed", normalizedEvent)
 	}
-	if err := s.settingRepo.Set(ctx, notificationEmailPreferenceKey(normalizedEvent, claims.Email), "unsubscribed"); err != nil {
+	if err := s.settingRepo.Set(ctx, notificationEmailPreferenceKey(normalizedEvent, verificationMailboxKey(ctx, claims.Email)), "unsubscribed"); err != nil {
 		return NotificationEmailUnsubscribeResult{}, err
 	}
 	return NotificationEmailUnsubscribeResult{Event: normalizedEvent, Email: claims.Email, Done: true}, nil
@@ -526,8 +543,38 @@ func (s *NotificationEmailService) sampleVariables(ctx context.Context, event, l
 
 func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, locale string, input NotificationEmailSendInput) map[string]string {
 	variables := s.sampleVariables(ctx, event, locale)
+	if event == NotificationEmailEventEnterpriseBalance || event == NotificationEmailEventEnterpriseQuota {
+		for _, field := range notificationEmailEventDefinitions[event].Placeholders {
+			if _, ok := input.Variables[field]; !ok {
+				variables[field] = "—"
+			}
+		}
+	}
 	for key, value := range input.Variables {
 		variables[key] = value
+	}
+	if event == NotificationEmailEventEnterpriseQuota {
+		monthly := variables["monthly_reset"] == "1"
+		for _, scope := range []string{"daily", "total"} {
+			variables[scope+"_display"] = "block"
+			if variables[scope+"_limit"] == "—" {
+				variables[scope+"_display"] = "none"
+			}
+		}
+		if locale == notificationEmailLocaleChinese {
+			variables["monthly_reset"] = "累计额度不自动恢复。"
+			if monthly {
+				variables["monthly_reset"] = "按自然月计算，每月 1 日恢复。"
+			}
+		} else {
+			variables["monthly_reset"] = "The cumulative limit does not reset automatically."
+			if monthly {
+				variables["monthly_reset"] = "Resets on the first day of each month."
+			}
+		}
+		if variables["total_limit"] == "—" {
+			variables["monthly_reset"] = ""
+		}
 	}
 	if event == NotificationEmailEventOpsScheduledReport {
 		// Scheduled reports may be sent by integrations that only provide report_html.
@@ -571,6 +618,9 @@ func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, 
 }
 
 func (s *NotificationEmailService) siteName(ctx context.Context) string {
+	if site := PartnerFromContext(ctx); site != nil {
+		return site.PublicSettings().SiteName
+	}
 	if s == nil || s.settingRepo == nil {
 		return defaultSiteName
 	}
@@ -582,6 +632,19 @@ func (s *NotificationEmailService) siteName(ctx context.Context) string {
 }
 
 func (s *NotificationEmailService) baseURL(ctx context.Context) string {
+	if site := PartnerFromContext(ctx); site != nil {
+		// The unsubscribe endpoint is a signed GET. It works on the API
+		// address even while the site has no interactive website.
+		if site.ToolProfile != nil {
+			if site.ToolProfile.WebOrigin == "" {
+				return site.ToolProfile.APIOrigin
+			}
+			if !site.Enabled {
+				return site.ToolProfile.WebOrigin
+			}
+		}
+		return site.ResetOrigin()
+	}
 	if s == nil || s.settingRepo == nil {
 		return ""
 	}
@@ -612,7 +675,7 @@ func (s *NotificationEmailService) createUnsubscribeToken(ctx context.Context, e
 	if err != nil {
 		return "", err
 	}
-	claims := notificationEmailUnsubscribeClaims{Email: strings.TrimSpace(email), Event: event, Exp: time.Now().Add(notificationEmailUnsubscribeTTL).Unix()}
+	claims := notificationEmailUnsubscribeClaims{SiteID: PartnerSiteID(ctx), Email: strings.TrimSpace(email), Event: event, Exp: time.Now().Add(notificationEmailUnsubscribeTTL).Unix()}
 	payload, err := json.Marshal(claims)
 	if err != nil {
 		return "", err
@@ -1026,6 +1089,8 @@ var notificationEmailEventOrder = []string{
 	NotificationEmailEventNotificationEmailVerifyCode,
 	NotificationEmailEventSubscriptionPurchaseSuccess,
 	NotificationEmailEventSubscriptionExpiryReminder,
+	NotificationEmailEventEnterpriseBalance,
+	NotificationEmailEventEnterpriseQuota,
 	NotificationEmailEventBalanceLow,
 	NotificationEmailEventBalanceRechargeSuccess,
 	NotificationEmailEventAccountQuotaAlert,
@@ -1076,6 +1141,14 @@ var notificationEmailEventDefinitions = map[string]NotificationEmailEventInfo{
 		Category:     "subscription",
 		Optional:     true,
 		Placeholders: append(append([]string{}, notificationEmailCommonPlaceholders...), "subscription_group", "expiry_time", "days_remaining", "unsubscribe_url"),
+	},
+	NotificationEmailEventEnterpriseBalance: {
+		Event: NotificationEmailEventEnterpriseBalance, Label: "Company balance alert", Description: "Sent to company owners and administrators when total funds fall below the alert threshold.", Category: "billing", Optional: true,
+		Placeholders: append(append([]string{}, notificationEmailCommonPlaceholders...), "current_balance", "frozen_balance", "threshold", "unsubscribe_url"),
+	},
+	NotificationEmailEventEnterpriseQuota: {
+		Event: NotificationEmailEventEnterpriseQuota, Label: "Personal spending limit alert", Description: "Sent only to the member when a personal limit crosses the configured threshold.", Category: "billing", Optional: true,
+		Placeholders: append(append([]string{}, notificationEmailCommonPlaceholders...), "threshold", "daily_limit", "daily_used", "daily_remaining", "total_limit", "total_used", "total_remaining", "monthly_reset", "daily_display", "total_display", "unsubscribe_url"),
 	},
 	NotificationEmailEventBalanceLow: {
 		Event:        NotificationEmailEventBalanceLow,
@@ -1252,6 +1325,36 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 <p>您的 <strong>{{subscription_group}}</strong> 订阅将在 <strong>{{days_remaining}}</strong> 天后到期。</p>
 <p>到期时间：<strong>{{expiry_time}}</strong></p>
 <p class="muted"><a href="{{unsubscribe_url}}">退订此类订阅提醒</a></p>`),
+		},
+	},
+	NotificationEmailEventEnterpriseBalance: {
+		notificationEmailDefaultLocale: {
+			Subject: "[{{site_name}}] Company balance alert",
+			HTML: notificationEmailCard("#d97706", "Company balance alert", `<p>Company funds have fallen below ¥{{threshold}}.</p>
+ <p>Available ¥{{current_balance}} · Held for tasks ¥{{frozen_balance}}</p>
+ <p class="muted"><a href="{{unsubscribe_url}}">Unsubscribe from company balance alerts</a></p>`),
+		},
+		notificationEmailLocaleChinese: {
+			Subject: "[{{site_name}}] 公司余额提醒",
+			HTML: notificationEmailCard("#d97706", "公司余额提醒", `<p>公司可用余额与冻结金额合计已低于 ¥{{threshold}}。</p>
+ <p>可用余额 ¥{{current_balance}} · 任务冻结 ¥{{frozen_balance}}</p>
+ <p class="muted"><a href="{{unsubscribe_url}}">退订公司余额提醒</a></p>`),
+		},
+	},
+	NotificationEmailEventEnterpriseQuota: {
+		notificationEmailDefaultLocale: {
+			Subject: "[{{site_name}}] Personal spending alert",
+			HTML: notificationEmailCard("#d97706", "Personal spending alert", `<p>Your remaining daily or total allowance has fallen below ¥{{threshold}}.</p>
+ <p style="display:{{daily_display}}">Daily limit ¥{{daily_limit}} · Used ¥{{daily_used}} · Remaining ¥{{daily_remaining}}. Resets at midnight.</p>
+ <p style="display:{{total_display}}">Limit ¥{{total_limit}} · Used ¥{{total_used}} · Remaining ¥{{total_remaining}}. {{monthly_reset}}</p>
+ <p class="muted"><a href="{{unsubscribe_url}}">Unsubscribe from personal spending alerts</a></p>`),
+		},
+		notificationEmailLocaleChinese: {
+			Subject: "[{{site_name}}] 我的额度提醒",
+			HTML: notificationEmailCard("#d97706", "我的额度提醒", `<p>你的每日或总剩余额度已低于 ¥{{threshold}}。</p>
+ <p style="display:{{daily_display}}">每日上限 ¥{{daily_limit}} · 已用 ¥{{daily_used}} · 剩余 ¥{{daily_remaining}}。每日零点恢复。</p>
+ <p style="display:{{total_display}}">额度上限 ¥{{total_limit}} · 已用 ¥{{total_used}} · 剩余 ¥{{total_remaining}}。{{monthly_reset}}</p>
+ <p class="muted"><a href="{{unsubscribe_url}}">退订个人额度提醒</a></p>`),
 		},
 	},
 	NotificationEmailEventBalanceLow: {

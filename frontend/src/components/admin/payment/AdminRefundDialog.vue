@@ -47,23 +47,28 @@
         </div>
       </div>
 
+      <p v-if="order?.operator_email" class="break-words text-sm text-gray-600 dark:text-gray-300">{{ t('enterprise.operator') }} {{ order.operator_email }} · {{ t('enterprise.refundDestination') }}</p>
+      <p v-if="order?.status === 'FAILED'" class="text-sm text-amber-700 dark:text-amber-400">
+        {{ t('enterprise.transferRefundHint') }}
+      </p>
       <!-- Deduct Balance -->
-      <div>
+      <div v-else>
         <div class="flex items-center gap-2">
           <input
             id="deduct-balance"
             v-model="form.deduct_balance"
+            :disabled="partnerOrder"
             type="checkbox"
             class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
           />
           <label for="deduct-balance" class="text-sm text-gray-700 dark:text-gray-300">
-            {{ t('payment.admin.deductBalance') }}
+            {{ partnerOrder ? t('partner.online.originalWallet') : t('payment.admin.deductBalance') }}
           </label>
           <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.deductBalanceHint') }}</span>
         </div>
 
         <!-- User Balance Info (when deduct_balance is checked) -->
-        <div v-if="form.deduct_balance && userBalance != null" class="mt-3 grid grid-cols-2 gap-3">
+        <div v-if="!partnerOrder && form.deduct_balance && userBalance != null" class="mt-3 grid grid-cols-2 gap-3">
           <div class="rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-700">
             <div class="text-gray-500 dark:text-gray-400">{{ t('payment.admin.userBalance') }}</div>
             <div class="mt-1 font-semibold text-gray-900 dark:text-white">{{ creditedAmountSymbol }}{{ userBalance.toFixed(2) }}</div>
@@ -92,8 +97,8 @@
       </div>
 
       <!-- Refund Amount -->
-      <div>
-        <label class="input-label">{{ t('payment.admin.refundAmount') }}</label>
+      <div v-if="order?.status !== 'FAILED'">
+        <label class="input-label">{{ partnerOrder ? t('partner.online.remove') : t('payment.admin.refundAmount') }}</label>
         <div class="relative">
           <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">{{ creditedAmountSymbol }}</span>
           <input
@@ -132,7 +137,7 @@
       </div>
 
       <!-- Force Refund -->
-      <div v-if="requireForce" class="flex items-center gap-2">
+      <div v-if="requireForce && !partnerOrder" class="flex items-center gap-2">
         <input
           id="force-refund"
           v-model="form.force"
@@ -156,7 +161,7 @@
           :disabled="submitting || form.amount <= 0 || (requireForce && !form.force)"
           class="rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-dark-800"
         >
-          {{ submitting ? t('common.processing') : t('payment.admin.confirmRefund') }}
+          {{ submitting ? t('common.processing') : partnerOrder ? t('partner.online.reserve') : t('payment.admin.confirmRefund') }}
         </button>
       </div>
     </template>
@@ -187,7 +192,8 @@ const emit = defineEmits<{
   (e: 'cancel'): void
 }>()
 
-const creditedAmountSymbol = currencySymbol('USD')
+const partnerOrder = computed(() => props.order?.order_type === 'partner_customer' || props.order?.order_type === 'partner_stock')
+const creditedAmountSymbol = computed(() => partnerOrder.value ? '¥' : currencySymbol('USD'))
 
 const paymentAmountSymbol = computed(() => currencySymbol(props.order?.currency))
 
@@ -213,7 +219,7 @@ const maxRefundable = computed(() => {
 })
 
 const balanceInsufficient = computed(() => {
-  if (props.userBalance == null || !props.order) return false
+  if (partnerOrder.value || props.userBalance == null || !props.order) return false
   return props.userBalance < form.amount
 })
 
@@ -226,7 +232,7 @@ watch(() => props.show, (val) => {
       form.amount = maxRefundable.value
     }
     form.reason = props.order.refund_request_reason || ''
-    form.deduct_balance = true
+    form.deduct_balance = props.order.status !== 'FAILED'
     form.force = false
   }
 })

@@ -193,7 +193,7 @@ func (f wsTurnAPIKeyLookupFunc) GetByKey(ctx context.Context, key string) (*serv
 	return f(ctx, key)
 }
 
-func TestRefreshOpenAIWSTurnBillingAPIKey(t *testing.T) {
+func wsBillingKeyFixture() (*service.APIKey, func(func(*service.APIKey)) *service.APIKey) {
 	groupID := int64(77)
 	conn := &service.APIKey{
 		ID:      5,
@@ -217,6 +217,11 @@ func TestRefreshOpenAIWSTurnBillingAPIKey(t *testing.T) {
 		return k
 	}
 
+	return conn, latestWith
+}
+
+func TestRefreshOpenAIWSTurnBillingAPIKey(t *testing.T) {
+	conn, latestWith := wsBillingKeyFixture()
 	t.Run("same group adopts the latest group and nothing else", func(t *testing.T) {
 		got := refreshOpenAIWSTurnBillingAPIKey(context.Background(), wsTurnAPIKeyLookupFunc(func(ctx context.Context, key string) (*service.APIKey, error) {
 			require.Equal(t, "sk-conn", key)

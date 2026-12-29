@@ -9,14 +9,16 @@ import (
 
 // CustomMenuItem represents a user-configured custom menu entry.
 type CustomMenuItem struct {
-	ID             string `json:"id"`
-	Label          string `json:"label"`
-	IconSVG        string `json:"icon_svg"`
-	URL            string `json:"url"`
-	PageSlug       string `json:"page_slug,omitempty"`
-	Visibility     string `json:"visibility"` // "user" or "admin"
-	SortOrder      int    `json:"sort_order"`
-	HideOpenButton bool   `json:"hide_open_button,omitempty"`
+	ShowForEnterprise *bool  `json:"show_for_enterprise,omitempty"`
+	ShowForPartner    *bool  `json:"show_for_partner,omitempty"`
+	ID                string `json:"id"`
+	Label             string `json:"label"`
+	IconSVG           string `json:"icon_svg"`
+	URL               string `json:"url"`
+	PageSlug          string `json:"page_slug,omitempty"`
+	Visibility        string `json:"visibility"` // "user" or "admin"
+	SortOrder         int    `json:"sort_order"`
+	HideOpenButton    bool   `json:"hide_open_button,omitempty"`
 }
 
 // CustomEndpoint represents an admin-configured API endpoint for quick copy.
@@ -44,6 +46,7 @@ type SystemSettings struct {
 	PromoCodeEnabled                       bool                         `json:"promo_code_enabled"`
 	PasswordResetEnabled                   bool                         `json:"password_reset_enabled"`
 	FrontendURL                            string                       `json:"frontend_url"`
+	FrontendURLAllowlist                   []string                     `json:"frontend_url_allowlist"`
 	InvitationCodeEnabled                  bool                         `json:"invitation_code_enabled"`
 	TotpEnabled                            bool                         `json:"totp_enabled"`                   // TOTP 双因素认证
 	TotpEncryptionKeyConfigured            bool                         `json:"totp_encryption_key_configured"` // TOTP 加密密钥是否已配置
@@ -158,18 +161,20 @@ type SystemSettings struct {
 	GoogleOAuthRedirectURL            string `json:"google_oauth_redirect_url"`
 	GoogleOAuthFrontendRedirectURL    string `json:"google_oauth_frontend_redirect_url"`
 
-	SiteName                string  `json:"site_name"`
-	SiteLogo                string  `json:"site_logo"`
-	SiteSubtitle            string  `json:"site_subtitle"`
-	APIBaseURL              string  `json:"api_base_url"`
-	ContactInfo             string  `json:"contact_info"`
-	DocURL                  string  `json:"doc_url"`
-	HomeContent             string  `json:"home_content"`
-	CompactHomeEnabled      bool    `json:"compact_home_enabled"`
-	HideCcsImportButton     bool    `json:"hide_ccs_import_button"`
-	QuickImportImageGroupID int64   `json:"quick_import_image_group_id"`
-	QuickImportGPTGroupIDs  []int64 `json:"quick_import_gpt_group_ids"`
-	QuickImportTextModelID  string  `json:"quick_import_text_model_id"`
+	SiteName                string                 `json:"site_name"`
+	SiteLogo                string                 `json:"site_logo"`
+	SiteSubtitle            string                 `json:"site_subtitle"`
+	APIBaseURL              string                 `json:"api_base_url"`
+	ContactInfo             string                 `json:"contact_info"`
+	SiteBrand               *service.SiteBrand     `json:"site_brand"`
+	PartnerPolicy           *service.PartnerPolicy `json:"partner_policy"`
+	DocURL                  string                 `json:"doc_url"`
+	HomeContent             string                 `json:"home_content"`
+	CompactHomeEnabled      bool                   `json:"compact_home_enabled"`
+	HideCcsImportButton     bool                   `json:"hide_ccs_import_button"`
+	QuickImportImageGroupID int64                  `json:"quick_import_image_group_id"`
+	QuickImportGPTGroupIDs  []int64                `json:"quick_import_gpt_group_ids"`
+	QuickImportTextModelID  string                 `json:"quick_import_text_model_id"`
 
 	AutoConnectCodexGroupID       int64 `json:"auto_connect_codex_group_id"`
 	AutoConnectClaudeGroupID      int64 `json:"auto_connect_claude_group_id"`
@@ -183,15 +188,23 @@ type SystemSettings struct {
 	CustomMenuItems             []CustomMenuItem `json:"custom_menu_items"`
 	CustomEndpoints             []CustomEndpoint `json:"custom_endpoints"`
 
-	DefaultConcurrency           int                          `json:"default_concurrency"`
-	DefaultBalance               float64                      `json:"default_balance"`
-	AffiliateRebateRate          float64                      `json:"affiliate_rebate_rate"`
-	AffiliateRebateFreezeHours   int                          `json:"affiliate_rebate_freeze_hours"`
-	AffiliateRebateDurationDays  int                          `json:"affiliate_rebate_duration_days"`
-	AffiliateRebatePerInviteeCap float64                      `json:"affiliate_rebate_per_invitee_cap"`
-	AdminRechargeRebateEnabled   bool                         `json:"affiliate_admin_recharge_enabled"`
-	DefaultUserRPMLimit          int                          `json:"default_user_rpm_limit"`
-	DefaultSubscriptions         []DefaultSubscriptionSetting `json:"default_subscriptions"`
+	DefaultConcurrency              int                            `json:"default_concurrency"`
+	EnterpriseOpeningEnabled        bool                           `json:"enterprise_opening_enabled"`
+	EnterpriseConcurrency           int                            `json:"enterprise_concurrency"`
+	EnterpriseMemberConcurrency     int                            `json:"enterprise_member_concurrency"`
+	EnterpriseMemberDailyLimit      float64                        `json:"enterprise_member_daily_limit"`
+	EnterpriseMemberTotalLimit      float64                        `json:"enterprise_member_total_limit"`
+	EnterpriseTransferPersonalLimit float64                        `json:"enterprise_transfer_personal_limit"`
+	EnterpriseTransferCompanyLimit  float64                        `json:"enterprise_transfer_company_limit"`
+	EnterpriseBilling               service.EnterpriseBillingRates `json:"enterprise_billing"`
+	DefaultBalance                  float64                        `json:"default_balance"`
+	AffiliateRebateRate             float64                        `json:"affiliate_rebate_rate"`
+	AffiliateRebateFreezeHours      int                            `json:"affiliate_rebate_freeze_hours"`
+	AffiliateRebateDurationDays     int                            `json:"affiliate_rebate_duration_days"`
+	AffiliateRebatePerInviteeCap    float64                        `json:"affiliate_rebate_per_invitee_cap"`
+	AdminRechargeRebateEnabled      bool                           `json:"affiliate_admin_recharge_enabled"`
+	DefaultUserRPMLimit             int                            `json:"default_user_rpm_limit"`
+	DefaultSubscriptions            []DefaultSubscriptionSetting   `json:"default_subscriptions"`
 
 	// Model fallback configuration
 	EnableModelFallback      bool   `json:"enable_model_fallback"`
@@ -357,8 +370,9 @@ type SystemSettings struct {
 
 	// Subscription feature switch: gates the whole user-facing subscription surface
 	// (sidebar entries, purchase-page subscription tab, header badge, /subscriptions route).
-	SubscriptionEnabled bool `json:"subscription_enabled"`
-	RedeemPageEnabled   bool `json:"redeem_page_enabled"`
+	SubscriptionEnabled bool                `json:"subscription_enabled"`
+	RedeemPageEnabled   bool                `json:"redeem_page_enabled"`
+	RedeemShops         service.RedeemShops `json:"redeem_shops"`
 
 	// Model Plaza feature (public group/model pricing showcase)
 	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
@@ -428,6 +442,14 @@ type PublicSettings struct {
 	SiteSubtitle                        string                      `json:"site_subtitle"`
 	APIBaseURL                          string                      `json:"api_base_url"`
 	ContactInfo                         string                      `json:"contact_info"`
+	SiteBrand                           *service.SiteBrand          `json:"site_brand"`
+	HelperScript                        string                      `json:"helper_script,omitempty"`
+	CodexScripts                        string                      `json:"codex_scripts,omitempty"`
+	ToolSiteID                          string                      `json:"tool_site_id,omitempty"`
+	PartnerCustomer                     bool                        `json:"partner_customer"`
+	PartnerPreviewOnly                  bool                        `json:"partner_preview_only"`
+	EnterpriseOpeningEnabled            bool                        `json:"enterprise_opening_enabled"`
+	PartnerEnabled                      bool                        `json:"partner_enabled"`
 	DocURL                              string                      `json:"doc_url"`
 	HomeContent                         string                      `json:"home_content"`
 	CompactHomeEnabled                  bool                        `json:"compact_home_enabled"`
@@ -477,8 +499,9 @@ type PublicSettings struct {
 
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
 
-	SubscriptionEnabled bool `json:"subscription_enabled"`
-	RedeemPageEnabled   bool `json:"redeem_page_enabled"`
+	SubscriptionEnabled bool   `json:"subscription_enabled"`
+	RedeemPageEnabled   bool   `json:"redeem_page_enabled"`
+	RedeemShopURL       string `json:"redeem_shop_url,omitempty"`
 
 	ModelPlazaEnabled       bool `json:"model_plaza_enabled"`
 	ModelPlazaRequireAuth   bool `json:"model_plaza_require_auth"`

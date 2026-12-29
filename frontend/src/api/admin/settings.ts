@@ -7,12 +7,15 @@ import { apiClient, type SessionRequestOptions } from "../client";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import type {
   AccountPlatform,
+  SiteBrand,
+  PartnerPolicy,
   CustomEndpoint,
   CustomMenuItem,
   LoginAgreementDocument,
   NotifyEmailEntry,
 } from "@/types";
 import type { RechargeBonusTier } from "@/utils/rechargeBonus";
+import type { EnterpriseBillingRates } from "@/types/payment";
 
 export interface DefaultSubscriptionSetting {
   group_id: number;
@@ -489,6 +492,12 @@ export interface BodyFixView {
   effective: BodyFixSettings | null
 }
 
+export interface RedeemShops {
+  active: number;
+  first: { url: string; fee_rate: number };
+  second: { url: string; fee_rate: number };
+}
+
 export interface SystemSettings {
   request_body_fixes?: BodyFixView
   auto_upstream_cooldown?: AutoUpstreamCooldownView;
@@ -512,6 +521,7 @@ export interface SystemSettings {
   promo_code_enabled: boolean;
   password_reset_enabled: boolean;
   frontend_url: string;
+  frontend_url_allowlist: string[];
   invitation_code_enabled: boolean;
   totp_enabled: boolean; // TOTP 双因素认证
   totp_encryption_key_configured: boolean; // TOTP 加密密钥是否已配置
@@ -534,6 +544,14 @@ export interface SystemSettings {
   affiliate_rebate_per_invitee_cap: number;
   affiliate_admin_recharge_enabled: boolean;
   default_concurrency: number;
+  enterprise_opening_enabled: boolean;
+  enterprise_concurrency: number;
+  enterprise_member_concurrency: number;
+  enterprise_member_daily_limit: number;
+  enterprise_member_total_limit: number;
+  enterprise_transfer_personal_limit: number;
+  enterprise_transfer_company_limit: number;
+  enterprise_billing: EnterpriseBillingRates;
   default_user_rpm_limit: number;
   default_subscriptions: DefaultSubscriptionSetting[];
   auth_source_default_email_balance?: number;
@@ -587,6 +605,8 @@ export interface SystemSettings {
   site_subtitle: string;
   api_base_url: string;
   contact_info: string;
+  site_brand?: SiteBrand | null;
+  partner_policy?: PartnerPolicy;
   doc_url: string;
   home_content: string;
   compact_home_enabled: boolean;
@@ -863,6 +883,7 @@ export interface SystemSettings {
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
   subscription_enabled: boolean;
   redeem_page_enabled: boolean;
+  redeem_shops?: RedeemShops;
 
   // Model Plaza feature switches + description
   model_plaza_enabled: boolean;
@@ -944,6 +965,7 @@ export interface UpdateSettingsRequest {
   promo_code_enabled?: boolean;
   password_reset_enabled?: boolean;
   frontend_url?: string;
+  frontend_url_allowlist?: string[];
   invitation_code_enabled?: boolean;
   totp_enabled?: boolean; // TOTP 双因素认证
   passkey_enabled?: boolean;
@@ -961,6 +983,14 @@ export interface UpdateSettingsRequest {
   affiliate_rebate_per_invitee_cap?: number;
   affiliate_admin_recharge_enabled?: boolean;
   default_concurrency?: number;
+  enterprise_opening_enabled?: boolean;
+  enterprise_concurrency?: number;
+  enterprise_member_concurrency?: number;
+  enterprise_member_daily_limit?: number;
+  enterprise_member_total_limit?: number;
+  enterprise_transfer_personal_limit?: number;
+  enterprise_transfer_company_limit?: number;
+  enterprise_billing?: EnterpriseBillingRates;
   default_user_rpm_limit?: number;
   default_subscriptions?: DefaultSubscriptionSetting[];
   auth_source_default_email_balance?: number;
@@ -1013,6 +1043,8 @@ export interface UpdateSettingsRequest {
   site_subtitle?: string;
   api_base_url?: string;
   contact_info?: string;
+  site_brand?: SiteBrand;
+  partner_policy?: PartnerPolicy;
   doc_url?: string;
   home_content?: string;
   compact_home_enabled?: boolean;
@@ -1248,6 +1280,7 @@ export interface UpdateSettingsRequest {
   // Subscription feature switch
   subscription_enabled?: boolean;
   redeem_page_enabled?: boolean;
+  redeem_shops?: RedeemShops;
 
   // Model Plaza feature switches + description
   model_plaza_enabled?: boolean;

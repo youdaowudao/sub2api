@@ -1046,6 +1046,8 @@ func newPaymentOrderLifecycleTestClient(t *testing.T) *dbent.Client {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	_, err = db.Exec("ALTER TABLE payment_orders ADD COLUMN invoice_id INTEGER")
+	require.NoError(t, err)
 	return client
 }
 

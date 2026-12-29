@@ -34,6 +34,7 @@ type UpdateSettingsRequest struct {
 	PromoCodeEnabled                       bool                         `json:"promo_code_enabled"`
 	PasswordResetEnabled                   bool                         `json:"password_reset_enabled"`
 	FrontendURL                            string                       `json:"frontend_url"`
+	FrontendURLAllowlist                   *[]string                    `json:"frontend_url_allowlist"`
 	InvitationCodeEnabled                  bool                         `json:"invitation_code_enabled"`
 	TotpEnabled                            bool                         `json:"totp_enabled"`             // TOTP 双因素认证
 	PasskeyEnabled                         *bool                        `json:"passkey_enabled"`          // Passkey 登录（省略=保持现值）
@@ -157,18 +158,20 @@ type UpdateSettingsRequest struct {
 	GoogleOAuthFrontendRedirectURL string `json:"google_oauth_frontend_redirect_url"`
 
 	// OEM设置
-	SiteName                string  `json:"site_name"`
-	SiteLogo                string  `json:"site_logo"`
-	SiteSubtitle            string  `json:"site_subtitle"`
-	APIBaseURL              string  `json:"api_base_url"`
-	ContactInfo             string  `json:"contact_info"`
-	DocURL                  string  `json:"doc_url"`
-	HomeContent             string  `json:"home_content"`
-	CompactHomeEnabled      bool    `json:"compact_home_enabled"`
-	HideCcsImportButton     bool    `json:"hide_ccs_import_button"`
-	QuickImportImageGroupID int64   `json:"quick_import_image_group_id"`
-	QuickImportGPTGroupIDs  []int64 `json:"quick_import_gpt_group_ids"`
-	QuickImportTextModelID  string  `json:"quick_import_text_model_id"`
+	SiteName                string                 `json:"site_name"`
+	SiteLogo                string                 `json:"site_logo"`
+	SiteSubtitle            string                 `json:"site_subtitle"`
+	APIBaseURL              string                 `json:"api_base_url"`
+	ContactInfo             string                 `json:"contact_info"`
+	SiteBrand               *service.SiteBrand     `json:"site_brand"`
+	PartnerPolicy           *service.PartnerPolicy `json:"partner_policy"`
+	DocURL                  string                 `json:"doc_url"`
+	HomeContent             string                 `json:"home_content"`
+	CompactHomeEnabled      bool                   `json:"compact_home_enabled"`
+	HideCcsImportButton     bool                   `json:"hide_ccs_import_button"`
+	QuickImportImageGroupID int64                  `json:"quick_import_image_group_id"`
+	QuickImportGPTGroupIDs  []int64                `json:"quick_import_gpt_group_ids"`
+	QuickImportTextModelID  string                 `json:"quick_import_text_model_id"`
 
 	AutoConnectCodexGroupID       *int64 `json:"auto_connect_codex_group_id"`
 	AutoConnectClaudeGroupID      *int64 `json:"auto_connect_claude_group_id"`
@@ -184,6 +187,14 @@ type UpdateSettingsRequest struct {
 
 	// 默认配置
 	DefaultConcurrency                        int                               `json:"default_concurrency"`
+	EnterpriseOpeningEnabled                  bool                              `json:"enterprise_opening_enabled"`
+	EnterpriseConcurrency                     *int                              `json:"enterprise_concurrency"`
+	EnterpriseMemberConcurrency               *int                              `json:"enterprise_member_concurrency"`
+	EnterpriseMemberDailyLimit                *float64                          `json:"enterprise_member_daily_limit"`
+	EnterpriseMemberTotalLimit                *float64                          `json:"enterprise_member_total_limit"`
+	EnterpriseTransferPersonalLimit           *float64                          `json:"enterprise_transfer_personal_limit"`
+	EnterpriseTransferCompanyLimit            *float64                          `json:"enterprise_transfer_company_limit"`
+	EnterpriseBilling                         *service.EnterpriseBillingRates   `json:"enterprise_billing"`
 	DefaultBalance                            float64                           `json:"default_balance"`
 	AffiliateRebateRate                       *float64                          `json:"affiliate_rebate_rate"`
 	AffiliateRebateFreezeHours                *int                              `json:"affiliate_rebate_freeze_hours"`
@@ -375,8 +386,9 @@ type UpdateSettingsRequest struct {
 	AvailableChannelsEnabled *bool `json:"available_channels_enabled"`
 
 	// Subscription feature switch (user-facing subscription surface; see SettingKeySubscriptionEnabled)
-	SubscriptionEnabled *bool `json:"subscription_enabled"`
-	RedeemPageEnabled   *bool `json:"redeem_page_enabled"`
+	SubscriptionEnabled *bool                `json:"subscription_enabled"`
+	RedeemPageEnabled   *bool                `json:"redeem_page_enabled"`
+	RedeemShops         *service.RedeemShops `json:"redeem_shops"`
 
 	// Model Plaza feature switches + description
 	ModelPlazaEnabled     *bool   `json:"model_plaza_enabled"`
@@ -557,6 +569,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if string(sentFields[service.SettingKeyQuickImportTextModelID]) == "null" {
 		delete(sentFields, service.SettingKeyQuickImportTextModelID)
 	}
+	if string(sentFields[service.SettingKeyEnterpriseOpeningEnabled]) == "null" {
+		delete(sentFields, service.SettingKeyEnterpriseOpeningEnabled)
+	}
 	omitted := omittedSettingKeys(sentFields)
 	if req.GeminiImageResponseReadMaxMiB == nil {
 		omitted[service.SettingKeyGeminiImageResponseReadMaxMiB] = struct{}{}
@@ -573,6 +588,87 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	// Older settings pages send only the opening criteria. Keep existing
+	// collection settings on a partial update, including an explicit zero fee.
+	if policy := req.PartnerPolicy; policy != nil {
+		var keys map[string]json.RawMessage
+		if err = json.Unmarshal(sentFields["partner_policy"], &keys); err != nil {
+			response.BadRequest(c, "invalid partner policy")
+			return
+		}
+		previous := previousSettings.PartnerPolicy
+		if previous == nil {
+			previous = service.ParsePartnerPolicy("")
+		}
+		if _, present := keys["collection_enabled"]; !present {
+			policy.CollectionEnabled = previous.CollectionEnabled
+		}
+		if _, present := keys["settlement_hours"]; !present {
+			policy.SettlementHours = previous.SettlementHours
+		}
+		if _, present := keys["collection_rate"]; !present {
+			policy.CollectionRate = previous.CollectionRate
+		}
+	}
+	if req.PartnerPolicy != nil && len(req.PartnerPolicy.VerifiedSites) == 0 && previousSettings.PartnerPolicy != nil && len(previousSettings.PartnerPolicy.VerifiedSites) > 0 {
+		response.BadRequest(c, "Keep the main administrator website registered after activation")
+		return
+	}
+	if policy := req.PartnerPolicy; policy != nil && (previousSettings.PartnerPolicy == nil || !reflect.DeepEqual(policy.VerifiedSites, previousSettings.PartnerPolicy.VerifiedSites)) {
+		if err := h.settingService.CheckManagedOrigins(policy); err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+	}
+	if req.PartnerPolicy != nil && len(req.PartnerPolicy.VerifiedSites) > 0 && (previousSettings.PartnerPolicy == nil || !reflect.DeepEqual(req.PartnerPolicy.VerifiedSites, previousSettings.PartnerPolicy.VerifiedSites)) {
+		if err := req.PartnerPolicy.VerifyMainAccess(c.Request.Host); err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+	}
+	if req.PartnerPolicy == nil || reflect.DeepEqual(previousSettings.PartnerPolicy, req.PartnerPolicy) {
+		omitted[service.SettingKeyPartnerPolicy] = struct{}{}
+		req.PartnerPolicy = previousSettings.PartnerPolicy
+	} else if err := req.PartnerPolicy.Validate(); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	} else if previousSettings.PartnerPolicy != nil && previousSettings.PartnerPolicy.Enabled && !req.PartnerPolicy.Enabled {
+		if !middleware.EnforceStepUpAlways(c, h.totpService, h.userService) {
+			return
+		}
+	}
+	if req.SiteBrand == nil {
+		omitted[service.SettingKeySiteBrand] = struct{}{}
+		req.SiteBrand = previousSettings.SiteBrand
+	} else {
+		brand, err := service.NormalizeSiteBrand(req.SiteBrand)
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		if reflect.DeepEqual(brand, previousSettings.SiteBrand) {
+			omitted[service.SettingKeySiteBrand] = struct{}{}
+		}
+		// An explicit empty object clears the published value.
+		if brand == nil {
+			brand = &service.SiteBrand{}
+		}
+		req.SiteBrand = brand
+	}
+	shops := previousSettings.RedeemShops
+	if req.RedeemShops == nil {
+		omitted[service.SettingKeyRedeemShops] = struct{}{}
+	} else {
+		shops = *req.RedeemShops
+		if err := shops.Normalize(); err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		if shops == previousSettings.RedeemShops {
+			omitted[service.SettingKeyRedeemShops] = struct{}{}
+		}
+	}
+
 	// Keep the effective previous default in the audit snapshot when this field is omitted.
 	passwordResetEnabled := req.PasswordResetEnabled
 	if _, skipped := omitted[service.SettingKeyPasswordResetEnabled]; skipped {
@@ -612,8 +708,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
-	// totp_enabled 是值类型。省略时持久化层会跳过该键，审计也应使用原值，
-	// 避免将未提交的零值误报为关闭 TOTP。
+	// 值类型开关省略时持久化层会跳过该键，审计也应使用原值，
+	// 避免将未提交的零值误报为关闭。
+	if _, keep := omitted[service.SettingKeyEnterpriseOpeningEnabled]; keep {
+		req.EnterpriseOpeningEnabled = previousSettings.EnterpriseOpeningEnabled
+	}
 	if _, keep := omitted[service.SettingKeyTotpEnabled]; keep {
 		req.TotpEnabled = previousSettings.TotpEnabled
 	}
@@ -671,6 +770,40 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	// 验证参数
+	billing := previousSettings.EnterpriseBilling
+	if req.EnterpriseBilling != nil {
+		billing = *req.EnterpriseBilling
+		if !billing.Valid() {
+			response.ErrorFrom(c, service.ErrEnterpriseBillingRates)
+			return
+		}
+	}
+	companyLimit, memberLimit := previousSettings.EnterpriseConcurrency, previousSettings.EnterpriseMemberConcurrency
+	memberDaily, memberTotal := previousSettings.EnterpriseMemberDailyLimit, previousSettings.EnterpriseMemberTotalLimit
+	if req.EnterpriseMemberDailyLimit != nil {
+		memberDaily = *req.EnterpriseMemberDailyLimit
+	}
+	if req.EnterpriseMemberTotalLimit != nil {
+		memberTotal = *req.EnterpriseMemberTotalLimit
+	}
+	transferPersonalLimit := previousSettings.EnterpriseTransferPersonalLimit
+	if req.EnterpriseTransferPersonalLimit != nil {
+		transferPersonalLimit = *req.EnterpriseTransferPersonalLimit
+	}
+	transferCompanyLimit := previousSettings.EnterpriseTransferCompanyLimit
+	if req.EnterpriseTransferCompanyLimit != nil {
+		transferCompanyLimit = *req.EnterpriseTransferCompanyLimit
+	}
+	if req.EnterpriseConcurrency != nil {
+		companyLimit = *req.EnterpriseConcurrency
+	}
+	if req.EnterpriseMemberConcurrency != nil {
+		memberLimit = *req.EnterpriseMemberConcurrency
+	}
+	if companyLimit < 1 || memberLimit < 1 || memberLimit > companyLimit || companyLimit > 2147483647 {
+		response.ErrorFrom(c, service.ErrEnterpriseConfig)
+		return
+	}
 	if req.DefaultConcurrency < 1 {
 		req.DefaultConcurrency = 1
 	}
@@ -1404,6 +1537,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			return
 		}
 	}
+	frontendURLAllowlist := append([]string(nil), previousSettings.FrontendURLAllowlist...)
+	if req.FrontendURLAllowlist != nil {
+		normalizedAllowlist, err := config.NormalizeFrontendURLAllowlist(*req.FrontendURLAllowlist)
+		if err != nil {
+			response.BadRequest(c, "Frontend URL allowlist invalid: "+err.Error())
+			return
+		}
+		frontendURLAllowlist = normalizedAllowlist
+	} else {
+		omitted[service.SettingKeyFrontendURLAllowlist] = struct{}{}
+	}
 
 	// 自定义菜单项验证
 	const (
@@ -1677,6 +1821,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                       req.PromoCodeEnabled,
 		PasswordResetEnabled:                   passwordResetEnabled,
 		FrontendURL:                            req.FrontendURL,
+		FrontendURLAllowlist:                   frontendURLAllowlist,
 		InvitationCodeEnabled:                  req.InvitationCodeEnabled,
 		TotpEnabled:                            req.TotpEnabled,
 		PasskeyEnabled:                         passkeyEnabled,
@@ -1790,6 +1935,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SiteSubtitle:                           req.SiteSubtitle,
 		APIBaseURL:                             req.APIBaseURL,
 		ContactInfo:                            req.ContactInfo,
+		SiteBrand:                              req.SiteBrand,
+		PartnerPolicy:                          req.PartnerPolicy,
 		DocURL:                                 req.DocURL,
 		HomeContent:                            req.HomeContent,
 		CompactHomeEnabled:                     req.CompactHomeEnabled,
@@ -1808,6 +1955,14 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CustomMenuItems:                        customMenuJSON,
 		CustomEndpoints:                        customEndpointsJSON,
 		DefaultConcurrency:                     req.DefaultConcurrency,
+		EnterpriseOpeningEnabled:               req.EnterpriseOpeningEnabled,
+		EnterpriseConcurrency:                  companyLimit,
+		EnterpriseMemberConcurrency:            memberLimit,
+		EnterpriseMemberDailyLimit:             memberDaily,
+		EnterpriseMemberTotalLimit:             memberTotal,
+		EnterpriseTransferPersonalLimit:        transferPersonalLimit,
+		EnterpriseTransferCompanyLimit:         transferCompanyLimit,
+		EnterpriseBilling:                      billing,
 		DefaultBalance:                         req.DefaultBalance,
 		AffiliateRebateRate:                    affiliateRebateRate,
 		AffiliateRebateFreezeHours:             affiliateRebateFreezeHours,
@@ -2186,6 +2341,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.SubscriptionEnabled
 		}(),
+		RedeemShops: shops,
 		RedeemPageEnabled: func() bool {
 			if req.RedeemPageEnabled != nil {
 				return *req.RedeemPageEnabled
@@ -2418,6 +2574,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                                       updatedSettings.PromoCodeEnabled,
 		PasswordResetEnabled:                                   updatedSettings.PasswordResetEnabled,
 		FrontendURL:                                            updatedSettings.FrontendURL,
+		FrontendURLAllowlist:                                   updatedSettings.FrontendURLAllowlist,
 		InvitationCodeEnabled:                                  updatedSettings.InvitationCodeEnabled,
 		TotpEnabled:                                            updatedSettings.TotpEnabled,
 		TotpEncryptionKeyConfigured:                            h.settingService.IsTotpEncryptionKeyConfigured(),
@@ -2529,6 +2686,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SiteSubtitle:                                           updatedSettings.SiteSubtitle,
 		APIBaseURL:                                             updatedSettings.APIBaseURL,
 		ContactInfo:                                            updatedSettings.ContactInfo,
+		SiteBrand:                                              updatedSettings.SiteBrand,
+		PartnerPolicy:                                          updatedSettings.PartnerPolicy,
 		DocURL:                                                 updatedSettings.DocURL,
 		HomeContent:                                            updatedSettings.HomeContent,
 		CompactHomeEnabled:                                     updatedSettings.CompactHomeEnabled,
@@ -2547,6 +2706,14 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(updatedSettings.CustomEndpoints),
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,
+		EnterpriseOpeningEnabled:                               updatedSettings.EnterpriseOpeningEnabled,
+		EnterpriseConcurrency:                                  updatedSettings.EnterpriseConcurrency,
+		EnterpriseMemberConcurrency:                            updatedSettings.EnterpriseMemberConcurrency,
+		EnterpriseMemberDailyLimit:                             updatedSettings.EnterpriseMemberDailyLimit,
+		EnterpriseMemberTotalLimit:                             updatedSettings.EnterpriseMemberTotalLimit,
+		EnterpriseTransferPersonalLimit:                        updatedSettings.EnterpriseTransferPersonalLimit,
+		EnterpriseTransferCompanyLimit:                         updatedSettings.EnterpriseTransferCompanyLimit,
+		EnterpriseBilling:                                      updatedSettings.EnterpriseBilling,
 		DefaultBalance:                                         updatedSettings.DefaultBalance,
 		AffiliateRebateRate:                                    updatedSettings.AffiliateRebateRate,
 		AffiliateRebateFreezeHours:                             updatedSettings.AffiliateRebateFreezeHours,
@@ -2682,6 +2849,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AvailableChannelsEnabled: updatedSettings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      updatedSettings.SubscriptionEnabled,
 		RedeemPageEnabled:        updatedSettings.RedeemPageEnabled,
+		RedeemShops:              updatedSettings.RedeemShops,
 
 		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,

@@ -32,6 +32,7 @@ export type PaymentLaunchKind =
   | 'unhandled'
 
 export interface PaymentRecoverySnapshot {
+  userId?: number
   orderId: number
   amount: number
   qrCode: string
@@ -273,7 +274,7 @@ export function clearPaymentRecoverySnapshot(
 
 export function readPaymentRecoverySnapshot(
   raw: string | null | undefined,
-  options: { now?: number; resumeToken?: string } = {},
+  options: { now?: number; resumeToken?: string; userId?: number; legacyPersonal?: boolean } = {},
 ): PaymentRecoverySnapshot | null {
   if (!raw) return null
 
@@ -306,11 +307,16 @@ export function readPaymentRecoverySnapshot(
     if (Number.isFinite(expiresAt) && expiresAt <= now) {
       return null
     }
+    if (parsed.userId != null && parsed.userId !== options.userId) return null
+    // A pre-upgrade session can restore an older personal checkout. Login
+    // and logout clear unbound snapshots, and a signed return must match.
+    if (parsed.userId == null && options.userId != null && !options.legacyPersonal && !options.resumeToken) return null
     if (options.resumeToken && parsed.resumeToken !== options.resumeToken) {
       return null
     }
 
     return {
+      userId: parsed.userId ?? options.userId,
       orderId: parsed.orderId,
       amount: parsed.amount,
       qrCode: parsed.qrCode,
@@ -324,7 +330,9 @@ export function readPaymentRecoverySnapshot(
       countryCode: parsed.countryCode || '',
       paymentEnv: parsed.paymentEnv || '',
       payAmount: parsed.payAmount,
-      orderType: parsed.orderType === 'subscription' ? 'subscription' : 'balance',
+      orderType: parsed.orderType === 'subscription' || parsed.orderType === 'partner_stock' || parsed.orderType === 'partner_customer'
+        ? parsed.orderType
+        : 'balance',
       paymentMode: parsed.paymentMode,
       resumeToken: parsed.resumeToken,
       alipayMobilePrecreateDeepLink: parsed.alipayMobilePrecreateDeepLink === true,
@@ -333,4 +341,10 @@ export function readPaymentRecoverySnapshot(
   } catch {
     return null
   }
+}
+
+// A switch between personal credit and inventory must also reset the form,
+// pending order and any in-flight quote owned by the previous component.
+export function purchaseWallet(query: Record<string, unknown>): 'partner_stock' | 'balance' {
+  return query.target === 'partner_stock' || query.order_type === 'partner_stock' ? 'partner_stock' : 'balance'
 }

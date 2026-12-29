@@ -137,6 +137,11 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			rejected.abortHTTP(c)
 			return
 		}
+		if apiKey.User.EnterpriseAPIRestricted && !enterpriseTaskReadOrCancel(c) {
+			restricted := service.ErrEnterpriseAPIRestricted
+			AbortWithError(c, http.StatusForbidden, restricted.Reason, restricted.Message)
+			return
+		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		if c.Request.Method == http.MethodPost && service.IsOpenAIVideoRelayRoute(apiKey, c.Request.Method, c.FullPath()) &&
 			(len(apiKey.IPWhitelist) != 0 || len(apiKey.IPBlacklist) != 0) {
@@ -146,6 +151,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			}
 		}
 		ctx = service.WithUserAccountBlockUserID(ctx, apiKey.User.ID)
+		ctx = service.WithEnterpriseGatewayUser(ctx, apiKey.User)
 		// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。
 		ctx = service.WithHeaderOverrideRequestScope(ctx, apiKey.User.ID, apiKey.ID, apiKey.GroupID)
 		c.Request = c.Request.WithContext(ctx)
@@ -215,6 +221,11 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			}
 		}
 		if isResponsesWebSocketRoute(c) {
+			if strings.EqualFold(c.GetHeader("Upgrade"), "websocket") && service.PartnerFromContext(c.Request.Context()) != nil {
+				turns := service.WatchPartnerTurns(service.PartnerFromContext(c.Request.Context()))
+				defer turns.Close()
+				c.Set("partner_stream", turns)
+			}
 			bindWSGenerationAuthRefresh(c, apiKeyService, subscriptionService, cfg, apiKeyString)
 		}
 
@@ -262,6 +273,27 @@ func (r *WSGenerationAuthRejection) abortHTTP(c *gin.Context) {
 	AbortWithError(c, r.Status, r.Code, r.Message)
 }
 
+func enterpriseTaskReadOrCancel(c *gin.Context) bool {
+	switch c.Request.Method {
+	case http.MethodGet:
+		return !isResponsesWebSocketRoute(c) && !strings.HasSuffix(c.FullPath(), "/realtime") &&
+			!strings.HasSuffix(c.FullPath(), "/:call_id")
+	case http.MethodDelete:
+		if IsStagedFileDeleteRoute(c) {
+			return true
+		}
+		switch c.FullPath() {
+		case "/v1/images/batches/:id", "/v1/images/batches/:id/outputs",
+			"/api/v3/contents/generations/tasks/:task_id", "/v3/contents/generations/tasks/:task_id",
+			"/v1/contents/generations/tasks/:task_id", "/contents/generations/tasks/:task_id":
+			return true
+		}
+		return false
+	default:
+		return c.Request.Method == http.MethodPost && c.FullPath() == "/v1/images/batches/:id/cancel"
+	}
+}
+
 func validateAPIKeyIdentity(key *service.APIKey, clientIP string) *WSGenerationAuthRejection {
 	if key == nil {
 		return &WSGenerationAuthRejection{Status: 401, Code: "INVALID_API_KEY", Message: "Invalid API key（API Key 无效，请检查是否填写正确）"}
@@ -292,6 +324,9 @@ func validateAPIKeyIdentity(key *service.APIKey, clientIP string) *WSGenerationA
 		return &WSGenerationAuthRejection{Status: 403, Code: code, Message: message, ingress: reason, opsReason: service.OpsClientBusinessLimitedReasonAPIKeyGroupUnavailable}
 	}
 	if !validateAPIKeyGroupAllowed(key) {
+		if key.User.IsEnterpriseMember() {
+			return &WSGenerationAuthRejection{Status: 403, Code: "GROUP_NOT_ALLOWED", Message: "当前密钥的分组超出企业或成员授权范围，请联系企业管理员", ingress: IngressRejectGroupNotAllowed, opsReason: service.OpsClientBusinessLimitedReasonAPIKeyGroupUnavailable}
+		}
 		return &WSGenerationAuthRejection{Status: 403, Code: "GROUP_NOT_ALLOWED", Message: "API Key 所属专属分组不再允许当前用户使用", ingress: IngressRejectGroupNotAllowed, opsReason: service.OpsClientBusinessLimitedReasonAPIKeyGroupUnavailable}
 	}
 	return nil
@@ -324,7 +359,7 @@ func validateAPIKeyGenerationBilling(ctx context.Context, key *service.APIKey, s
 			}
 			return nil, &WSGenerationAuthRejection{Status: status, Code: code, Message: validateErr.Error()}
 		}
-	} else if apiKeyBalanceBelowAuthThreshold(key.User.Balance, cfg) {
+	} else if !key.User.IsEnterpriseMember() && apiKeyBalanceBelowAuthThreshold(key.User.Balance, cfg) {
 		return nil, &WSGenerationAuthRejection{Status: 403, Code: "INSUFFICIENT_BALANCE", Message: "Insufficient account balance（账户余额不足，请及时充值）"}
 	}
 	return sub, nil
@@ -368,9 +403,15 @@ func wsGenerationSamePolicy(initial, latest *service.APIKey) bool {
 
 func bindWSGenerationAuthRefresh(c *gin.Context, keySvc *service.APIKeyService, subSvc *service.SubscriptionService, cfg *config.Config, credential string) {
 	clientIP := ip.GetSecurityClientIP(c, cfg.TrustForwardedIPForAPIKeyACL())
+	v, _ := c.Get("partner_stream")
+	turns, _ := v.(*service.PartnerTurns)
 	c.Set(wsGenerationAuthRefreshContextKey, WSGenerationAuthRefresh(func(ctx context.Context, initial *service.APIKey) (*service.APIKey, *service.UserSubscription, *WSGenerationAuthRejection) {
 		if keySvc == nil || credential == "" {
 			return nil, nil, &WSGenerationAuthRejection{Status: 503, Code: "API_KEY_AUTH_OVERLOADED", Message: "API key authentication is temporarily unavailable"}
+		}
+		ctx, available := turns.Current(ctx)
+		if !available {
+			return nil, nil, &WSGenerationAuthRejection{Status: 403, Code: "PARTNER_SITE_PAUSED", Message: "This site or address is paused（本站或当前访问地址已暂停，请联系站长）"}
 		}
 		latest, err := keySvc.GetByKey(ctx, credential)
 		if err != nil {
@@ -384,6 +425,10 @@ func bindWSGenerationAuthRefresh(c *gin.Context, keySvc *service.APIKeyService, 
 				rejected.Message = "Access denied"
 			}
 			return nil, nil, rejected
+		}
+		if latest.User.EnterpriseAPIRestricted {
+			restricted := service.ErrEnterpriseAPIRestricted
+			return nil, nil, &WSGenerationAuthRejection{Status: http.StatusForbidden, Code: restricted.Reason, Message: restricted.Message}
 		}
 		if !wsGenerationSamePolicy(initial, latest) {
 			return nil, nil, &WSGenerationAuthRejection{Status: 403, Code: "RECONNECT_REQUIRED", Message: "Connection authorization changed; please reconnect"}
@@ -534,14 +579,18 @@ func apiKeyBalanceBelowAuthThreshold(balance float64, _ *config.Config) bool {
 }
 
 func validateAPIKeyGroupAllowed(apiKey *service.APIKey) bool {
-	if apiKey == nil || apiKey.GroupID == nil || apiKey.User == nil || apiKey.Group == nil {
+	if apiKey != nil && apiKey.PartnerSiteID != 0 {
+		return apiKey.User != nil && apiKey.GroupID != nil && apiKey.Group != nil && apiKey.Group.ID == *apiKey.GroupID &&
+			apiKey.Group.PartnerQuote != nil && apiKey.Group.PartnerQuote.SiteID == apiKey.PartnerSiteID &&
+			apiKey.Group.PartnerQuote.GroupID == apiKey.Group.ID && apiKey.Group.IsActive()
+	}
+	if apiKey == nil || apiKey.User == nil {
 		return true
 	}
-	group := apiKey.Group
-	if group.IsSubscriptionType() {
-		return true
+	if apiKey.GroupID == nil {
+		return apiKey.User.CanUseKeyGroup(nil)
 	}
-	return apiKey.User.CanBindGroup(group.ID, group.IsExclusive)
+	return apiKey.Group == nil || apiKey.User.CanUseKeyGroup(apiKey.Group)
 }
 
 func validateAPIKeyGroupAvailable(apiKey *service.APIKey) (string, string, bool) {

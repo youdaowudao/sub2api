@@ -23,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	"github.com/gin-gonic/gin"
 )
@@ -777,6 +778,14 @@ func resolvePendingOAuthTargetUserID(ctx context.Context, client *dbent.Client, 
 	return userEntity.ID, nil
 }
 
+// OAuth providers are main-site identities. A customer with the same
+// mailbox on a partner site must not participate in account linking.
+func mainOAuthUser(sel *entsql.Selector) {
+	if sel.Dialect() != dialect.SQLite {
+		sel.Where(entsql.IsNull(sel.C("partner_site_id")))
+	}
+}
+
 func userNormalizedEmailPredicate(email string) predicate.User {
 	normalized := strings.ToLower(strings.TrimSpace(email))
 	if normalized == "" {
@@ -798,7 +807,7 @@ func findUserByNormalizedEmail(ctx context.Context, client *dbent.Client, email 
 	}
 
 	matches, err := client.User.Query().
-		Where(userNormalizedEmailPredicate(email)).
+		Where(mainOAuthUser, userNormalizedEmailPredicate(email)).
 		Order(dbent.Asc(dbuser.FieldID)).
 		All(ctx)
 	if err != nil {
@@ -1689,6 +1698,10 @@ func (h *AuthHandler) bindPendingOAuthLogin(c *gin.Context, provider string) {
 		response.ErrorFrom(c, infraerrors.Conflict("PENDING_AUTH_TARGET_USER_MISMATCH", "pending oauth session must be completed by the targeted user"))
 		return
 	}
+	if err := h.authService.CheckEnterpriseLogin(c.Request.Context(), user); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	if err := h.ensureBackendModeAllowsUser(c.Request.Context(), user); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -2103,6 +2116,19 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if loginUser == nil && session.TargetUserID != nil {
+		loginUser, err = h.userService.GetByID(c.Request.Context(), *session.TargetUserID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	if loginUser != nil {
+		if err := h.authService.CheckEnterpriseLogin(c.Request.Context(), loginUser); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
 	}
 	if err := applyPendingOAuthAdoption(c.Request.Context(), h.entClient(), h.authService, h.userService, session, decision, session.TargetUserID); err != nil {
 		response.ErrorFrom(c, infraerrors.InternalServer("PENDING_AUTH_ADOPTION_APPLY_FAILED", "failed to apply oauth profile adoption").WithCause(err))

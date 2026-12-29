@@ -152,7 +152,7 @@ func (c *UsageBillingLaneCombiner) shardFor(userID int64) *usageBillingLaneShard
 
 // enqueue 把命令追加到用户通道；通道不存在时创建并启动结算 goroutine。已停止时返回 false。
 func (c *UsageBillingLaneCombiner) enqueue(req *usageBillingLaneRequest) bool {
-	userID := req.cmd.UserID
+	userID := req.cmd.BalancePayerID()
 	shard := c.shardFor(userID)
 	shard.mu.Lock()
 	defer shard.mu.Unlock()

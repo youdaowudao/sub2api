@@ -32,6 +32,7 @@ func NewAPIKeyHandler(apiKeyService *service.APIKeyService) *APIKeyHandler {
 
 // CreateAPIKeyRequest represents the create API key request payload
 type CreateAPIKeyRequest struct {
+	AssistantApp  string   `json:"assistant_app,omitempty"`
 	Name          string   `json:"name" binding:"required"`
 	GroupID       *int64   `json:"group_id"`        // nullable
 	CustomKey     *string  `json:"custom_key"`      // 可选的自定义key
@@ -134,7 +135,8 @@ func (h *APIKeyHandler) List(c *gin.Context) {
 		}
 	}
 
-	keys, result, err := h.apiKeyService.List(c.Request.Context(), subject.UserID, params, filters)
+	ctx := service.WithMemberKeyViewer(c.Request.Context(), subject.UserID, subject.EnterpriseID)
+	keys, result, err := h.apiKeyService.List(ctx, subject.UserID, params, filters)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -162,14 +164,23 @@ func (h *APIKeyHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	key, err := h.apiKeyService.GetByID(c.Request.Context(), keyID)
+	ctx := service.WithMemberKeyViewer(c.Request.Context(), subject.UserID, subject.EnterpriseID)
+	if c.Query("import_group") != "" {
+		groupID, err := strconv.ParseInt(c.Query("import_group"), 10, 64)
+		if err != nil || groupID <= 0 {
+			response.BadRequest(c, "Invalid import group")
+			return
+		}
+		ctx = service.WithSelectedImport(ctx, subject.UserID, groupID)
+	}
+	key, err := h.apiKeyService.GetByID(ctx, keyID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
 	// 验证所有权
-	if key.UserID != subject.UserID {
+	if key.UserID != subject.UserID || (c.Query("import_group") != "" && key.Group == nil) {
 		response.NotFound(c, "API key not found")
 		return
 	}
@@ -197,6 +208,7 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 	}
 
 	svcReq := service.CreateAPIKeyRequest{
+		AssistantApp:  req.AssistantApp,
 		Name:          req.Name,
 		GroupID:       req.GroupID,
 		CustomKey:     req.CustomKey,
@@ -284,7 +296,8 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		}
 	}
 
-	key, err := h.apiKeyService.Update(c.Request.Context(), keyID, subject.UserID, svcReq)
+	ctx := service.WithMemberKeyViewer(c.Request.Context(), subject.UserID, subject.EnterpriseID)
+	key, err := h.apiKeyService.Update(ctx, keyID, subject.UserID, svcReq)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -326,13 +339,18 @@ func (h *APIKeyHandler) GetAvailableGroups(c *gin.Context, settings *service.Set
 		return
 	}
 
-	groups, err := h.apiKeyService.GetAvailableGroups(c.Request.Context(), subject.UserID)
+	load := h.apiKeyService.GetAvailableGroups
+	automatic := c.Query("view") == "auto-connect"
+	if automatic {
+		load = h.apiKeyService.GetAssistantGroups
+	}
+	groups, err := load(c.Request.Context(), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
-	if c.Query("view") == "auto-connect" {
+	if automatic {
 		choices, err := settings.SelectAutoConnectGroups(c.Request.Context(), groups)
 		if err != nil {
 			response.ErrorFrom(c, err)
@@ -372,6 +390,15 @@ func (h *APIKeyHandler) GetUserGroupRates(c *gin.Context) {
 		return
 	}
 
+	if subject.EnterpriseID > 0 && subject.EnterpriseID != subject.UserID {
+		_, rates, err := h.apiKeyService.MemberGroupPrices(c.Request.Context(), subject.UserID, subject.EnterpriseID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, rates)
+		return
+	}
 	rates, err := h.apiKeyService.GetUserGroupRates(c.Request.Context(), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)

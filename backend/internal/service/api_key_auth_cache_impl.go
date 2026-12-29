@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 31 // v31: group image_price_8k
+const apiKeyAuthSnapshotVersion = 33 // retail offer and site revision
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -110,9 +110,7 @@ func (s *APIKeyService) StartAuthCacheInvalidationSubscriber(ctx context.Context
 	}
 	s.authInvalidationStart.Do(func() {
 		subscriberCtx, cancel := context.WithCancel(ctx)
-		subscriberCtx = withAuthCacheSubscriptionReady(subscriberCtx, func() {
-			s.authInvalidationConnected.Store(true)
-		})
+		subscriberCtx = withAuthCacheSubscriptionReady(subscriberCtx, s.authSubscriptionReady)
 		s.authInvalidationCancel = cancel
 		s.authInvalidationWG.Add(1)
 		go func() {
@@ -161,6 +159,35 @@ func (s *APIKeyService) invalidateLocalAuthCache(cacheKey string) {
 	}
 	if s.authNegativeCacheL1 != nil {
 		s.authNegativeCacheL1.Del(cacheKey)
+	}
+	s.realtimeMu.Lock()
+	defer s.realtimeMu.Unlock()
+	s.notifyKeyWatchers(cacheKey)
+}
+
+func (s *APIKeyService) authSubscriptionReady() {
+	s.authInvalidationConnected.Store(true)
+	// A reconnect may have missed both invalidations. Only active calls need
+	// a fresh decision. Evict the local snapshot before waking the watcher.
+	s.realtimeMu.Lock()
+	defer s.realtimeMu.Unlock()
+	for key := range s.realtimeWatchers {
+		if s.authCacheL1 != nil {
+			s.authCacheL1.Del(key)
+		}
+		if s.authNegativeCacheL1 != nil {
+			s.authNegativeCacheL1.Del(key)
+		}
+		s.notifyKeyWatchers(key)
+	}
+}
+
+func (s *APIKeyService) notifyKeyWatchers(cacheKey string) {
+	for watcher := range s.realtimeWatchers[cacheKey] {
+		select {
+		case watcher <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -290,7 +317,10 @@ func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey st
 		return nil, fmt.Errorf("get api key: %w", ErrAPIKeyNotFound)
 	}
 	entry := &APIKeyAuthCacheEntry{Snapshot: snapshot}
-	s.setAuthCacheEntry(ctx, cacheKey, entry, s.authCfg.l2TTL)
+	// A lookup through a foreign domain has no trusted price for the owner.
+	if apiKey.PartnerSiteID == 0 || PartnerSiteID(ctx) == apiKey.PartnerSiteID {
+		s.setAuthCacheEntry(ctx, cacheKey, entry, s.authCfg.l2TTL)
+	}
 	return entry, nil
 }
 
@@ -339,22 +369,27 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		return nil
 	}
 	snapshot := &APIKeyAuthSnapshot{
-		Version:     apiKeyAuthSnapshotVersion,
-		APIKeyID:    apiKey.ID,
-		UserID:      apiKey.UserID,
-		GroupID:     apiKey.GroupID,
-		Name:        apiKey.Name,
-		Status:      apiKey.Status,
-		IPWhitelist: apiKey.IPWhitelist,
-		IPBlacklist: apiKey.IPBlacklist,
-		Quota:       apiKey.Quota,
-		QuotaUsed:   apiKey.QuotaUsed,
-		ExpiresAt:   apiKey.ExpiresAt,
-		RateLimit5h: apiKey.RateLimit5h,
-		RateLimit1d: apiKey.RateLimit1d,
-		RateLimit7d: apiKey.RateLimit7d,
+		PartnerSiteID:   apiKey.PartnerSiteID,
+		PartnerRevision: apiKey.PartnerRevision,
+		Version:         apiKeyAuthSnapshotVersion,
+		APIKeyID:        apiKey.ID,
+		UserID:          apiKey.UserID,
+		GroupID:         apiKey.GroupID,
+		Name:            apiKey.Name,
+		Status:          apiKey.Status,
+		IPWhitelist:     apiKey.IPWhitelist,
+		IPBlacklist:     apiKey.IPBlacklist,
+		Quota:           apiKey.Quota,
+		QuotaUsed:       apiKey.QuotaUsed,
+		ExpiresAt:       apiKey.ExpiresAt,
+		RateLimit5h:     apiKey.RateLimit5h,
+		RateLimit1d:     apiKey.RateLimit1d,
+		RateLimit7d:     apiKey.RateLimit7d,
 		User: APIKeyAuthUserSnapshot{
 			ID:                         apiKey.User.ID,
+			EnterpriseID:               apiKey.User.EnterpriseID,
+			EnterpriseKeyAccess:        apiKey.User.EnterpriseKeyAccess,
+			EnterpriseAPIRestricted:    apiKey.User.EnterpriseAPIRestricted,
 			Status:                     apiKey.User.Status,
 			Role:                       apiKey.User.Role,
 			Balance:                    apiKey.User.Balance,
@@ -384,6 +419,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 	if apiKey.Group != nil {
 		snapshot.Group = &APIKeyAuthGroupSnapshot{
 			ID:                              apiKey.Group.ID,
+			PartnerQuote:                    apiKey.Group.PartnerQuote,
 			Name:                            apiKey.Group.Name,
 			Platform:                        apiKey.Group.Platform,
 			IsExclusive:                     apiKey.Group.IsExclusive,
@@ -446,6 +482,9 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			RequirePrivacySet:               apiKey.Group.RequirePrivacySet,
 		}
 	}
+	if apiKey.PartnerSiteID > 0 && snapshot.Group != nil {
+		snapshot.Group.PartnerDescription = apiKey.Group.Description
+	}
 	return snapshot
 }
 
@@ -454,22 +493,27 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		return nil
 	}
 	apiKey := &APIKey{
-		ID:          snapshot.APIKeyID,
-		UserID:      snapshot.UserID,
-		GroupID:     snapshot.GroupID,
-		Key:         key,
-		Name:        snapshot.Name,
-		Status:      snapshot.Status,
-		IPWhitelist: snapshot.IPWhitelist,
-		IPBlacklist: snapshot.IPBlacklist,
-		Quota:       snapshot.Quota,
-		QuotaUsed:   snapshot.QuotaUsed,
-		ExpiresAt:   snapshot.ExpiresAt,
-		RateLimit5h: snapshot.RateLimit5h,
-		RateLimit1d: snapshot.RateLimit1d,
-		RateLimit7d: snapshot.RateLimit7d,
+		PartnerSiteID:   snapshot.PartnerSiteID,
+		PartnerRevision: snapshot.PartnerRevision,
+		ID:              snapshot.APIKeyID,
+		UserID:          snapshot.UserID,
+		GroupID:         snapshot.GroupID,
+		Key:             key,
+		Name:            snapshot.Name,
+		Status:          snapshot.Status,
+		IPWhitelist:     snapshot.IPWhitelist,
+		IPBlacklist:     snapshot.IPBlacklist,
+		Quota:           snapshot.Quota,
+		QuotaUsed:       snapshot.QuotaUsed,
+		ExpiresAt:       snapshot.ExpiresAt,
+		RateLimit5h:     snapshot.RateLimit5h,
+		RateLimit1d:     snapshot.RateLimit1d,
+		RateLimit7d:     snapshot.RateLimit7d,
 		User: &User{
 			ID:                          snapshot.User.ID,
+			EnterpriseID:                snapshot.User.EnterpriseID,
+			EnterpriseKeyAccess:         snapshot.User.EnterpriseKeyAccess,
+			EnterpriseAPIRestricted:     snapshot.User.EnterpriseAPIRestricted,
 			Status:                      snapshot.User.Status,
 			Role:                        snapshot.User.Role,
 			Balance:                     snapshot.User.Balance,
@@ -491,6 +535,8 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 	if snapshot.Group != nil {
 		apiKey.Group = &Group{
 			ID:                              snapshot.Group.ID,
+			PartnerQuote:                    snapshot.Group.PartnerQuote,
+			Description:                     snapshot.Group.PartnerDescription,
 			Name:                            snapshot.Group.Name,
 			Platform:                        snapshot.Group.Platform,
 			IsExclusive:                     snapshot.Group.IsExclusive,

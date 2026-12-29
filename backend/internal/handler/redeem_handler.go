@@ -53,7 +53,7 @@ func (h *RedeemHandler) Redeem(c *gin.Context) {
 		return
 	}
 
-	result, err := h.redeemService.Redeem(c.Request.Context(), subject.UserID, req.Code)
+	result, err := h.redeemService.RedeemForActor(c.Request.Context(), service.EnterpriseIdentity{UserID: subject.UserID, CompanyID: subject.EnterpriseID, Role: subject.EnterpriseRole}, req.Code)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

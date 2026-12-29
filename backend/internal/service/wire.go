@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"path/filepath"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -14,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/sysutil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/google/wire"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
@@ -190,8 +192,9 @@ func ProvideUserAccountBlockService(cache UserAccountBlockCache, settings *Setti
 	return blocks
 }
 
-func ProvideBatchImagePublicService(repo BatchImageRepository, accountRepo AccountRepository, groupRepo GroupRepository, userGroupRateRepo UserGroupRateRepository, queue BatchImageQueue, pricing *BatchImageModelPricingResolver, billingRepo UsageBillingRepository, authCache APIKeyAuthCacheInvalidator, cfg *config.Config, blocks *UserAccountBlockService) *BatchImagePublicService {
+func ProvideBatchImagePublicService(repo BatchImageRepository, accountRepo AccountRepository, groupRepo GroupRepository, userGroupRateRepo UserGroupRateRepository, queue BatchImageQueue, pricing *BatchImageModelPricingResolver, billingRepo UsageBillingRepository, authCache APIKeyAuthCacheInvalidator, cfg *config.Config, blocks *UserAccountBlockService, billingCache *BillingCacheService) *BatchImagePublicService {
 	svc := NewBatchImagePublicService(repo, accountRepo, groupRepo, userGroupRateRepo, queue, pricing, billingRepo, authCache, cfg)
+	svc.BillingCache = billingCache
 	svc.SetUserAccountBlockService(blocks)
 	return svc
 }
@@ -728,6 +731,12 @@ func ProvideAPIKeyAuthCacheInvalidator(apiKeyService *APIKeyService) APIKeyAuthC
 	return apiKeyService
 }
 
+func ProvideTicketFiles() *ticket.Files {
+	files := ticket.NewFiles(filepath.Join(filepath.Dir(suggestedImageDirectory()), "ticket-images"))
+	files.Start()
+	return files
+}
+
 // ProvideImageStorageSettingService 构造异步生图对象存储的后台设置服务。
 //
 // config.yaml 里的 image_storage 作为回落：后台从未保存过设置时沿用它，
@@ -915,6 +924,7 @@ var ProviderSet = wire.NewSet(
 	ProvideAuthService,
 	NewPasskeyService,
 	NewUserService,
+	ProvidePartnerService,
 	NewMCPOAuthService,
 	ProvideAPIKeyService,
 	ProvideAPIKeyAuthCacheInvalidator,
@@ -939,6 +949,7 @@ var ProviderSet = wire.NewSet(
 	ProvideReferenceMediaService,
 	ProvideVideoRelayTracker,
 	ProvideImageStorageSettingService,
+	ProvideTicketFiles,
 	ProvideImageTaskService,
 	ProvideBatchImageModelPricingResolver,
 	ProvideBatchImagePublicService,
@@ -1071,8 +1082,10 @@ func ProvidePaymentConfigService(entClient *dbent.Client, settingRepo SettingRep
 }
 
 // ProvideBalanceNotifyService creates BalanceNotifyService
-func ProvideBalanceNotifyService(emailService *EmailService, settingRepo SettingRepository, accountRepo AccountRepository, notificationEmailService *NotificationEmailService) *BalanceNotifyService {
+func ProvideBalanceNotifyService(emailService *EmailService, settingRepo SettingRepository, accountRepo AccountRepository, notificationEmailService *NotificationEmailService, userRepo UserRepository, partnerSites *PartnerService) *BalanceNotifyService {
 	svc := NewBalanceNotifyService(emailService, settingRepo, accountRepo)
+	svc.enterpriseReader, _ = userRepo.(enterpriseAlertReader)
+	svc.partnerSites = partnerSites
 	svc.SetNotificationEmailService(notificationEmailService)
 	return svc
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -24,7 +25,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -391,6 +391,10 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 		for {
 			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), groupID, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
 			if err != nil {
+				if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+					h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ErrEnterpriseFallbackGroup.Message, streamStarted)
+					return
+				}
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
 					return
@@ -562,7 +566,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 			if actor.probe != nil {
 				actor.probe.trace.BeginForward(account)
 			}
-			writerSizeBeforeForward := c.Writer.Size()
+			writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 			if account.Platform == service.PlatformAntigravity {
 				result, err = h.antigravityGatewayService.ForwardGemini(
 					requestCtx,
@@ -595,9 +599,12 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
 					// 流式内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
-					if c.Writer.Size() != writerSizeBeforeForward {
+					if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 						h.handleFailoverExhausted(c, failoverErr, service.PlatformGemini, true)
 						return
+					}
+					if c.Writer.Written() {
+						streamStarted = true
 					}
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 					switch action {
@@ -822,6 +829,10 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 			}
 			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, selectionGroupID, sessionKey, schedReqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
 			if err != nil {
+				if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+					h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ErrEnterpriseFallbackGroup.Message, streamStarted)
+					return
+				}
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
 					return
@@ -961,7 +972,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 					h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 				}
-				cappedBody, changed, policyErr := applyCompositePoolAnthropicReasoningEffortPolicy(schedAPIKey, account, attemptParsedReq.Body.Bytes())
+				cappedBody, changed, policyErr := applyCompositePoolMessagesReasoningEffortPolicy(c, schedAPIKey, account, attemptParsedReq.Body.Bytes())
 				if policyErr != nil {
 					releaseCompositePoolSelection(selection)
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
@@ -1193,6 +1204,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 			if isPoolRequest {
 				requestCtx = compositePoolAttemptContext(requestCtx, account)
 			}
+			requestCtx = compositePoolReasoningEffortContext(requestCtx, c, schedAPIKey, account, body, true)
 			if attemptChannelMapping.Mapped {
 				// 选号按客户端模型，转发按渠道映射后的模型：模型级账号状态按选号模型记录。
 				requestCtx = service.WithGatewaySchedulingModel(requestCtx, reqModel)
@@ -1202,7 +1214,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 			if actor.probe != nil {
 				actor.probe.trace.BeginForward(account)
 			}
-			writerSizeBeforeForward := c.Writer.Size()
+			writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 			if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
 				result, err = h.antigravityGatewayService.Forward(requestCtx, c, account, attemptBody, hasBoundSession)
 			} else if canCrossFamilyDispatch && account.Platform == service.PlatformGemini {
@@ -1242,13 +1254,19 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				accountReleaseFunc()
 			}
 			if actor.probe == nil && delegated {
-				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && delegatedResult == nil, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && delegatedResult == nil, err, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
 			} else if actor.probe == nil && service.GetOpsCyberPolicy(c) != nil {
 				quotaPlatformForCyber := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 				if isPoolAttempt {
 					quotaPlatformForCyber = service.QuotaPlatform(attemptPolicy.AttemptCtx, currentAPIKey)
 				}
 				h.recordGatewayCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && result == nil, attemptBody, quotaPlatformForCyber, pricingAt, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			} else if actor.probe == nil && service.GetOpsOpenAISafety(c) != nil {
+				if isUpstreamFailoverError(err) {
+					service.ClearOpsOpenAISafety(c)
+				} else {
+					h.recordGatewayOpenAISafetyIfMarked(c, currentAPIKey, account, reqModel, attemptBody)
+				}
 			}
 
 			if actor.handleProbeLocalGuard(c, err) {
@@ -1302,7 +1320,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				inboundEndpoint := GetInboundEndpoint(c)
 				upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 
-				stampForwardRequestedReasoningEffort(result, service.NormalizeClaudeOutputEffort(attemptParsedReq.OutputEffort))
+				stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 				if result.ReasoningEffort == nil {
 					result.ReasoningEffort = service.NormalizeClaudeOutputEffort(attemptParsedReq.OutputEffort)
 				}
@@ -1325,6 +1343,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				sessionID := service.ExtractClientSessionID(c)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
+
 				h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 					if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 						Result:             result,
@@ -1359,10 +1378,16 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 
 			if err != nil {
 				// Beta policy block: return 400 immediately, no failover
+				if !delegated && service.IsReasoningEffortPolicyDenied(err) {
+					respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
+						h.handleStreamingAwareError(cc, status, code, message, streamStarted)
+					})
+					return
+				}
 				var betaBlockedErr *service.BetaBlockedError
 				if errors.As(err, &betaBlockedErr) {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
-					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", betaBlockedErr.Message)
+					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", betaBlockedErr.Message, streamStarted)
 					return
 				}
 
@@ -1374,7 +1399,8 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 						zap.Bool("fallback_used", fallbackUsed),
 					)
 					if !fallbackUsed && fallbackGroupID != nil && *fallbackGroupID > 0 {
-						fallbackGroup, err := h.gatewayService.ResolveGroupByID(c.Request.Context(), *fallbackGroupID)
+						fallbackGroup, err := h.gatewayService.ResolveGroupByID(
+							c.Request.Context(), *fallbackGroupID)
 						if err != nil {
 							reqLog.Warn("gateway.resolve_fallback_group_failed", zap.Int64("fallback_group_id", *fallbackGroupID), zap.Error(err))
 							_ = h.antigravityGatewayService.WriteMappedClaudeError(c, account, promptTooLongErr.StatusCode, promptTooLongErr.RequestID, promptTooLongErr.Body)
@@ -1393,6 +1419,7 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 						}
 						// The fallback group was already loaded by the existing handler.
 						// Check its customer-audit applicability for the management actor.
+						fallbackAPIKey := cloneAPIKeyWithGroup(apiKey, fallbackGroup)
 						if actor.probe != nil {
 							fallbackActor := actor
 							fallbackActor.group, fallbackActor.groupID = fallbackGroup, &fallbackGroup.ID
@@ -1400,10 +1427,18 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 								h.errorResponse(c, http.StatusForbidden, "permission_error", groupProbeAuditUnavailableMessage)
 								return
 							}
-							c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, fallbackGroup))
+							c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, fallbackAPIKey.Group))
 							actor.probe.trace.SetGroup(fallbackGroup)
 						} else {
-							fallbackAPIKey := cloneAPIKeyWithGroup(apiKey, fallbackGroup)
+							if apiKey.User.IsEnterpriseMember() {
+								fallbackGroup, err = h.gatewayService.ResolveEnterpriseFallback(c.Request.Context(), apiKey.User, fallbackGroup)
+								if err != nil {
+									_ = h.antigravityGatewayService.WriteMappedClaudeError(c, account, promptTooLongErr.StatusCode, promptTooLongErr.RequestID, promptTooLongErr.Body)
+									return
+								}
+								c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, fallbackGroup))
+							}
+							fallbackAPIKey = cloneAPIKeyWithGroup(apiKey, fallbackGroup)
 							if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), fallbackAPIKey.User, fallbackAPIKey, fallbackGroup, nil, service.PlatformFromAPIKey(fallbackAPIKey)); err != nil {
 								status, code, message, retryAfter := billingErrorDetails(err)
 								if retryAfter > 0 {
@@ -1441,9 +1476,12 @@ func (h *GatewayHandler) messagesForActor(c *gin.Context, actor gatewayTextActor
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
 					// 流式内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
-					if c.Writer.Size() != writerSizeBeforeForward {
+					if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 						h.handleFailoverExhausted(c, failoverErr, account.Platform, true)
 						return
+					}
+					if c.Writer.Written() {
+						streamStarted = true
 					}
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 					switch action {
@@ -1577,93 +1615,37 @@ func (h *GatewayHandler) modelsForGroup(c *gin.Context, group *service.Group, vi
 	}
 
 	ctx, filter := h.gatewayService.PrepareChannelModelListing(ctx, groupID, "")
+	var available []string
 	if platform == service.PlatformComposite {
-		models := h.compositeAvailableModels(ctx, groupID, "", true)
-		if len(models) == 0 {
-			models = defaultModelIDsForPlatform(service.PlatformComposite)
-		}
-		allowlisted := group != nil && group.ModelAllowlistEnabled()
-		if allowlisted {
-			models = group.ModelAllowlist.FilterForListing(models)
-		}
-		models = filter.FilterIDs(models)
-		switch {
-		case group != nil && (h.openAIGatewayService.VideoCatalogEnabled(group) || group.HasPausedVideo()):
-			h.writeVideoAwareModelList(c, group, videoCatalog, openAIModelsList(models))
-		case allowlisted:
-			writeAllowlistedModelsList(c, service.PlatformComposite, models)
+		available = h.compositeAvailableModels(ctx, groupID, "", true)
+	} else {
+		available = h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
+	}
+	ids, defaults := service.PublicGroupModelIDs(group, platform, available, filter, func(source []string) []string {
+		return h.gatewayService.ExpandAnthropicLongContextModels(c.Request.Context(), group, source)
+	})
+	if group != nil && (platform == service.PlatformOpenAI || platform == service.PlatformComposite) &&
+		(h.openAIGatewayService.VideoCatalogEnabled(group) || group.HasPausedVideo()) {
+		h.writeVideoAwareModelList(c, group, videoCatalog, openAIModelsList(ids))
+		return
+	}
+
+	// Default catalogues carry provider-specific metadata. Preserve the original
+	// entries while using the same selected IDs as the plaza.
+	if defaults {
+		keep := service.ChannelModelFilter(func(id string) bool { return slices.Contains(ids, id) })
+		switch platform {
+		case service.PlatformGemini:
+			writeModelsListResponse(c, filterDefaultModels(geminicli.DefaultModels, keep, func(m geminicli.Model) string { return m.ID }))
+			return
+		case service.PlatformOpenAI, service.PlatformGrok, service.PlatformTypeSafe, service.PlatformOpenCodeGo, service.PlatformOllamaCloud, service.PlatformComposite:
+			// These platforms use the normal ID-based writers.
 		default:
-			writeModelsList(c, service.PlatformComposite, models)
-		}
-		return
-	}
-
-	// Get available models from account configurations for the selected group platform.
-	availableModels := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
-	if platform == service.PlatformAnthropic {
-		source := availableModels
-		if group != nil && group.ModelAllowlistEnabled() {
-			source = modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
-		} else if len(source) == 0 {
-			source = defaultModelIDsForPlatform(platform)
-		}
-		expanded := h.gatewayService.ExpandAnthropicLongContextModels(c.Request.Context(), group, source)
-		if len(availableModels) > 0 || len(expanded) > len(source) || (group != nil && group.ModelAllowlistEnabled()) {
-			availableModels = expanded
+			writeModelsListResponse(c, filterDefaultModels(claude.DefaultModels, keep, func(m claude.Model) string { return m.ID }))
+			return
 		}
 	}
-	if platform == service.PlatformOpenAI && group != nil && (h.openAIGatewayService.VideoCatalogEnabled(group) || group.HasPausedVideo()) {
-		var models []openai.Model
-		switch {
-		case group.ModelAllowlistEnabled():
-			source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
-			models = openAIModelsList(group.ModelAllowlist.FilterForListing(source))
-		case availableModels != nil:
-			models = openAIModelsList(availableModels)
-		default:
-			models = openai.DefaultModels
-		}
-		h.writeVideoAwareModelList(c, group, videoCatalog, filterDefaultModels(models, filter, func(m openai.Model) string { return m.ID }))
-		return
-	}
-
-	if group != nil && group.ModelAllowlistEnabled() {
-		source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
-		writeAllowlistedModelsList(c, platform, filter.FilterIDs(group.ModelAllowlist.FilterForListing(source)))
-		return
-	}
-
-	if len(availableModels) > 0 || (platform == service.PlatformOpenAI && availableModels != nil) {
-		writeModelsList(c, platform, filter.FilterIDs(availableModels))
-		return
-	}
-
-	// Fallback to default models
-	if platform == service.PlatformOpenAI {
-		writeModelsListResponse(c, filterDefaultModels(openai.DefaultModels, filter, func(m openai.Model) string { return m.ID }))
-		return
-	}
-
-	if platform == service.PlatformGemini {
-		writeModelsListResponse(c, filterDefaultModels(geminicli.DefaultModels, filter, func(m geminicli.Model) string { return m.ID }))
-		return
-	}
-	if platform == service.PlatformGrok {
-		writeGrokModelsList(c, filter.FilterIDs(xai.DefaultModelIDs()))
-		return
-	}
-	if platform == service.PlatformTypeSafe {
-		writeModelsList(c, platform, filter.FilterIDs([]string{typesafe.JevLatestModel}))
-		return
-	}
-
-	// Use the same platform catalogs as allowlisted and Codex discovery.
-	if platform == service.PlatformOpenCodeGo || platform == service.PlatformOllamaCloud {
-		writeModelsList(c, platform, filter.FilterIDs(defaultModelIDsForPlatform(platform)))
-		return
-	}
-
-	writeModelsListResponse(c, filterDefaultModels(claude.DefaultModels, filter, func(m claude.Model) string { return m.ID }))
+	writeModelsList(c, platform, ids)
 }
 
 // Keep platform metadata intact and leave the shared default catalog untouched.
@@ -1775,44 +1757,11 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 	if h == nil || h.gatewayService == nil {
 		return nil
 	}
-	seen := make(map[string]struct{})
-	models := make([]string, 0)
-	schedulablePlatforms := h.gatewayService.GetSchedulablePlatforms(ctx, groupID)
-	for _, platform := range domain.CompositePrecedencePlatformIDs() {
-		if platform == service.PlatformTypeSafe && !includeSystemOne {
-			continue
-		}
-		platformModels := h.gatewayService.GetCompositePlatformModels(ctx, groupID, platform)
-		if len(platformModels) == 0 && (platform != service.PlatformOpenAI || platformModels == nil) {
-			// CN 供应商没有静态默认模型列表（defaultModelIDsForPlatform 的
-			// default 分支是 Claude 列表），composite 下只暴露账号映射键。
-			if _, ok := schedulablePlatforms[platform]; ok && !service.IsMultiProtocolAPIKeyProvider(platform) {
-				platformModels = defaultModelIDsForPlatform(platform)
-			}
-		}
-		for _, model := range platformModels {
-			model = strings.TrimSpace(model)
-			if model == "" {
-				continue
-			}
-			if _, ok := seen[model]; ok {
-				continue
-			}
-			seen[model] = struct{}{}
-			models = append(models, model)
-		}
-	}
-	// A route can expose a public ID that no account model mapping contains.
-	// On lookup failure, retain the existing account-derived catalog only.
-	if routeModels, err := h.gatewayService.GetCompositeRouteModels(ctx, groupID, endpoint, includeSystemOne); err == nil {
-		for _, model := range routeModels {
-			if _, ok := seen[model]; !ok {
-				seen[model] = struct{}{}
-				models = append(models, model)
-			}
-		}
-	}
-	return models
+	platforms := h.gatewayService.GetSchedulablePlatforms(ctx, groupID)
+	routes, _ := h.gatewayService.GetCompositeRouteModels(ctx, groupID, endpoint, includeSystemOne)
+	return service.CompositePublicModelIDs(platforms, routes, includeSystemOne, func(platform string) []string {
+		return h.gatewayService.GetCompositePlatformModels(ctx, groupID, platform)
+	})
 }
 
 func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
@@ -1834,14 +1783,6 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 		})
 	}
 	writeModelsListResponse(c, models)
-}
-
-func writeAllowlistedModelsList(c *gin.Context, platform string, modelIDs []string) {
-	if platform == service.PlatformOpenAI {
-		writeOpenAIModelsList(c, modelIDs)
-		return
-	}
-	writeModelsList(c, platform, modelIDs)
 }
 
 type grokReasoningEffortOption struct {
@@ -1936,20 +1877,12 @@ func openAIModelEntry(modelID string) openai.Model {
 	}
 }
 
-// modelListingSource 汇总模型列表过滤的候选来源：账号映射键（availableModels）
-// 与平台默认列表（fallbackModels）。账号映射为空时回落默认列表；Anthropic
-// 平台两者取并集，其余平台以账号映射键为准。
+func defaultModelIDsForPlatform(platform string) []string {
+	return service.DefaultModelIDsForPlatform(platform)
+}
+
 func modelListingSource(platform string, availableModels, fallbackModels []string) []string {
-	if platform == service.PlatformOpenAI && availableModels != nil {
-		return availableModels
-	}
-	if len(availableModels) == 0 {
-		return fallbackModels
-	}
-	if platform == service.PlatformAnthropic {
-		return mergeModelIDs(availableModels, fallbackModels)
-	}
-	return availableModels
+	return service.ModelListingSource(platform, availableModels, fallbackModels)
 }
 
 func defaultCodexModelIDsForPlatform(platform string) []string {
@@ -1963,83 +1896,6 @@ func defaultCodexModelIDsForPlatform(platform string) []string {
 	}
 }
 
-func defaultModelIDsForPlatform(platform string) []string {
-	switch platform {
-	case service.PlatformOpenAI:
-		return openai.DefaultModelIDs()
-	case service.PlatformGemini:
-		ids := make([]string, 0, len(geminicli.DefaultModels))
-		for _, model := range geminicli.DefaultModels {
-			ids = append(ids, model.ID)
-		}
-		return ids
-	case service.PlatformAntigravity:
-		models := antigravity.DefaultModels()
-		ids := make([]string, 0, len(models))
-		for _, model := range models {
-			ids = append(ids, model.ID)
-		}
-		return ids
-	case service.PlatformAnthropic:
-		return claude.DefaultModelIDs()
-	case service.PlatformGrok:
-		return xai.DefaultModelIDs()
-	case service.PlatformOpenCodeGo:
-		return service.DefaultOpenCodeGoModelIDs()
-	case service.PlatformTypeSafe:
-		return []string{"jev-latest"}
-	case service.PlatformOllamaCloud:
-		return service.DefaultOllamaCloudModelIDs()
-	case service.PlatformComposite:
-		ids := make([]string, 0)
-		seen := make(map[string]struct{})
-		for _, concretePlatform := range domain.CompositePrecedencePlatformIDs() {
-			// TypeSafe is deliberately skipped: jev-latest only works through
-			// /v1/systemone, so the static fallback never advertises it to LLM
-			// clients. compositeAvailableModels lists it when the group can serve it.
-			if concretePlatform == service.PlatformTypeSafe {
-				continue
-			}
-			for _, id := range defaultModelIDsForPlatform(concretePlatform) {
-				if _, ok := seen[id]; ok {
-					continue
-				}
-				seen[id] = struct{}{}
-				ids = append(ids, id)
-			}
-		}
-		return ids
-	default:
-		ids := make([]string, 0, len(claude.DefaultModels))
-		for _, model := range claude.DefaultModels {
-			ids = append(ids, model.ID)
-		}
-		return ids
-	}
-}
-
-func mergeModelIDs(primary, secondary []string) []string {
-	seen := make(map[string]struct{}, len(primary)+len(secondary))
-	merged := make([]string, 0, len(primary)+len(secondary))
-	for _, models := range [][]string{primary, secondary} {
-		for _, model := range models {
-			model = strings.TrimSpace(model)
-			if model == "" {
-				continue
-			}
-			if _, ok := seen[model]; ok {
-				continue
-			}
-			seen[model] = struct{}{}
-			merged = append(merged, model)
-		}
-	}
-	return merged
-}
-
-// AntigravityModels 返回 Antigravity 支持的全部模型
-// GET /antigravity/models
-// 分组级模型白名单开启时按白名单过滤。
 func (h *GatewayHandler) AntigravityModels(c *gin.Context) {
 	var group *service.Group
 	if apiKey, ok := middleware2.GetAPIKeyFromContext(c); ok && apiKey != nil {
@@ -2072,6 +1928,21 @@ func cloneAPIKeyWithGroup(apiKey *service.APIKey, group *service.Group) *service
 	groupID := group.ID
 	cloned.GroupID = &groupID
 	cloned.Group = group
+	if apiKey.PartnerSiteID > 0 && apiKey.Group != nil {
+		customer := *group
+		customer.RateMultiplier = apiKey.Group.RateMultiplier
+		customer.ImageRateIndependent, customer.ImageRateMultiplier = apiKey.Group.ImageRateIndependent, apiKey.Group.ImageRateMultiplier
+		customer.VideoRateIndependent, customer.VideoRateMultiplier = apiKey.Group.VideoRateIndependent, apiKey.Group.VideoRateMultiplier
+		customer.PeakRateEnabled, customer.PeakStart, customer.PeakEnd, customer.PeakRateMultiplier = apiKey.Group.PeakRateEnabled, apiKey.Group.PeakStart, apiKey.Group.PeakEnd, apiKey.Group.PeakRateMultiplier
+		if apiKey.Group.PartnerQuote != nil {
+			// Meter the actual upstream group/model. Only the tariff is pinned
+			// to the original shop offer, never the routing group's sale rules.
+			pinned := *apiKey.Group.PartnerQuote
+			pinned.GroupID = group.ID
+			customer.PartnerQuote = &pinned
+		}
+		cloned.Group = &customer
+	}
 	return &cloned
 }
 
@@ -2202,6 +2073,27 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 		"status":  apiKey.Status,
 	}
 
+	var rateLimitData *service.APIKeyRateLimitData
+	// Subscription groups use their own billing path even for a limited key.
+	if apiKey.User.IsEnterpriseMember() && (apiKey.Group == nil || !apiKey.Group.IsSubscriptionType()) {
+		repo, err := h.userService.Enterprise()
+		if err != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get member quota")
+			return
+		}
+		usage, err := repo.EnterpriseKeyUsage(ctx, apiKey.User.ID, apiKey.ID)
+		if err != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get member quota")
+			return
+		}
+		// The authenticated key may be shared with other readers. Only update the response copy.
+		current := *apiKey
+		current.Quota, current.QuotaUsed = usage.Quota, usage.Windows.QuotaUsed
+		apiKey = &current
+		rateLimitData = &usage.Windows
+		addMemberQuota(resp, &usage.Spending)
+	}
+
 	// 总额度信息
 	if apiKey.Quota > 0 {
 		remaining := apiKey.GetQuotaRemaining()
@@ -2211,14 +2103,19 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 			"remaining": remaining,
 			"unit":      "USD",
 		}
+		if memberRemaining, ok := resp["remaining"].(float64); ok {
+			remaining = min(remaining, memberRemaining)
+		}
 		resp["remaining"] = remaining
 		resp["unit"] = "USD"
 	}
 
 	// 速率限制信息（从 DB 获取实时用量）
-	if apiKey.HasRateLimits() && h.apiKeyService != nil {
-		rateLimitData, err := h.apiKeyService.GetRateLimitData(ctx, apiKey.ID)
-		if err == nil && rateLimitData != nil {
+	if apiKey.HasRateLimits() {
+		if rateLimitData == nil && h.apiKeyService != nil {
+			rateLimitData, _ = h.apiKeyService.GetRateLimitData(ctx, apiKey.ID)
+		}
+		if rateLimitData != nil {
 			var rateLimits []gin.H
 			if apiKey.RateLimit5h > 0 {
 				used := rateLimitData.EffectiveUsage5h()
@@ -2287,6 +2184,14 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 	c.JSON(http.StatusOK, resp)
 }
 
+func addMemberQuota(resp gin.H, spending *service.EnterpriseSpending) {
+	resp["enterprise_quota"] = spending
+	if remaining := spending.Remaining(); remaining != nil {
+		resp["remaining"] = *remaining
+		resp["unit"] = "USD"
+	}
+}
+
 // usageUnrestricted 处理 unrestricted 模式的响应（向后兼容）
 func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, usageData gin.H, dailyUsage any, modelStats any) {
 	// 订阅模式
@@ -2328,20 +2233,29 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 		return
 	}
 
-	// 余额模式
-	latestUser, err := h.userService.GetByID(ctx, subject.UserID)
-	if err != nil {
-		h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get user info")
-		return
-	}
-
-	resp := gin.H{
-		"mode":      "unrestricted",
-		"isValid":   true,
-		"planName":  "钱包余额",
-		"remaining": latestUser.Balance,
-		"unit":      "USD",
-		"balance":   latestUser.Balance,
+	resp := gin.H{"mode": "unrestricted", "isValid": true, "unit": "USD"}
+	if apiKey.User.IsEnterpriseMember() {
+		repo, err := h.userService.Enterprise()
+		if err != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get member quota")
+			return
+		}
+		spending, err := repo.EnterpriseSpending(ctx, subject.UserID)
+		if err != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get member quota")
+			return
+		}
+		resp["planName"] = "我的额度"
+		addMemberQuota(resp, spending)
+	} else {
+		latestUser, err := h.userService.GetByID(ctx, subject.UserID)
+		if err != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get user info")
+			return
+		}
+		resp["planName"] = "钱包余额"
+		resp["remaining"] = latestUser.Balance
+		resp["balance"] = latestUser.Balance
 	}
 	if usageData != nil {
 		resp["usage"] = usageData
@@ -2482,7 +2396,7 @@ func (h *GatewayHandler) handleStreamingAwareError(c *gin.Context, status int, e
 }
 
 func (h *GatewayHandler) handleStreamingAwareErrorWithCode(c *gin.Context, status int, errType, code, message string, streamStarted bool) {
-	if streamStarted {
+	if streamStarted || c.Writer.Written() {
 		// 响应状态码已固化为 200（ping/部分数据已 flush），错误只能就地以 SSE 帧回传。
 		// 标记本次流内错误，供 ops_error_logger 补记——否则该中间件按 status>=400 采集，
 		// 这类挂在 200 流上的失败（如并发限流回退）不会进错误看板。
@@ -2499,13 +2413,18 @@ func (h *GatewayHandler) handleStreamingAwareErrorWithCode(c *gin.Context, statu
 		// Stream already started, send error as SSE event then close
 		flusher, ok := c.Writer.(http.Flusher)
 		if ok {
-			// SSE 错误事件固定 schema，使用 Quote 直拼可避免额外 Marshal 分配。
+			// SSE 错误事件固定 schema，使用 Quote 直拼可避免额外 Marshal 分配。message 可以是管理员填的文字，
+			// 其中的控制字符 Quote 会写成 \x1b 这类非法 JSON，所以单独编码。
+			var messageJSON strings.Builder
+			encoder := json.NewEncoder(&messageJSON)
+			encoder.SetEscapeHTML(false)
+			_ = encoder.Encode(message)
 			errorCode := ""
 			if code != "" {
 				errorCode = `,"code":` + strconv.Quote(code)
 			}
-			errorEvent := `data: {"type":"error","error":{"type":` + strconv.Quote(errType) + errorCode + `,"message":` + strconv.Quote(message) + `}}` + "\n\n"
-			if _, err := fmt.Fprint(c.Writer, errorEvent); err != nil {
+			errorData := `data: {"type":"error","error":{"type":` + strconv.Quote(errType) + errorCode + `,"message":` + strings.TrimSuffix(messageJSON.String(), "\n") + `}}` + "\n\n"
+			if err := writeErrorEvent(c.Writer, errorData); err != nil {
 				_ = c.Error(err)
 			}
 			flusher.Flush()
@@ -2536,8 +2455,9 @@ func (h *GatewayHandler) ensureForwardErrorResponse(c *gin.Context, streamStarte
 	if c.Writer.Written() {
 		streamStarted = true
 	}
+	sizeBefore := c.Writer.Size()
 	h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed", streamStarted)
-	return true
+	return c.Writer.Size() != sizeBefore
 }
 
 // gatewayForwardErrorAlreadyCommunicated reports whether a Forward implementation
@@ -2554,7 +2474,7 @@ func gatewayForwardErrorAlreadyCommunicated(c *gin.Context, writerSizeBeforeForw
 	if err == nil || c == nil || c.Writer == nil {
 		return false
 	}
-	if c.Writer.Size() == writerSizeBeforeForward {
+	if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) == writerSizeBeforeForward {
 		return false
 	}
 
@@ -2615,6 +2535,10 @@ func (h *GatewayHandler) errorResponse(c *gin.Context, status int, errType, mess
 }
 
 func (h *GatewayHandler) errorResponseWithCode(c *gin.Context, status int, errType, code, message string) {
+	if c.Writer.Written() {
+		h.handleStreamingAwareErrorWithCode(c, status, errType, code, message, true)
+		return
+	}
 	errorObject := gin.H{"type": errType, "message": message}
 	if code != "" {
 		errorObject["code"] = code
@@ -2730,6 +2654,10 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	for {
 		account, err = h.gatewayService.SelectAccountForModelWithExclusions(c.Request.Context(), apiKey.GroupID, sessionHash, parsedReq.Model, excludedAccountIDs)
 		if err != nil {
+			if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+				h.errorResponse(c, http.StatusForbidden, "permission_error", service.ErrEnterpriseFallbackGroup.Message)
+				return
+			}
 			reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, parsedReq.Model, parsedReq.Model, service.PlatformAnthropic)
 			cls = classifySelectionFailureError(err, cls)
@@ -3016,6 +2944,15 @@ func extractQuotaResetSeconds(err error) int {
 }
 
 func billingErrorDetails(err error) (status int, code, message string, retryAfter int) {
+	if errors.Is(err, service.ErrEnterpriseBalanceInsufficient) {
+		return http.StatusForbidden, "insufficient_balance", pkgerrors.Message(err), 0
+	}
+	if errors.Is(err, service.ErrEnterpriseQuotaUnavailable) {
+		return http.StatusServiceUnavailable, "enterprise_quota_unavailable", pkgerrors.Message(err), 1
+	}
+	if errors.Is(err, service.ErrEnterpriseQuotaExceeded) {
+		return http.StatusTooManyRequests, "enterprise_quota_exceeded", pkgerrors.Message(err), 0
+	}
 	if errors.Is(err, service.ErrBillingServiceUnavailable) {
 		msg := pkgerrors.Message(err)
 		if msg == "" {

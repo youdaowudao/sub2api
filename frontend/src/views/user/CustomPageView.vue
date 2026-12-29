@@ -59,7 +59,7 @@
           </div>
         </div>
 
-        <QuickStartArticle v-else-if="isBuiltinQuickStart" />
+        <QuickStartArticle v-else-if="isBuiltinQuickStart" :settings="appStore.cachedPublicSettings" />
 
         <!-- Markdown mode with TOC -->
         <div v-else-if="isMarkdownMode" class="flex h-full overflow-hidden">
@@ -120,7 +120,7 @@
         </div>
 
         <!-- URL not configured -->
-        <div v-else-if="!isValidUrl" class="flex h-full items-center justify-center p-10 text-center">
+        <div v-else-if="!embeddedTarget" class="flex h-full items-center justify-center p-10 text-center">
           <div class="max-w-md">
             <div
               class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-gray-100 dark:bg-dark-700"
@@ -141,7 +141,7 @@
           <a
             v-if="!menuItem?.hide_open_button"
             ref="openButton"
-            :href="embeddedUrl"
+            :href="embeddedTarget.url"
             target="_blank"
             rel="noopener noreferrer"
             class="btn btn-secondary btn-sm custom-open-fab"
@@ -158,7 +158,8 @@
             {{ t('customPage.openInNewTab') }}
           </a>
           <iframe
-            :src="embeddedUrl"
+            :referrerpolicy="embeddedTarget.referrerPolicy"
+            :src="embeddedTarget.url"
             class="custom-embed-frame"
             allowfullscreen
           ></iframe>
@@ -169,6 +170,7 @@
 </template>
 
 <script setup lang="ts">
+import { visibleCustomMenuItems } from '@/utils/customMenuVisibility'
 import QuickStartArticle from '@/features/quick-start/components/QuickStartArticle.vue'
 import { BUILTIN_QUICK_START_MENU_ID } from '@/features/quick-start/menu'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -185,7 +187,7 @@ import { useAdminSettingsStore } from '@/stores/adminSettings'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { buildApiUrl } from '@/api/client'
-import { buildEmbeddedUrl, detectTheme } from '@/utils/embedded-url'
+import { buildEmbeddedTarget, detectTheme } from '@/utils/embedded-url'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 
@@ -270,13 +272,18 @@ useResizeObserver([embedShell, openButton], () => {
 
 const menuItemId = computed(() => route.params.id as string)
 
-const publicMenuItem = computed(() => appStore.cachedPublicSettings?.custom_menu_items
-  ?.find((item) => item.id === menuItemId.value))
+const publicMenuItem = computed(() => visibleCustomMenuItems(appStore.cachedPublicSettings?.custom_menu_items, authStore.user)
+  .find((item) => item.id === menuItemId.value))
 
 const menuItem = computed(() => {
   if (publicMenuItem.value) return publicMenuItem.value
   if (authStore.isAdmin) {
-    return adminSettingsStore.customMenuItems.find((item) => item.id === menuItemId.value) ?? null
+    // A public entry hidden for this account takes precedence over a stale
+    // administrator cache. Only retain the invalid-canvas warning on a miss.
+    if (appStore.cachedPublicSettings?.custom_menu_items?.some(item => item.id === menuItemId.value)) return null
+    const cached = visibleCustomMenuItems(adminSettingsStore.customMenuItems, authStore.user)
+      .find(item => item.id === menuItemId.value)
+    if (cached?.visibility === 'admin' || canvasMenuMode(cached, BUILTIN_QUICK_START_MENU_ID)) return cached ?? null
   }
   return null
 })
@@ -405,21 +412,16 @@ const markdownSlug = computed(() => {
 
 const isMarkdownMode = computed(() => !!markdownSlug.value)
 
-const embeddedUrl = computed(() => {
-  if (isBuiltinQuickStart.value || !menuItem.value || isMarkdownMode.value || canvasMode.value) return ''
-  return buildEmbeddedUrl(
+const embeddedTarget = computed(() => {
+  if (isBuiltinQuickStart.value || !menuItem.value || isMarkdownMode.value || canvasMode.value) return null
+  const target = buildEmbeddedTarget(
     menuItem.value.url,
     authStore.user?.id,
     authStore.token,
     pageTheme.value,
     locale.value,
   )
-})
-
-const isValidUrl = computed(() => {
-  if (isMarkdownMode.value) return false
-  const url = embeddedUrl.value
-  return url.startsWith('http://') || url.startsWith('https://')
+  return target.url.startsWith('http://') || target.url.startsWith('https://') ? target : null
 })
 
 function generateHeadingId(text: string, index: number): string {

@@ -261,6 +261,18 @@ func (s *SettingService) SetRegistrationEmailBlacklist(ctx context.Context, emai
 // IsRegistrationEmailBlacklisted 判断邮箱（含同一收件箱的别名变体）是否在精确黑名单中。
 // 名单在本实例保存后立即生效，其它实例最迟在缓存 TTL 后生效；从未读到名单时不拦截。
 func (s *SettingService) IsRegistrationEmailBlacklisted(ctx context.Context, email string) bool {
+	if site := PartnerFromContext(ctx); site != nil {
+		if site.OwnerEmailMatch(email) {
+			return true
+		}
+		identity := NormalizeEmailForAliasDedup(email)
+		for _, blocked := range ParseRegistrationEmailBlacklist(site.Registration[SettingKeyRegistrationEmailBlacklist]) {
+			if identity != "" && NormalizeEmailForAliasDedup(blocked) == identity {
+				return true
+			}
+		}
+		return false
+	}
 	if s == nil || s.settingRepo == nil {
 		return false
 	}

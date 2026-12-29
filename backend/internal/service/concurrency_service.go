@@ -403,6 +403,11 @@ func (s *ConcurrencyService) AcquireUserSlot(ctx context.Context, userID int64, 
 func (s *ConcurrencyService) acquireUserSlot(ctx context.Context, releaseContext func() context.Context, userID int64, maxConcurrency int) (*AcquireResult, error) {
 	// If maxConcurrency is 0 or negative, no limit
 	if maxConcurrency <= 0 {
+		// An owner can allocate every slot. Zero then means no slots, while
+		// an ordinary account with the same value retains unlimited access.
+		if actor := enterpriseGatewayUser(ctx); actor != nil && actor.ID == userID {
+			return nil, ErrEnterpriseNoConcurrency
+		}
 		return &AcquireResult{
 			Acquired:    true,
 			ReleaseFunc: func() {}, // no-op

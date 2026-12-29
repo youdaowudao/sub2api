@@ -16,7 +16,8 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "psl": ["./node_modules/psl/types/index.d.ts"]
     },
     "types": ["vite/client"]
   },

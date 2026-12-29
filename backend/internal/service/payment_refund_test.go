@@ -216,7 +216,9 @@ func TestExecuteEasyPayRefundSuccessCode(t *testing.T) {
 		name, configuredCode, responseCode string
 		amount                             float64
 		wantSuccess                        bool
+		interruptAfterSubmit               bool
 	}{
+		{name: "interrupt_after_submit", amount: 20, interruptAfterSubmit: true},
 		{name: "zero success full", configuredCode: "0", responseCode: "0", amount: 100, wantSuccess: true},
 		{name: "zero success partial", configuredCode: "0", responseCode: "0", amount: 40, wantSuccess: true},
 		{name: "default one success", responseCode: "1", amount: 100, wantSuccess: true},
@@ -228,11 +230,18 @@ func TestExecuteEasyPayRefundSuccessCode(t *testing.T) {
 			ctx := context.Background()
 			client := newPaymentConfigServiceTestClient(t)
 			var calls atomic.Int32
+			refundCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				if r.URL.Path != "/api.php" || r.URL.Query().Get("act") != "refund" || r.FormValue("out_trade_no") != "refund_protocol_order" {
 					t.Errorf("unexpected refund request: %s", r.URL)
 					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if tc.interruptAfterSubmit {
+					cancel()
+					<-r.Context().Done()
 					return
 				}
 				_, _ = fmt.Fprintf(w, `{"code":%s,"msg":"gateway result"}`, tc.responseCode)
@@ -279,7 +288,15 @@ func TestExecuteEasyPayRefundSuccessCode(t *testing.T) {
 			plan, early, err := svc.PrepareRefund(ctx, order.ID, tc.amount, "protocol regression", false, true)
 			require.NoError(t, err)
 			require.Nil(t, early)
-			result, err := svc.ExecuteRefund(ctx, plan)
+			result, err := svc.ExecuteRefund(refundCtx, plan)
+			if tc.interruptAfterSubmit {
+				require.Equal(t, "REFUND_PROCESSING", infraerrors.Reason(err))
+				require.Equal(t, 180.0, balance)
+				_, _, err = svc.PrepareRefund(ctx, order.ID, 10, "retry", true, false)
+				require.Equal(t, "REFUND_PROCESSING", infraerrors.Reason(err))
+				require.Equal(t, int32(1), calls.Load())
+				return
+			}
 			require.NoError(t, err)
 			require.NotNil(t, result)
 			require.Equal(t, tc.wantSuccess, result.Success)
@@ -819,4 +836,36 @@ type refundQueryProviderTestDouble struct {
 func (p *refundQueryProviderTestDouble) QueryRefund(_ context.Context, req payment.RefundQueryRequest) (*payment.RefundResponse, error) {
 	p.lastQuery = req
 	return p.refundResponse, nil
+}
+
+func TestRefundClaimAndOwnerDebitAreAtomic(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "owner-handoff")
+	order, err := client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefundRequested).SetRefundAmount(20).Save(ctx)
+	require.NoError(t, err)
+	_, err = client.User.UpdateOneID(order.UserID).SetBalance(80).Save(ctx)
+	require.NoError(t, err)
+	failed := errors.New("simulated failure after debit")
+	repo := &mockUserRepo{deductAvailableBalanceFn: func(call context.Context, userID int64, amount float64) (float64, error) {
+		tx := dbent.TxFromContext(call)
+		if tx == nil {
+			return 0, errors.New("refund reservation visible before debit")
+		}
+		locked, err := tx.PaymentOrder.Get(call, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusRefunding, locked.Status)
+		_, err = tx.User.UpdateOneID(userID).AddBalance(-amount).Save(call)
+		require.NoError(t, err)
+		return 0, failed
+	}}
+	plan := &RefundPlan{OrderID: order.ID, Order: order, RefundAmount: 20, GatewayAmount: 20, DeductionType: payment.DeductionTypeBalance, BalanceToDeduct: 20}
+	_, err = (&PaymentService{entClient: client, userRepo: repo}).ExecuteRefund(ctx, plan)
+	require.ErrorIs(t, err, failed)
+	saved, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefundRequested, saved.Status)
+	u, err := client.User.Get(ctx, order.UserID)
+	require.NoError(t, err)
+	require.Equal(t, 80.0, u.Balance)
 }

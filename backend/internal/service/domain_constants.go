@@ -249,6 +249,7 @@ const (
 	SettingKeyPromoCodeEnabled                    = "promo_code_enabled"               // 是否启用优惠码功能
 	SettingKeyPasswordResetEnabled                = "password_reset_enabled"           // 是否启用忘记密码功能（与注册邮箱验证无关）
 	SettingKeyFrontendURL                         = "frontend_url"                     // 前端基础URL，用于生成邮件中的重置密码链接
+	SettingKeyFrontendURLAllowlist                = "frontend_url_allowlist"           // 允许生成密码重置链接的前端基础URL白名单（JSON 数组）
 	SettingKeyInvitationCodeEnabled               = "invitation_code_enabled"          // 是否启用邀请码注册
 	SettingKeyAffiliateEnabled                    = "affiliate_enabled"                // 邀请返利功能总开关
 	SettingKeyAffiliateRebateRate                 = "affiliate_rebate_rate"            // 邀请返利比例（百分比，0-100）
@@ -406,11 +407,13 @@ const (
 	SettingKeyAutoConnectDSHGroupID         = "auto_connect_dsh_group_id"
 
 	// OEM设置
-	SettingKeySiteName                    = "site_name"                     // 网站名称
-	SettingKeySiteLogo                    = "site_logo"                     // 网站Logo (base64)
-	SettingKeySiteSubtitle                = "site_subtitle"                 // 网站副标题
-	SettingKeyAPIBaseURL                  = "api_base_url"                  // API端点地址（用于客户端配置和导入）
-	SettingKeyContactInfo                 = "contact_info"                  // 客服联系方式
+	SettingKeySiteName                    = "site_name"     // 网站名称
+	SettingKeySiteLogo                    = "site_logo"     // 网站Logo (base64)
+	SettingKeySiteSubtitle                = "site_subtitle" // 网站副标题
+	SettingKeyAPIBaseURL                  = "api_base_url"  // API端点地址（用于客户端配置和导入）
+	SettingKeyContactInfo                 = "contact_info"  // 客服联系方式
+	SettingKeySiteBrand                   = "site_brand"
+	SettingKeyPartnerPolicy               = "partner_policy"
 	SettingKeyDocURL                      = "doc_url"                       // 文档链接
 	SettingKeyHomeContent                 = "home_content"                  // 首页内容（支持 Markdown/HTML，或 URL 作为 iframe src）
 	SettingKeyCompactHomeEnabled          = "compact_home_enabled"          // 是否启用内置简洁首页
@@ -423,10 +426,19 @@ const (
 	SettingKeyCustomEndpoints             = "custom_endpoints"              // 自定义端点列表（JSON 数组）
 
 	// 默认配置
-	SettingKeyDefaultConcurrency   = "default_concurrency"    // 新用户默认并发量
-	SettingKeyDefaultBalance       = "default_balance"        // 新用户默认余额
-	SettingKeyDefaultSubscriptions = "default_subscriptions"  // 新用户默认订阅列表（JSON）
-	SettingKeyDefaultUserRPMLimit  = "default_user_rpm_limit" // 新用户默认 RPM 限制（0 = 不限制）
+	SettingKeyDefaultConcurrency              = "default_concurrency" // 新用户默认并发量
+	SettingKeyEnterpriseOpeningEnabled        = "enterprise_opening_enabled"
+	SettingKeyEnterpriseConcurrency           = "enterprise_concurrency"
+	SettingKeyEnterpriseMemberConcurrency     = "enterprise_member_concurrency"
+	SettingKeyEnterpriseMemberDailyLimit      = "enterprise_member_daily_limit"
+	SettingKeyEnterpriseMemberTotalLimit      = "enterprise_member_total_limit"
+	SettingKeyEnterpriseTransferPersonalLimit = "enterprise_transfer_personal_limit"
+	SettingKeyEnterpriseTransferCompanyLimit  = "enterprise_transfer_company_limit"
+	SettingKeyEnterpriseBankCreditPercent     = "enterprise_bank_credit_percent"
+	SettingKeyEnterpriseInvoiceFeePercent     = "enterprise_invoice_fee_percent"
+	SettingKeyDefaultBalance                  = "default_balance"        // 新用户默认余额
+	SettingKeyDefaultSubscriptions            = "default_subscriptions"  // 新用户默认订阅列表（JSON）
+	SettingKeyDefaultUserRPMLimit             = "default_user_rpm_limit" // 新用户默认 RPM 限制（0 = 不限制）
 
 	// 第三方认证来源默认授予配置
 	SettingKeyAuthSourceDefaultEmailBalance             = "auth_source_default_email_balance"
@@ -575,7 +587,7 @@ const (
 	// admin "site billing mode" selector. Defaults to true (opt-out feature).
 	SettingKeySubscriptionEnabled = "subscription_enabled"
 
-	// SettingKeyRedeemPageEnabled controls the user-facing redemption page only. Defaults to true.
+	// SettingKeyRedeemPageEnabled controls the redemption sidebar link only. Defaults to true.
 	SettingKeyRedeemPageEnabled = "redeem_page_enabled"
 
 	// SettingKeyModelPlazaEnabled is a DB-backed soft switch for the Model Plaza page

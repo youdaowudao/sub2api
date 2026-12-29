@@ -2,12 +2,14 @@ package middleware
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	ippkg "github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -263,4 +265,39 @@ func TestRateLimiterIPv6PrefixSharesOneBudget(t *testing.T) {
 		router.ServeHTTP(rec, req)
 		require.Equal(t, tc.status, rec.Code, tc.addr)
 	}
+}
+
+func TestPartnerRegistrationLimitIsLocalToResolvedSite(t *testing.T) {
+	counts := map[string]int64{}
+	original := rateLimitRun
+	rateLimitRun = func(_ context.Context, _ *redis.Client, key string, _ int64) (int64, bool, error) {
+		counts[key]++
+		return counts[key], false, nil
+	}
+	t.Cleanup(func() { rateLimitRun = original })
+	// Over-limit requests also ask Redis for the remaining TTL. Keep the
+	// real fallback path, but force a local dial error without any socket.
+	client := redis.NewClient(&redis.Options{
+		MaxRetries: -1,
+		Dialer:     func(context.Context, string, string) (net.Conn, error) { return nil, net.ErrClosed },
+	})
+	t.Cleanup(func() { _ = client.Close() })
+	limiter := NewRateLimiter(client)
+	limit := limiter.Limit("register", 1, time.Minute)
+	for i, id := range []int64{9, 0, 11, 9, 0, 11} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/register", nil)
+		c.Request.RemoteAddr = "192.0.2.1:5000"
+		if id > 0 {
+			c.Request = c.Request.WithContext(service.WithPartnerHost(c.Request.Context(), &service.PartnerHost{ID: id}))
+		}
+		limit(c)
+		if i < 3 {
+			require.Equal(t, http.StatusOK, w.Code)
+		} else {
+			require.Equal(t, http.StatusTooManyRequests, w.Code)
+		}
+	}
+	require.Len(t, counts, 3)
 }

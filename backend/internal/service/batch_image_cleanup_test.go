@@ -147,7 +147,7 @@ func TestBatchImageSettlementOutputExpiration(t *testing.T) {
 	repo := newFakeBatchImageRepository()
 	job := testSettlingBatchImageJob("imgbatch_expire")
 	repo.jobs[job.BatchID] = job
-	billing := &fakeBatchImageBillingRepo{}
+	billing := &fakeBatchImageBillingRepo{repo: repo}
 	svc := &BatchImageSettlementService{
 		Repo:        repo,
 		BillingRepo: billing,

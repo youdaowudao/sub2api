@@ -122,6 +122,7 @@ type BindUserAuthIdentityChannelRequest struct {
 //   - status: filter by user status
 //   - role: filter by user role
 //   - search: search in email, username
+//   - search_company: include enterprise members by company name
 //   - attr[{id}]: filter by custom attribute value, e.g. attr[1]=company
 //   - group_name: fuzzy filter by allowed group name
 //   - api_key_group_id: filter by the exact group bound to the user's API keys
@@ -136,11 +137,21 @@ func (h *UserHandler) List(c *gin.Context) {
 	}
 
 	filters := service.UserListFilters{
-		Status:     c.Query("status"),
-		Role:       c.Query("role"),
-		Search:     search,
-		GroupName:  strings.TrimSpace(c.Query("group_name")),
-		Attributes: parseAttributeFilters(c),
+		Status:        c.Query("status"),
+		Role:          c.Query("role"),
+		Search:        search,
+		SearchCompany: c.Query("search_company") == "true",
+		CompanyList:   c.Query("company_list") == "true",
+		GroupName:     strings.TrimSpace(c.Query("group_name")),
+		Attributes:    parseAttributeFilters(c),
+	}
+	if raw := c.Query("company_id"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 || filters.CompanyList {
+			response.BadRequest(c, "请选择有效的企业")
+			return
+		}
+		filters.CompanyID = id
 	}
 	if raw := strings.TrimSpace(c.Query("api_key_group_id")); raw != "" {
 		if id, parseErr := strconv.ParseInt(raw, 10, 64); parseErr == nil && id > 0 {
@@ -155,6 +166,12 @@ func (h *UserHandler) List(c *gin.Context) {
 	}
 	principal := adminaccess.RestrictedFromContext(c.Request.Context())
 	if principal != nil {
+		// Restricted keys cannot read enterprise affiliations, even through search matches.
+		if filters.CompanyList || filters.CompanyID != 0 {
+			response.Forbidden(c, "当前权限不能查看企业成员")
+			return
+		}
+		filters.SearchCompany = false
 		includeSubscriptions := false
 		filters.IncludeSubscriptions = &includeSubscriptions
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(sortBy)), "usage") &&
@@ -180,7 +197,7 @@ func (h *UserHandler) List(c *gin.Context) {
 
 	// Batch get current concurrency (nil map if unavailable)
 	var loadInfo map[int64]*service.UserLoadInfo
-	if len(users) > 0 && h.concurrencyService != nil {
+	if !filters.CompanyList && len(users) > 0 && h.concurrencyService != nil {
 		usersConcurrency := make([]service.UserWithConcurrency, len(users))
 		for i := range users {
 			usersConcurrency[i] = service.UserWithConcurrency{
@@ -230,6 +247,39 @@ func parseAttributeFilters(c *gin.Context) map[int64]string {
 
 // GetByID handles getting a user by ID
 // GET /api/v1/admin/users/:id
+func (h *UserHandler) EnterpriseControls(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.ErrorFrom(c, service.ErrEnterpriseConfig)
+		return
+	}
+	repo, err := h.userService.Enterprise()
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	if c.Request.Method == "GET" {
+		controls, err := repo.EnterpriseControls(ctx, id)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, controls)
+		return
+	}
+	var input service.EnterpriseControlChange
+	if c.ShouldBindJSON(&input) != nil {
+		response.ErrorFrom(c, service.ErrEnterpriseConfig)
+		return
+	}
+	if err := repo.SaveEnterpriseControls(ctx, id, input); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, nil)
+}
+
 func (h *UserHandler) GetByID(c *gin.Context) {
 	userID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
@@ -241,7 +291,7 @@ func (h *UserHandler) GetByID(c *gin.Context) {
 	if c.Query("include_deleted") == "true" {
 		user, err = h.adminService.GetUserIncludeDeleted(c.Request.Context(), userID)
 	} else {
-		user, err = h.adminService.GetUser(c.Request.Context(), userID)
+		user, err = h.adminService.GetUser(service.WithEnterpriseStatus(c.Request.Context()), userID)
 	}
 	if err != nil {
 		response.ErrorFrom(c, err)

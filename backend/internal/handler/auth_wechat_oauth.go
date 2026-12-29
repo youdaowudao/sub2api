@@ -280,6 +280,12 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 		}
 	}
 	if existingIdentityUser != nil {
+		if existingIdentityUser.EnterpriseID != nil {
+			if err := h.authService.CheckEnterpriseLogin(c.Request.Context(), &service.User{EnterpriseID: *existingIdentityUser.EnterpriseID}); err != nil {
+				redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
+				return
+			}
+		}
 		if err := h.ensureWeChatRuntimeIdentityBinding(c.Request.Context(), existingIdentityUser.ID, identityRef, upstreamClaims); err != nil {
 			redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 			return
@@ -1305,6 +1311,10 @@ func normalizeWeChatPaymentRedirectPath(path string) string {
 }
 
 func (h *AuthHandler) resolveWeChatPaymentOAuthCallbackURL(ctx context.Context, c *gin.Context) string {
+	// Payment OAuth state cookies are bound to the resolved site's host.
+	if service.PartnerFromContext(ctx) != nil {
+		return resolveWeChatOAuthAbsoluteURL("", c, "/api/v1/auth/oauth/wechat/payment/callback")
+	}
 	apiBaseURL := ""
 	if h != nil && h.settingSvc != nil {
 		if settings, err := h.settingSvc.GetAllSettings(ctx); err == nil && settings != nil {

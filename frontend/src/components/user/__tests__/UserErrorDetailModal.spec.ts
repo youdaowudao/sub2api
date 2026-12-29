@@ -1,4 +1,4 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UserErrorDetailModal from '../UserErrorDetailModal.vue'
 import UserErrorRequestsTable from '../UserErrorRequestsTable.vue'
@@ -20,13 +20,19 @@ const detail = (model: string) => ({ model, status_code: 500, category: 'upstrea
 async function open() {
   const wrapper = mount(UserErrorDetailModal, {
     props: { show: false, errorId: 1 },
-    global: { stubs: { BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /></div>' } } },
+    global: { stubs: { RouterLink: RouterLinkStub, BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' } } },
   })
   await wrapper.setProps({ show: true })
   return wrapper
 }
 
 describe('user error detail requests', () => {
+  it('links errors to this site’s ticket form on both main and customer sites', async () => {
+    getDetail.mockResolvedValue(detail('example'))
+    const wrapper = await open()
+    await flushPromises()
+    expect(wrapper.getComponent(RouterLinkStub).props('to')).toEqual({ path: '/tickets', query: { error: 1 } })
+  })
   it('shows the recorded client disconnect messages in the user error list', () => {
     const messages = [
       'Client closed the connection before the request was forwarded 请求已收完，还没转发，客户端就断开了连接。',

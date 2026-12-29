@@ -34,7 +34,7 @@
     </header>
 
     <!-- Main Content -->
-    <main class="flex-1 w-full max-w-5xl mx-auto px-6 py-12">
+    <main class="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-12">
       <!-- Hero -->
       <div class="text-center mb-12">
         <h1 class="text-3xl sm:text-4xl font-bold tracking-tight mb-3 text-gray-900 dark:text-white">
@@ -48,7 +48,7 @@
       <!-- Input Section -->
       <div class="max-w-xl mx-auto mb-14">
         <div class="flex gap-3">
-          <div class="flex-1 relative">
+          <div class="flex-1 min-w-0 relative">
             <div class="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 dark:text-dark-500">
               <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
@@ -106,7 +106,7 @@
                 ? 'bg-primary-500 text-white border-primary-500'
                 : 'border-gray-200 bg-white text-gray-700 dark:border-dark-700 dark:bg-dark-900 dark:text-dark-200 hover:border-primary-300 dark:hover:border-dark-600'"
             >{{ range.label }}</button>
-            <div v-if="currentRange === 'custom'" class="flex items-center gap-2 ml-1">
+            <div v-if="currentRange === 'custom'" class="flex flex-wrap items-center gap-2 ml-1">
               <input
                 v-model="customStartDate"
                 type="date"
@@ -241,17 +241,17 @@
             v-if="detailRows.length > 0"
             class="fade-up fade-up-delay-3 rounded-2xl border border-gray-200 bg-white/90 backdrop-blur-sm overflow-hidden dark:border-dark-700 dark:bg-dark-900/90"
           >
-            <div class="px-8 py-5 border-b border-gray-200 dark:border-dark-700">
+            <div class="px-4 sm:px-8 py-5 border-b border-gray-200 dark:border-dark-700">
               <h3 class="text-sm font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400">{{ t('keyUsage.detailInfo') }}</h3>
             </div>
             <div class="divide-y divide-gray-100 dark:divide-dark-800">
               <div
                 v-for="(row, i) in detailRows"
                 :key="i"
-                class="px-8 py-4 flex items-center justify-between"
+                class="px-4 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-2"
               >
                 <div class="flex items-center gap-3">
-                  <div class="w-8 h-8 rounded-lg flex items-center justify-center" :class="row.iconBg">
+                  <div class="w-8 h-8 shrink-0 rounded-lg flex items-center justify-center" :class="row.iconBg">
                     <svg
                       class="w-4 h-4"
                       :class="row.iconColor"
@@ -262,7 +262,7 @@
                   </div>
                   <span class="text-sm text-gray-700 dark:text-dark-200">{{ row.label }}</span>
                 </div>
-                <span class="text-sm font-semibold tabular-nums" :class="row.valueClass || 'text-gray-900 dark:text-white'">
+                <span class="ml-auto text-right text-sm font-semibold tabular-nums" :class="row.valueClass || 'text-gray-900 dark:text-white'">
                   {{ row.value }}
                 </span>
               </div>
@@ -424,6 +424,7 @@ import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
 import BrandName from '@/features/brand/components/BrandName.vue'
+import { formatQuotaAmount, remainingQuota } from '@/features/enterprise/quota'
 import { buildGatewayUrl } from '@/api/client'
 import { formatDateLocalInput } from '@/utils/format'
 import { sanitizeUrl } from '@/utils/url'
@@ -594,6 +595,7 @@ const statusInfo = computed(() => {
   const data = resultData.value
   if (!data) return null
 
+  const exhausted = data.enterprise_quota && data.remaining === 0
   if (data.mode === 'quota_limited') {
     const isValid = data.isValid !== false
     const statusMap: Record<string, string> = {
@@ -603,15 +605,15 @@ const statusInfo = computed(() => {
     }
     return {
       label: t('keyUsage.quotaMode'),
-      statusText: statusMap[data.status] || data.status || 'Unknown',
-      isActive: isValid && data.status === 'active',
+      statusText: exhausted && data.status === 'active' ? t('keyUsage.exhausted') : statusMap[data.status] || data.status || 'Unknown',
+      isActive: isValid && data.status === 'active' && !exhausted,
     }
   }
 
   return {
-    label: data.planName || t('keyUsage.walletBalance'),
-    statusText: 'Active',
-    isActive: true,
+    label: data.enterprise_quota ? t('enterprise.quota') : data.planName || t('keyUsage.walletBalance'),
+    statusText: exhausted ? t('keyUsage.exhausted') : 'Active',
+    isActive: !exhausted,
   }
 })
 
@@ -624,7 +626,7 @@ const ringItems = computed<RingItem[]>(() => {
   if (data.mode === 'quota_limited') {
     if (data.quota) {
       const pct = data.quota.limit > 0 ? Math.min(Math.round((data.quota.used / data.quota.limit) * 100), 100) : 0
-      items.push({ title: t('keyUsage.totalQuota'), pct, amount: `${usd(data.quota.used)} / ${usd(data.quota.limit)}`, iconType: 'dollar' })
+      items.push({ title: t('keyUsage.totalQuota'), pct, amount: `${limitAmount(data.quota.used)} / ${limitAmount(data.quota.limit)}`, iconType: 'dollar' })
     }
     if (data.rate_limits) {
       const windowLabels: Record<string, string> = { '5h': t('keyUsage.limit5h'), '1d': t('keyUsage.limitDaily'), '7d': t('keyUsage.limit7d') }
@@ -634,7 +636,7 @@ const ringItems = computed<RingItem[]>(() => {
         items.push({
           title: windowLabels[rl.window] || rl.window,
           pct,
-          amount: `${usd(rl.used)} / ${usd(rl.limit)}`,
+          amount: `${limitAmount(rl.used)} / ${limitAmount(rl.limit)}`,
           iconType: windowIcons[rl.window] || 'clock',
           resetAt: rl.reset_at,
         })
@@ -655,7 +657,7 @@ const ringItems = computed<RingItem[]>(() => {
         }
       }
     }
-    if (!data.subscription && data.balance != null) {
+    if (!data.enterprise_quota && !data.subscription && data.balance != null) {
       items.push({ title: t('keyUsage.walletBalance'), pct: 0, amount: usd(data.balance), isBalance: true, iconType: 'dollar' })
     }
   }
@@ -702,7 +704,9 @@ const detailRows = computed<DetailRow[]>(() => {
         : 'text-emerald-500'
       rows.push({
         iconBg: 'bg-emerald-500/10', iconColor: 'text-emerald-500', iconSvg: ICON_SHIELD,
-        label: t('keyUsage.remainingQuota'), value: usd(data.quota.remaining), valueClass: remainColor,
+        label: t(data.enterprise_quota ? 'keyUsage.keyRemaining' : 'keyUsage.remainingQuota'),
+        value: limitAmount(data.quota.remaining),
+        valueClass: remainColor,
       })
     }
     if (data.expires_at) {
@@ -720,7 +724,7 @@ const detailRows = computed<DetailRow[]>(() => {
       const windowMap: Record<string, string> = { '5h': '5H', '1d': locale.value === 'zh' ? '日' : 'D', '7d': '7D' }
       for (const rl of data.rate_limits) {
         const pct = rl.limit > 0 ? (rl.used / rl.limit) * 100 : 0
-        let valueStr = `${usd(rl.used)} / ${usd(rl.limit)}`
+        let valueStr = `${limitAmount(rl.used)} / ${limitAmount(rl.limit)}`
         const resetStr = formatResetTime(rl.reset_at)
         if (resetStr) {
           valueStr += ` (⟳ ${resetStr})`
@@ -733,7 +737,7 @@ const detailRows = computed<DetailRow[]>(() => {
         })
       }
     }
-  } else {
+  } else if (!data.enterprise_quota) {
     rows.push({
       iconBg: 'bg-emerald-500/10', iconColor: 'text-emerald-500', iconSvg: ICON_CHECK,
       // 订阅功能关闭后这一行只会是「钱包余额」，标签改用不带「订阅」字样的「计费方式」。
@@ -779,6 +783,34 @@ const detailRows = computed<DetailRow[]>(() => {
       iconBg: 'bg-emerald-500/10', iconColor: 'text-emerald-500', iconSvg: ICON_SHIELD,
       label: t('keyUsage.remainingQuota'), value: data.remaining != null ? usd(data.remaining) : '-', valueClass: remainColor,
     })
+  }
+
+  const member = data.enterprise_quota
+  if (member) {
+    const held = member.held ?? 0
+    for (const period of ['daily', 'total']) {
+      const limit = member[`${period}_limit`]
+      const used = member[`${period}_used`] ?? 0
+      rows.push({
+        iconBg: 'bg-primary-500/10', iconColor: 'text-primary-500', iconSvg: ICON_DOLLAR,
+        label: `${t('enterprise.quota')} · ${t(`enterprise.${period}Limit`)}`,
+        value: limit == null ? t('enterprise.unlimited') : `${limitAmount(used)} / ${limitAmount(limit)}`,
+        valueClass: limit == null ? '' : getUsageColor(limit > 0 ? (1 - remainingQuota(limit, used, held) / limit) * 100 : 100),
+      })
+    }
+    if (held > 0) {
+      rows.push({
+        iconBg: 'bg-primary-500/10', iconColor: 'text-primary-500', iconSvg: ICON_DOLLAR,
+        label: t('enterprise.quota') + ' · ' + t('enterprise.held'), value: limitAmount(held), valueClass: '',
+      })
+    }
+    if (data.remaining != null) {
+      rows.push({
+        iconBg: 'bg-emerald-500/10', iconColor: 'text-emerald-500', iconSvg: ICON_SHIELD,
+        label: t('keyUsage.effectiveRemaining'), value: limitAmount(data.remaining),
+        valueClass: data.remaining <= 0 ? 'text-rose-500' : data.remaining < 10 ? 'text-amber-500' : 'text-emerald-500',
+      })
+    }
   }
 
   return rows
@@ -838,6 +870,10 @@ const dailyUsageRows = computed<DailyUsageRow[]>(() => {
 const showDailyUsage = computed(() => Boolean(resultData.value && Array.isArray(resultData.value.daily_usage)))
 
 // ==================== Utility Functions ====================
+
+function limitAmount(value: number): string {
+  return resultData.value?.enterprise_quota ? formatQuotaAmount(value, '$') : usd(value)
+}
 
 function usd(value: number | null | undefined): string {
   if (value == null || value < 0) return '-'

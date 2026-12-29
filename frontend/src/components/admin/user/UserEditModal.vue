@@ -6,6 +6,10 @@
     @close="$emit('close')"
   >
     <form v-if="user" id="edit-user-form" @submit.prevent="handleUpdateUser" class="space-y-5">
+      <p v-if="user.enterprise_role" class="break-words text-sm text-gray-500 dark:text-dark-300">
+        <span v-if="user.enterprise_name" class="enterprise-name">{{ user.enterprise_name }}</span>
+        <span v-else>#{{ user.enterprise_id }}</span> · {{ t('enterprise.' + user.enterprise_role) }}
+      </p>
       <div>
         <label class="input-label">{{ t('admin.users.email') }}</label>
         <input v-model="form.email" type="email" class="input" />

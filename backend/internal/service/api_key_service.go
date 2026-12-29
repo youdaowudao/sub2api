@@ -224,11 +224,12 @@ type APIKeyAuthCacheInvalidator interface {
 
 // CreateAPIKeyRequest 创建API Key请求
 type CreateAPIKeyRequest struct {
-	Name        string   `json:"name"`
-	GroupID     *int64   `json:"group_id"`
-	CustomKey   *string  `json:"custom_key"`   // 可选的自定义key
-	IPWhitelist []string `json:"ip_whitelist"` // IP 白名单
-	IPBlacklist []string `json:"ip_blacklist"` // IP 黑名单
+	AssistantApp string   `json:"assistant_app,omitempty"`
+	Name         string   `json:"name"`
+	GroupID      *int64   `json:"group_id"`
+	CustomKey    *string  `json:"custom_key"`   // 可选的自定义key
+	IPWhitelist  []string `json:"ip_whitelist"` // IP 白名单
+	IPBlacklist  []string `json:"ip_blacklist"` // IP 黑名单
 
 	// Quota fields
 	Quota         float64 `json:"quota"`           // Quota limit in USD (0 = unlimited)
@@ -298,6 +299,8 @@ type RateLimitCacheInvalidator interface {
 }
 
 type APIKeyService struct {
+	realtimeMu                sync.Mutex
+	realtimeWatchers          map[string]map[chan struct{}]struct{}
 	apiKeyRepo                APIKeyRepository
 	userRepo                  UserRepository
 	groupRepo                 GroupRepository
@@ -487,17 +490,32 @@ func (s *APIKeyService) incrementAPIKeyErrorCount(ctx context.Context, userID in
 	_ = s.cache.IncrementCreateAttemptCount(ctx, userID)
 }
 
+// Key management uses the same authorization facts as the gateway. Session
+// and billing user lookups keep their original projection.
+func (s *APIKeyService) keyUser(ctx context.Context, userID int64) (*User, error) {
+	if repo, ok := s.userRepo.(interface {
+		GetUserForAPIKey(context.Context, int64) (*User, error)
+	}); ok {
+		return repo.GetUserForAPIKey(ctx, userID)
+	}
+	return s.userRepo.GetByID(ctx, userID)
+}
+
 // canUserBindGroup 检查用户是否可以绑定指定分组
 // 对于订阅类型分组：检查用户是否有有效订阅
 // 对于标准类型分组：使用原有的 AllowedGroups 和 IsExclusive 逻辑
 func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group *Group) bool {
-	// 订阅类型分组：需要有效订阅
-	if group.IsSubscriptionType() {
-		_, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, user.ID, group.ID)
-		return err == nil // 有有效订阅则允许
+	if PartnerSiteID(ctx) != 0 {
+		return group.OfferedToPartner(ctx)
 	}
-	// 标准类型分组：使用原有逻辑
-	return user.CanBindGroup(group.ID, group.IsExclusive)
+	if !user.CanUseKeyGroup(group) {
+		return false
+	}
+	if !group.IsSubscriptionType() {
+		return true
+	}
+	_, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, user.ID, group.ID)
+	return err == nil
 }
 
 // Create 创建API Key
@@ -506,7 +524,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		return nil, err
 	}
 	// 验证用户存在
-	user, err := s.userRepo.GetByID(ctx, userID)
+	user, err := s.keyUser(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)
 	}
@@ -526,6 +544,14 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 	}
 
 	// 验证分组权限（如果指定了分组）
+	if PartnerSiteID(ctx) > 0 && req.GroupID == nil {
+		// These sites sell per-group tariffs. An unbound key has no site quote.
+		return nil, ErrGroupNotAllowed
+	}
+	if req.AssistantApp != "" && (req.GroupID == nil || (req.AssistantApp != "codex" && req.AssistantApp != "image")) {
+		return nil, ErrGroupNotAllowed
+	}
+	var chosen *Group
 	if req.GroupID != nil {
 		group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
 		if err != nil {
@@ -533,9 +559,14 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		}
 
 		// 检查用户是否可以绑定该分组
-		if !s.canUserBindGroup(ctx, user, group) {
+		if !s.canUserBindGroup(ctx, user, group) || (req.AssistantApp != "" && (!group.IsActive() || !canConnectApp(req.AssistantApp, group))) {
 			return nil, ErrGroupNotAllowed
 		}
+		if PartnerSiteID(ctx) != 0 {
+			chosen = group
+		}
+	} else if !user.CanUseKeyGroup(nil) {
+		return nil, ErrGroupNotAllowed
 	}
 
 	var key string
@@ -584,18 +615,19 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 
 	// 创建API Key记录
 	apiKey := &APIKey{
-		UserID:      userID,
-		Key:         key,
-		Name:        html.EscapeString(req.Name),
-		GroupID:     req.GroupID,
-		Status:      StatusActive,
-		IPWhitelist: req.IPWhitelist,
-		IPBlacklist: req.IPBlacklist,
-		Quota:       req.Quota,
-		QuotaUsed:   0,
-		RateLimit5h: req.RateLimit5h,
-		RateLimit1d: req.RateLimit1d,
-		RateLimit7d: req.RateLimit7d,
+		AssistantApp: req.AssistantApp,
+		UserID:       userID,
+		Key:          key,
+		Name:         html.EscapeString(req.Name),
+		GroupID:      req.GroupID,
+		Status:       StatusActive,
+		IPWhitelist:  req.IPWhitelist,
+		IPBlacklist:  req.IPBlacklist,
+		Quota:        req.Quota,
+		QuotaUsed:    0,
+		RateLimit5h:  req.RateLimit5h,
+		RateLimit1d:  req.RateLimit1d,
+		RateLimit7d:  req.RateLimit7d,
 	}
 
 	// Set expiration time if specified
@@ -616,6 +648,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 	}
 
 	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+	apiKey.Group = chosen
 	s.compileAPIKeyIPRules(apiKey)
 
 	return apiKey, nil
@@ -757,6 +790,28 @@ func (s *APIKeyService) GetByID(ctx context.Context, id int64) (*APIKey, error) 
 
 // GetByKey 根据Key字符串获取API Key（用于认证）
 func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, error) {
+	// Check the site after the shared lookup, including cache hits, singleflight
+	// waiters and direct loads. A foreign host must not poison a valid key.
+	k, err := s.lookupKey(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if k == nil || k.PartnerSiteID != PartnerSiteID(ctx) {
+		return nil, ErrAPIKeyNotFound
+	}
+	if host := PartnerFromContext(ctx); host != nil && (k.PartnerRevision != host.PriceRevision || !k.Group.OfferedToPartner(ctx) || k.GroupID == nil || k.Group.ID != *k.GroupID) {
+		return nil, ErrAPIKeyNotFound
+	}
+	return k, nil
+}
+
+func currentPartnerEntry(ctx context.Context, entry *APIKeyAuthCacheEntry) bool {
+	h := PartnerFromContext(ctx)
+	return h == nil || entry == nil || entry.Snapshot == nil || entry.Snapshot.PartnerSiteID != h.ID ||
+		entry.Snapshot.PartnerRevision == h.PriceRevision
+}
+
+func (s *APIKeyService) lookupKey(ctx context.Context, key string) (*APIKey, error) {
 	// 非 UTF-8 的 key 不可能存在（生成和自定义的 key 都是 ASCII），且 Postgres 会以
 	// invalid byte sequence 拒绝该参数；直接按不存在处理，避免返回 500。
 	if len(key) == 0 || len(key) > MaxAPIKeyCredentialBytes || !utf8.ValidString(key) {
@@ -764,7 +819,7 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 	}
 	cacheKey := s.authCacheKey(key)
 
-	if entry, ok := s.getAuthCacheEntry(ctx, cacheKey); ok {
+	if entry, ok := s.getAuthCacheEntry(ctx, cacheKey); ok && currentPartnerEntry(ctx, entry) {
 		if apiKey, used, err := s.applyAuthCacheEntry(key, entry); used {
 			if err != nil {
 				return nil, fmt.Errorf("get api key: %w", err)
@@ -775,7 +830,13 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 	}
 
 	if s.authCfg.singleflight {
-		value, err, _ := s.authGroup.Do(cacheKey, func() (any, error) {
+		// A foreign cold lookup has no owner quote. Never let such a flight
+		// answer a simultaneous request on the correct customer host.
+		flightKey := cacheKey
+		if site := PartnerFromContext(ctx); site != nil {
+			flightKey = fmt.Sprintf("%s:%d:%d", cacheKey, site.ID, site.PriceRevision)
+		}
+		value, err, _ := s.authGroup.Do(flightKey, func() (any, error) {
 			return s.loadAuthCacheEntry(ctx, key, cacheKey)
 		})
 		if err != nil {
@@ -856,7 +917,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 
 	if req.GroupID != nil {
 		// 验证分组权限
-		user, err := s.userRepo.GetByID(ctx, userID)
+		user, err := s.keyUser(ctx, userID)
 		if err != nil {
 			return nil, fmt.Errorf("get user: %w", err)
 		}
@@ -871,6 +932,9 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		}
 
 		apiKey.GroupID = req.GroupID
+		if user.IsEnterpriseMember() || PartnerSiteID(ctx) > 0 {
+			apiKey.Group = group
+		}
 		fields.GroupID = true
 	}
 
@@ -1085,34 +1149,63 @@ func (s *APIKeyService) GetBillingGroupInfo(ctx context.Context, groupID int64, 
 // - 标准类型分组：公开的（非专属）或用户被明确允许的
 // - 订阅类型分组：用户有有效订阅的
 func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([]Group, error) {
+	return s.availableGroups(ctx, userID, s.groupRepo.ListActive)
+}
+
+// Keep availability checks identical to the normal binding menu. Only a
+// repository that supports this customer projection can replace its loader.
+func (s *APIKeyService) GetAssistantGroups(ctx context.Context, userID int64) ([]Group, error) {
+	if reader, ok := s.groupRepo.(interface {
+		ListActiveForAssistant(context.Context, int64) ([]Group, error)
+	}); ok {
+		return s.availableGroups(ctx, userID, func(ctx context.Context) ([]Group, error) {
+			return reader.ListActiveForAssistant(ctx, userID)
+		})
+	}
+	return s.GetAvailableGroups(ctx, userID)
+}
+
+func (s *APIKeyService) availableGroups(ctx context.Context, userID int64, load func(context.Context) ([]Group, error)) ([]Group, error) {
 	// 获取用户信息
-	user, err := s.userRepo.GetByID(ctx, userID)
+	user, err := s.keyUser(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)
 	}
 
 	// 获取所有活跃分组
-	allGroups, err := s.groupRepo.ListActive(ctx)
+	allGroups, err := load(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
 
-	// 获取用户的所有有效订阅
-	activeSubscriptions, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("list active subscriptions: %w", err)
+	if PartnerSiteID(ctx) != 0 {
+		// Registration intentionally blocks generic public groups. Only a
+		// repository-authorized site offer replaces that main-site entitlement.
+		offers := make([]Group, 0, len(allGroups))
+		for i := range allGroups {
+			if allGroups[i].OfferedToPartner(ctx) {
+				offers = append(offers, allGroups[i])
+			}
+		}
+		sort.SliceStable(offers, func(i, j int) bool { return offers[i].SortOrder < offers[j].SortOrder })
+		return offers, nil
 	}
 
-	// 构建订阅分组 ID 集合
 	subscribedGroupIDs := make(map[int64]bool)
-	for _, sub := range activeSubscriptions {
-		subscribedGroupIDs[sub.GroupID] = true
+	if !user.IsEnterpriseMember() {
+		activeSubscriptions, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("list active subscriptions: %w", err)
+		}
+		for _, sub := range activeSubscriptions {
+			subscribedGroupIDs[sub.GroupID] = true
+		}
 	}
 
 	// 过滤出用户有权限的分组
 	availableGroups := make([]Group, 0)
 	for _, group := range allGroups {
-		if s.canUserBindGroupInternal(user, &group, subscribedGroupIDs) {
+		if CanUserBindGroupFromSnapshot(user, &group, subscribedGroupIDs) {
 			availableGroups = append(availableGroups, group)
 		}
 	}
@@ -1120,14 +1213,9 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 	return availableGroups, nil
 }
 
-// canUserBindGroupInternal 内部方法，检查用户是否可以绑定分组（使用预加载的订阅数据）
-func (s *APIKeyService) canUserBindGroupInternal(user *User, group *Group, subscribedGroupIDs map[int64]bool) bool {
-	// 订阅类型分组：需要有效订阅
-	if group.IsSubscriptionType() {
-		return subscribedGroupIDs[group.ID]
-	}
-	// 标准类型分组：使用原有逻辑
-	return user.CanBindGroup(group.ID, group.IsExclusive)
+// CanUserBindGroupFromSnapshot 内部方法，检查用户是否可以绑定分组（使用预加载的订阅数据）
+func CanUserBindGroupFromSnapshot(user *User, group *Group, subscribedGroupIDs map[int64]bool) bool {
+	return user.CanUseKeyGroup(group) && (!group.IsSubscriptionType() || subscribedGroupIDs[group.ID])
 }
 
 func (s *APIKeyService) SearchAPIKeys(ctx context.Context, userID int64, keyword string, limit int) ([]APIKey, error) {
@@ -1138,37 +1226,73 @@ func (s *APIKeyService) SearchAPIKeys(ctx context.Context, userID int64, keyword
 	return keys, nil
 }
 
+// GroupVisibility keeps active subscriptions separate from ordinary group grants.
+// An enterprise owner can still use subscriptions purchased before opening the company.
+type GroupVisibility struct {
+	Allowed       map[int64]struct{}
+	Restricted    bool
+	Subscriptions map[int64]struct{}
+}
+
 // GetUserGroupVisibility 返回 user_allowed_groups 授权及有效订阅的分组 ID 集合，
 // 以及该用户是否开启了公开分组限制。开启时公开分组的可见性也要落在该集合内。
 //
 // 与 GetAvailableGroups 的区别：这里保留普通授权分组的「橱窗」语义，不检查
 // 分组是否活跃；有效订阅也授予对应分组的可见性。返回值恒非 nil。
-func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64) (map[int64]struct{}, bool, error) {
+func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64) (GroupVisibility, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
-		return nil, false, fmt.Errorf("get user: %w", err)
+		return GroupVisibility{}, fmt.Errorf("get user: %w", err)
 	}
 	return s.GetUserGroupVisibilityFromAuth(ctx, userID, user.AllowedGroups, user.RestrictPublicGroups)
 }
 
-func (s *APIKeyService) GetUserGroupVisibilityFromAuth(ctx context.Context, userID int64, allowedGroups []int64, restrictPublicGroups bool) (map[int64]struct{}, bool, error) {
+func (s *APIKeyService) GetUserGroupVisibilityFromAuth(ctx context.Context, userID int64, allowedGroups []int64, restrictPublicGroups bool) (GroupVisibility, error) {
 	allowed := make(map[int64]struct{}, len(allowedGroups))
 	for _, id := range allowedGroups {
 		allowed[id] = struct{}{}
 	}
 	subscriptions, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
 	if err != nil {
-		return nil, false, fmt.Errorf("list active subscriptions: %w", err)
+		return GroupVisibility{}, fmt.Errorf("list active subscriptions: %w", err)
 	}
+	active := make(map[int64]struct{}, len(subscriptions))
 	for _, sub := range subscriptions {
+		active[sub.GroupID] = struct{}{}
 		allowed[sub.GroupID] = struct{}{}
 	}
-	return allowed, restrictPublicGroups, nil
+	return GroupVisibility{Allowed: allowed, Restricted: restrictPublicGroups, Subscriptions: active}, nil
+}
+
+// MemberGroupPrices supplies both the viewer's visible groups and the company
+// overrides for that subset. A missing override means the group default applies.
+func (s *APIKeyService) MemberGroupPrices(ctx context.Context, memberID, companyID int64) (map[int64]struct{}, map[int64]float64, error) {
+	repo, ok := s.userRepo.(EnterpriseRepository)
+	if !ok {
+		return nil, nil, ErrServiceUnavailable
+	}
+	groups, err := repo.EnterpriseMemberGroups(ctx, memberID, companyID)
+	if err != nil {
+		return nil, nil, err
+	}
+	visible := make(map[int64]struct{}, len(groups))
+	rates := make(map[int64]float64)
+	for _, group := range groups {
+		visible[group.ID] = struct{}{}
+		if group.Rate != nil {
+			rates[group.ID] = *group.Rate
+		}
+	}
+	return visible, rates, nil
 }
 
 // GetUserGroupRates 获取用户的专属分组倍率配置
 // 返回 map[groupID]rateMultiplier
 func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (map[int64]float64, error) {
+	// Personal main-account discounts must not override the quoted sales.
+	if PartnerSiteID(ctx) != 0 {
+		return map[int64]float64{}, nil
+	}
 	if s.userGroupRateRepo == nil {
 		return nil, nil
 	}

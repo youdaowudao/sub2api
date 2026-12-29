@@ -255,13 +255,17 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 	}
 	var downstream float64
 	userID, _ := ctx.Value(ctxkey.UserID).(int64)
-	if quote, ok := ctx.Value(openAISpeechQuoteContextKey{}).(*OpenAISpeechQuote); ok && quote != nil &&
+	if billingGroup.PartnerQuote != nil {
+		// A reseller's margin is not money available to pay the upstream.
+		downstream = billingGroup.PartnerQuote.Purchase.InexactFloat64()
+		downstream *= billingGroup.PeakMultiplierAt(pricingAt)
+	} else if quote, ok := ctx.Value(openAISpeechQuoteContextKey{}).(*OpenAISpeechQuote); ok && quote != nil &&
 		quote.groupID == group.ID && quote.groupID == billingGroup.ID && quote.userID == userID && quote.pricingAt.Equal(pricingAt) {
 		downstream = quote.multiplier
 	} else {
 		downstream = billingGroup.RateMultiplier
-		if userID > 0 {
-			downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
+		if payerID := gatewayRateUserID(ctx, userID); payerID > 0 {
+			downstream = s.ResolveUserGroupRateMultiplier(ctx, payerID, billingGroup.ID, billingGroup.RateMultiplier)
 		}
 		downstream *= billingGroup.PeakMultiplierAt(pricingAt)
 	}

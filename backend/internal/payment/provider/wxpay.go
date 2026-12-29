@@ -478,7 +478,7 @@ func (w *Wxpay) Refund(ctx context.Context, req payment.RefundRequest) (*payment
 		Amount:      &refunddomestic.AmountReq{Refund: core.Int64(rf), Total: core.Int64(tf), Currency: &cur},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("wxpay refund: %w", err)
+		return nil, fmt.Errorf("wxpay refund: %w", payment.RefundSubmissionError(err))
 	}
 	st := payment.ProviderStatusPending
 	if res.Status != nil && *res.Status == refunddomestic.STATUS_SUCCESS {

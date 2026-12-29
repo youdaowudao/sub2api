@@ -244,6 +244,7 @@ import {
 } from './alipayDeepLink'
 
 const props = defineProps<{
+  company?: boolean;
   orderId: number
   amount?: number
   payAmount?: number
@@ -274,7 +275,7 @@ const paidOrder = ref<PaymentOrder | null>(null)
 const deepLinkState = ref<AlipayDeepLinkState>('idle')
 const deepLinkFallbackVisible = ref(false)
 const paymentCurrency = computed(() => normalizePaymentCurrency(props.currency))
-const creditedAmountSymbol = currencySymbol('USD')
+const creditedAmountSymbol = computed(() => props.company || props.orderType === 'partner_customer' || props.orderType === 'partner_stock' ? '¥' : currencySymbol('USD'))
 const localeCode = computed(() => {
   const raw = i18n.locale as unknown
   if (typeof raw === 'string') return raw

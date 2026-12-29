@@ -13,9 +13,9 @@ import (
 // clock_timestamp (not transaction start time) handles a waiter crossing the
 // rolling window. The caller's original user-creation transaction owns this write.
 const recordRegistrationActivitySQL = `
-INSERT INTO registration_ip_activity (client_ip, last_registered_at)
-VALUES ($1::inet, clock_timestamp())
-ON CONFLICT (client_ip) DO UPDATE
+INSERT INTO registration_ip_activity (client_ip, last_registered_at, partner_site_id)
+VALUES ($1::inet, clock_timestamp(), $3)
+ON CONFLICT (partner_site_id,client_ip) DO UPDATE
 SET last_registered_at = GREATEST(registration_ip_activity.last_registered_at, clock_timestamp())
 WHERE $2::boolean OR registration_ip_activity.last_registered_at <= clock_timestamp() - INTERVAL '24 hours'`
 
@@ -36,7 +36,7 @@ func (r *userRepository) HasRecentRegistration(ctx context.Context, address stri
 		return false, fmt.Errorf("registration activity query unavailable")
 	}
 	rows, err := r.sql.QueryContext(ctx, `SELECT EXISTS (SELECT 1 FROM registration_ip_activity
-WHERE client_ip = $1::inet AND last_registered_at > clock_timestamp() - INTERVAL '24 hours')`, canonical)
+WHERE client_ip = $1::inet AND partner_site_id=$2 AND last_registered_at > clock_timestamp() - INTERVAL '24 hours')`, canonical, service.PartnerSiteID(ctx))
 	if err != nil {
 		return false, err
 	}
@@ -68,7 +68,7 @@ func recordRegistrationActivity(ctx context.Context, txClient *dbent.Client) err
 	}
 	// txClient is the transaction-bound client from userRepository.create, not
 	// the shared connection pool. ExecContext never falls back to a bare DB.
-	result, err := txClient.ExecContext(ctx, recordRegistrationActivitySQL, canonical, dualVerified)
+	result, err := txClient.ExecContext(ctx, recordRegistrationActivitySQL, canonical, dualVerified, service.PartnerSiteID(ctx))
 	if err != nil {
 		return service.ErrRegistrationVerificationUnavailable.WithCause(fmt.Errorf("record registration activity: %w", err))
 	}

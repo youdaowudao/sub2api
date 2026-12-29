@@ -81,7 +81,10 @@ func (s *BalanceNotifyService) submitUsageNotifications(p *postUsageBillingParam
 	if s == nil || s.usageNotifications == nil || p == nil || p.Cost == nil {
 		return
 	}
-	balanceEnabled := !p.IsSubscriptionBill && p.Cost.ActualCost > 0 && s.canNotifyBalance(p.User)
+	if result != nil && result.Applied && result.EnterpriseAlert != nil {
+		s.submitEnterpriseAlert(result.EnterpriseAlert, p.DeductionKey)
+	}
+	balanceEnabled := !p.IsSubscriptionBill && p.User != nil && p.User.EnterpriseID == 0 && p.Cost.ActualCost > 0 && s.canNotifyBalance(p.User)
 	quotaEnabled := p.Cost.TotalCost > 0 && p.Account != nil && p.Account.SupportsAccountQuota() && p.Account.HasAnyQuotaLimit()
 	if !balanceEnabled && !quotaEnabled {
 		return
