@@ -37,6 +37,7 @@ type EnterpriseBankResult struct {
 func (s *PaymentService) RegisterEnterpriseBankReceipt(ctx context.Context, adminID int64, input EnterpriseBankReceipt) (EnterpriseBankResult, error) {
 	var result EnterpriseBankResult
 	input.RequestID = strings.TrimSpace(input.RequestID)
+	input.Number = strings.TrimSpace(input.Number)
 	if PartnerFromContext(ctx) != nil || input.CompanyID <= 0 || adminID <= 0 || input.RequestID == "" || !input.Paid.IsPositive() ||
 		!input.Credit.IsPositive() || input.Credit.GreaterThan(input.Paid) ||
 		!input.Credit.Equal(input.Credit.Round(2)) || !input.Paid.Equal(input.Paid.Round(2)) {
@@ -82,8 +83,8 @@ func (s *PaymentService) RegisterEnterpriseBankReceipt(ctx context.Context, admi
 		if !matches {
 			return result, infraerrors.Conflict("ENTERPRISE_BANK_DUPLICATE", fmt.Sprintf("这次登记已生成订单 #%d，填写的信息与原单不同。请核对原单后再操作", result.ID))
 		}
-		if result.InvoiceStatus == "issued" && input.InvoiceStatus == "issued" && strings.TrimSpace(input.Number) != result.Number {
-			result.Warning = "原单已登记发票号 " + result.Number + "，请在财务工单中核对。"
+		if result.InvoiceStatus == "issued" && input.InvoiceStatus == "issued" && input.Number != "" && input.Number != result.Number {
+			result.Warning = "原单已开票，本次填写的票号与原记录不一致，请在财务工单中核对。"
 		}
 		if status == OrderStatusCompleted {
 			return result, nil
@@ -97,15 +98,9 @@ func (s *PaymentService) RegisterEnterpriseBankReceipt(ctx context.Context, admi
 	if replay || input.InvoiceStatus == "" || input.InvoiceStatus == "unissued" {
 		return result, nil
 	}
-	number := strings.TrimSpace(input.Number)
-	if (input.InvoiceStatus == "pending" && number != "") || (input.InvoiceStatus == "issued" && number == "") ||
-		(input.InvoiceStatus != "pending" && input.InvoiceStatus != "issued") {
-		result.Warning = "请核对开票状态和发票号码，在财务工单中查找原单。"
-		return result, nil
-	}
 	_, err = s.SubmitFinanceInvoice(fulfillCtx, adminID, input.CompanyID, EnterpriseInvoiceRequest{
 		ProfileID: input.ProfileID, Revision: input.Revision, Source: "bank", IDs: []int64{result.ID}, Amount: input.Paid,
-	}, number)
+	}, input.InvoiceStatus, input.Number)
 	if err != nil {
 		result.Warning = "请在财务工单中核对原单的开票状态。"
 		switch {
@@ -117,6 +112,6 @@ func (s *PaymentService) RegisterEnterpriseBankReceipt(ctx context.Context, admi
 		return result, nil
 	}
 	result.InvoiceStatus = input.InvoiceStatus
-	result.Number = number
+	result.Number = input.Number
 	return result, nil
 }

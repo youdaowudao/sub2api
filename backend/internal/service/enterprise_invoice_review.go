@@ -85,7 +85,7 @@ func (s *PaymentService) InvoiceList(ctx context.Context, actor EnterpriseIdenti
 
 func (s *PaymentService) IssueEnterpriseInvoice(ctx context.Context, reviewer, id int64, number string) error {
 	number = strings.TrimSpace(number)
-	if reviewer <= 0 || number == "" {
+	if reviewer <= 0 {
 		return ErrInvoiceInput
 	}
 	// Keep validation and the single status transition in the same statement.
@@ -103,7 +103,7 @@ func (s *PaymentService) IssueEnterpriseInvoice(ctx context.Context, reviewer, i
  AND (o.payment_type='enterprise_bank')=(i.source='bank') AND `+invoiceEligibleOrder+`
  ) END AS valid FROM target i
  ), updated AS (
- UPDATE enterprise_invoices i SET status='issued',reviewer_id=$2,reviewed_at=NOW(),invoice_number=$3
+ UPDATE enterprise_invoices i SET status='issued',reviewer_id=$2,reviewed_at=NOW(),invoice_number=NULLIF($3,'')
  FROM checked c WHERE i.id=c.id AND c.valid RETURNING i.id
  )
  SELECT EXISTS(SELECT 1 FROM updated), COALESCE((SELECT array_to_string(source_ids,', #') FROM target),'')`, id, reviewer, number)

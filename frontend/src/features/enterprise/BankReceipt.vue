@@ -21,7 +21,7 @@ const selected = ref(0)
 const profile = computed(() => profiles.value.find(item => item.id === selected.value))
 const mode = ref<'unissued' | 'pending' | 'issued'>('unissued')
 const number = ref('')
-const ready = computed(() => mode.value === 'unissued' || (profile.value && (mode.value !== 'issued' || number.value.trim())))
+const ready = computed(() => mode.value === 'unissued' || !!profile.value)
 const issue = ref('')
 const percent = ref<number>()
 const companyName = ref(props.user.enterprise_name)
@@ -58,7 +58,7 @@ async function register() {
     }, requestId)
     const message = t('enterprise.bankRegistered', { id: order.id }) + ' ' + t('enterprise.invoiceStatus.' + order.invoice_status) +
       (order.number ? ' · ' + t('enterprise.invoiceNumber') + ' ' + order.number : '')
-    if (order.warning || order.invoice_status !== mode.value || (mode.value === 'issued' && order.number !== number.value.trim())) {
+    if (order.warning || order.invoice_status !== mode.value || (mode.value === 'issued' && number.value.trim() && order.number !== number.value.trim())) {
       registered.value = true
       issue.value = message + '。' + (order.warning || t('enterprise.bankReview'))
       emit('registered')
@@ -103,7 +103,7 @@ async function register() {
             </label>
             <p class="break-all text-sm">{{ t('enterprise.tax') }} {{ profile.tax_id }}</p>
             <p class="break-all text-sm">{{ t('enterprise.invoiceEmail') }} {{ profile.email }}</p>
-            <label v-if="mode === 'issued'" class="block">{{ t('enterprise.invoiceNumber') }}<input v-model.trim="number" class="input mt-1" required /></label>
+            <label v-if="mode === 'issued'" class="block">{{ t('enterprise.invoiceNumberOptional') }}<input v-model.trim="number" class="input mt-1" /></label>
             <p class="ent-sub">{{ t('enterprise.invoiceItem') }} {{ invoiceItem }}</p>
             <p v-if="paid && paid > 0" class="text-sm font-medium">{{ t('enterprise.invoiceAmount') }} ¥{{ Number(paid).toFixed(2) }} · {{ t('enterprise.fee') }} ¥0.00</p>
           </template>

@@ -54,14 +54,15 @@ func (h *PaymentHandler) SubmitFinanceInvoice(c *gin.Context) {
 	subject, _ := middleware.GetAuthSubjectFromContext(c)
 	var input struct {
 		service.EnterpriseInvoiceRequest
-		CompanyID int64  `json:"company_id"`
-		Number    string `json:"number"`
+		CompanyID     int64  `json:"company_id"`
+		InvoiceStatus string `json:"invoice_status"`
+		Number        string `json:"number"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
 		response.ErrorFrom(c, service.ErrInvoiceInput)
 		return
 	}
-	id, err := h.paymentService.SubmitFinanceInvoice(c.Request.Context(), subject.UserID, input.CompanyID, input.EnterpriseInvoiceRequest, input.Number)
+	id, err := h.paymentService.SubmitFinanceInvoice(c.Request.Context(), subject.UserID, input.CompanyID, input.EnterpriseInvoiceRequest, input.InvoiceStatus, input.Number)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

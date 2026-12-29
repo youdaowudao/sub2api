@@ -110,7 +110,7 @@ export const invoices = {
   },
   async applyForCompany(input: {
     company_id: number; source: 'bank' | 'order'; ids: number[]; amount: number
-    fee_percent: string; fee: number; profile_id: number; revision: number; number: string
+    fee_percent: string; fee: number; profile_id: number; revision: number; invoice_status: 'pending' | 'issued'; number: string
   }) {
     return (await apiClient.post<{ id: number }>(adminPath, input)).data
   },

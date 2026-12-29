@@ -32,7 +32,7 @@ const fee = computed(() => data.value && source.value !== 'bank' ? invoiceFee(am
 const eligible = computed(() => data.value?.items.filter(item => item.invoice_status === 'unissued') ?? [])
 const groups = computed(() => props.invoice && props.invoice.source !== 'redeem' ? ['selected', 'items'] as const : ['items'] as const)
 const ready = computed(() => !!data.value?.active && selection.value.length > 0 && !!profile.value &&
-  (!issued.value || !!number.value.trim()) && (source.value === 'bank' || fee.value <= data.value.balance))
+  (source.value === 'bank' || fee.value <= data.value.balance))
 
 async function load(next = 1, selectAll?: 'bank' | 'order') {
   if (busy.value || props.saving) return
@@ -85,7 +85,8 @@ async function apply() {
     await invoices.applyForCompany({
       company_id: data.value.company_id, source: source.value, ids: selection.value.map(item => item.id),
       amount: amount.value, fee_percent: source.value === 'bank' ? '0' : data.value.fee_percent, fee: fee.value,
-      profile_id: profile.value.id, revision: profile.value.revision, number: alreadyIssued ? number.value.trim() : '',
+      profile_id: profile.value.id, revision: profile.value.revision,
+      invoice_status: alreadyIssued ? 'issued' : 'pending', number: alreadyIssued ? number.value.trim() : '',
     })
     emit('submitted', alreadyIssued)
     selection.value = []
@@ -198,7 +199,7 @@ async function apply() {
           </label>
           <p class="break-all text-sm">{{ t('enterprise.tax') }} {{ profile.tax_id }} · {{ t('enterprise.invoiceEmail') }} {{ profile.email }}</p>
           <label class="flex items-center gap-2"><input v-model="issued" type="checkbox" :disabled="busy" />{{ t('enterprise.invoiceStatus.issued') }}</label>
-          <label v-if="issued" class="block">{{ t('enterprise.invoiceNumber') }} <input v-model.trim="number" class="input mt-1" :disabled="busy" required /></label>
+          <label v-if="issued" class="block">{{ t('enterprise.invoiceNumberOptional') }} <input v-model.trim="number" class="input mt-1" :disabled="busy" /></label>
           <p v-if="source !== 'bank' && fee > data.balance" class="text-amber-700 dark:text-amber-300">{{ t('enterprise.invoiceShort', { amount: money(fee - data.balance) }) }}</p>
           <UButton type="submit" :disabled="!ready" :loading="busy" :label="t(issued ? 'enterprise.completeInvoice' : 'enterprise.applyInvoice')" />
         </form>

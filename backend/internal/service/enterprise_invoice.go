@@ -229,17 +229,28 @@ func (s *PaymentService) SubmitEnterpriseInvoice(ctx context.Context, actor Ente
 	if !actor.Manager() {
 		return 0, ErrEnterpriseForbidden
 	}
-	return s.submitEnterpriseInvoice(ctx, actor, input, false, "")
+	return s.submitEnterpriseInvoice(ctx, actor, input, false, "pending", "")
 }
 
-func (s *PaymentService) SubmitFinanceInvoice(ctx context.Context, adminID, companyID int64, input EnterpriseInvoiceRequest, number string) (int64, error) {
+func (s *PaymentService) SubmitFinanceInvoice(ctx context.Context, adminID, companyID int64, input EnterpriseInvoiceRequest, status, number string) (int64, error) {
 	if adminID <= 0 || companyID <= 0 || input.Source == "redeem" || PartnerFromContext(ctx) != nil {
 		return 0, ErrInvoiceInput
 	}
-	return s.submitEnterpriseInvoice(ctx, EnterpriseIdentity{CompanyID: companyID, UserID: adminID}, input, true, strings.TrimSpace(number))
+	number = strings.TrimSpace(number)
+	// Older clients sent only a number when recording an issued invoice.
+	if status == "" {
+		status = "pending"
+		if number != "" {
+			status = "issued"
+		}
+	}
+	if status != "issued" && (status != "pending" || number != "") {
+		return 0, ErrInvoiceInput
+	}
+	return s.submitEnterpriseInvoice(ctx, EnterpriseIdentity{CompanyID: companyID, UserID: adminID}, input, true, status, number)
 }
 
-func (s *PaymentService) submitEnterpriseInvoice(ctx context.Context, actor EnterpriseIdentity, input EnterpriseInvoiceRequest, admin bool, number string) (int64, error) {
+func (s *PaymentService) submitEnterpriseInvoice(ctx context.Context, actor EnterpriseIdentity, input EnterpriseInvoiceRequest, admin bool, status, number string) (int64, error) {
 	if err := input.validate(); err != nil {
 		return 0, err
 	}
@@ -256,10 +267,10 @@ func (s *PaymentService) submitEnterpriseInvoice(ctx context.Context, actor Ente
  (company_id,applicant_id,source,source_ids,purchase_ref,title,tax_id,email,amount,fee_percent,fee,
  status,invoice_number,reviewer_id,reviewed_at)
  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
- CASE WHEN $12::text='' THEN 'pending' ELSE 'issued' END, NULLIF($12,''),
- CASE WHEN $12<>'' THEN $2::bigint END, CASE WHEN $12<>'' THEN NOW() END) RETURNING id`,
+ $12, NULLIF($13,''),
+ CASE WHEN $12='issued' THEN $2::bigint END, CASE WHEN $12='issued' THEN NOW() END) RETURNING id`,
 		actor.CompanyID, actor.UserID, input.Source, pq.Array(input.IDs), input.PurchaseRef,
-		details.Title, details.TaxID, details.Email, input.Amount, input.FeePercent, input.Fee, number)
+		details.Title, details.TaxID, details.Email, input.Amount, input.FeePercent, input.Fee, status, number)
 	if err != nil {
 		return 0, invoiceWriteError(err)
 	}

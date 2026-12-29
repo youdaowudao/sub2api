@@ -137,10 +137,10 @@ describe('Invoice application', () => {
     view.unmount()
   })
 
-  it('sends the saved profile and number, never editable company fields, for an already issued receipt', async () => {
+  it.each(['', 'INV-042'])('uses the saved profile for an issued receipt with optional number "%s"', async number => {
     const previous = apiClient.defaults.adapter
     const send = vi.fn().mockResolvedValueOnce({ data: { name: '星河科技', bank_credit_percent: 80, profiles: preview.profiles }, status: 200, headers: {} })
-      .mockResolvedValueOnce({ data: { id: 42, invoice_status: 'issued', number: 'INV-042' }, status: 200, headers: {} })
+      .mockResolvedValueOnce({ data: { id: 42, invoice_status: 'issued', ...(number ? { number } : {}) }, status: 200, headers: {} })
     apiClient.defaults.adapter = send
     const user = { id: 3, enterprise_role: 'owner', email: 'company@example.test' } as AdminUser
     const view = mount(BankReceipt, { props: { user }, global: {
@@ -152,12 +152,17 @@ describe('Invoice application', () => {
       await view.get('input[value=issued]').setValue(true)
       expect(view.get('select').text()).toContain('星河科技')
       expect(view.text()).toContain('TEST123')
-      await view.get('input[required]:not([type=number])').setValue('INV-042')
+      const input = view.get('input:not([type=number]):not([type=radio])')
+      expect(input.attributes('required')).toBeUndefined()
+      expect(view.get('button[type=submit]').attributes('disabled')).toBeUndefined()
+      if (number) await input.setValue(number)
       await view.get('form').trigger('submit')
       await flushPromises()
       expect(JSON.parse(send.mock.calls[1][0].data)).toEqual({
-        company_id: 3, paid: 12500, credit: 10000, invoice_status: 'issued', profile_id: 5, revision: 1, number: 'INV-042',
+        company_id: 3, paid: 12500, credit: 10000, invoice_status: 'issued', profile_id: 5, revision: 1, number,
       })
+      expect(view.emitted('saved')).toHaveLength(1)
+      expect(view.find('[role=alert]').exists()).toBe(false)
     } finally {
       view.unmount()
       apiClient.defaults.adapter = previous
@@ -195,7 +200,11 @@ describe('Invoice application', () => {
     view.unmount()
   })
 
-  it.each([false, true])('uses the visible payment filter on select all and locks the issue choice while saving (issued=%s)', async issued => {
+  it.each([
+    { issued: false, number: '' },
+    { issued: true, number: '' },
+    { issued: true, number: 'INV-42' },
+  ])('uses the visible payment filter and locks the issue choice while saving ($issued, "$number")', async ({ issued, number }) => {
     const row = { id: 42, paid: 100, net: 100, credit: 100, refund: 0, method: 'alipay', payer: 'owner@example.test',
       status: 'COMPLETED', paid_at: '2026-12-27T00:00:00Z', completed_at: '2026-12-27T00:00:00Z', created_at: '2026-12-27T00:00:00Z',
       reference: 'trade', invoice_status: 'unissued' as const, invoice_id: 0, number: '' }
@@ -218,11 +227,14 @@ describe('Invoice application', () => {
     const form = view.get('form:has(input[type=checkbox])')
     if (issued) {
       await form.get('input[type=checkbox]').setValue(true)
-      await form.get('input[required]').setValue('INV-42')
+      const input = form.get('input:not([type=checkbox])')
+      expect(input.attributes('required')).toBeUndefined()
+      if (number) await input.setValue(number)
+      expect(form.get('button[type=submit]').attributes('disabled')).toBeUndefined()
     }
     await form.trigger('submit')
     expect(form.get('input[type=checkbox]').attributes('disabled')).toBeDefined()
-    expect(invoices.applyForCompany).toHaveBeenCalledWith(expect.objectContaining({ ids: [42], fee: 6, number: issued ? 'INV-42' : '' }))
+    expect(invoices.applyForCompany).toHaveBeenCalledWith(expect.objectContaining({ ids: [42], fee: 6, invoice_status: issued ? 'issued' : 'pending', number }))
     finish({ id: 46 })
     await flushPromises()
     expect(view.emitted('submitted')).toEqual([[issued]])
@@ -252,14 +264,14 @@ describe('Invoice application', () => {
     await flushPromises()
     expect(invoices.applyForCompany).toHaveBeenCalledWith({
       company_id: 3, source: 'order', ids: matches.map(item => item.id), amount: 1200, fee_percent: '6', fee: 72,
-      profile_id: 5, revision: 1, number: '',
+      profile_id: 5, revision: 1, invoice_status: 'pending', number: '',
     })
     expect(view.emitted('submitted')).toEqual([[false]])
     expect(view.text()).not.toContain('已选 12 笔')
     view.unmount()
   })
 
-  it('records the invoice number without a file upload', async () => {
+  it.each(['', '123'])('completes a finance ticket with optional invoice number "%s"', async number => {
     let finish!: () => void
     const send = vi.fn().mockImplementation(() => new Promise(resolve => {
       finish = () => resolve({ data: null, status: 200, headers: {} })
@@ -274,7 +286,7 @@ describe('Invoice application', () => {
       const payments = { ...preview, company: '星河科技', email: 'company@example.test', company_id: 1, active: true, balance: 50,
         selected: [row], items: [{ ...row, id: 7, invoice_status: 'unissued' as const, invoice_id: 0 }], total: 11 }
       const fetchPayments = vi.spyOn(invoices, 'payments').mockResolvedValueOnce(payments).mockResolvedValueOnce({
-        ...payments, selected: [{ ...row, invoice_status: 'issued', number: '123' }],
+        ...payments, selected: [{ ...row, invoice_status: 'issued', number }],
       })
       await view.findAll('button').find(button => button.text().includes('办理'))!.trigger('click')
       await flushPromises()
@@ -284,8 +296,11 @@ describe('Invoice application', () => {
       expect(view.find('input[type=checkbox]').exists()).toBe(false)
       expect(view.find('input[type=file]').exists()).toBe(false)
       expect(view.text()).not.toContain('PDF')
-      await view.get('form input[required]').setValue('123')
-      await view.get('form:has(input[required])').trigger('submit')
+      const form = view.get('form:has(input[type=text])')
+      expect(form.get('input').attributes('required')).toBeUndefined()
+      expect(form.get('button[type=submit]').attributes('disabled')).toBeUndefined()
+      if (number) await form.get('input').setValue(number)
+      await form.trigger('submit')
       await flushPromises()
       const next = view.get('nav[aria-label="Pagination"] button:last-child')
       await next.trigger('click')
@@ -296,10 +311,11 @@ describe('Invoice application', () => {
       const [config] = send.mock.calls[0]
       expect(config.url).toBe('/admin/payment/enterprise/invoices/10/issue')
       expect(config.headers.get('Content-Type')).toContain('application/json')
-      expect(JSON.parse(config.data)).toEqual({ number: '123' })
+      expect(JSON.parse(config.data)).toEqual({ number })
       expect(view.text()).toContain('已开票')
       expect(view.text()).toContain('未开票')
-      expect(view.text()).toContain('123')
+      if (number) expect(view.text()).toContain(number)
+      else expect(view.text()).not.toContain(zh.invoiceNumber)
     } finally {
       view.unmount()
       apiClient.defaults.adapter = previous

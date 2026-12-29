@@ -187,9 +187,9 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 	repeated, err = billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, receipt)
 	require.NoError(t, err)
 	require.Equal(t, "unissued", repeated.InvoiceStatus)
-	_, err = billing.SubmitFinanceInvoice(ctx, account.ID, account.ID, bankInput, "")
+	_, err = billing.SubmitFinanceInvoice(ctx, account.ID, account.ID, bankInput, "issued", "")
 	require.ErrorIs(t, err, service.ErrInvoiceChanged)
-	id, err := billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, bankInput, "")
+	id, err := billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, bankInput, "pending", "")
 	require.NoError(t, err)
 	history, total, err = billing.EnterpriseInvoices(ctx, owner, false, 1, 10)
 	require.NoError(t, err)
@@ -228,7 +228,7 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 	require.ErrorIs(t, billing.IssueEnterpriseInvoice(ctx, admin.ID, id, tag), service.ErrInvoiceChanged)
 	_, err = integrationDB.ExecContext(ctx, "UPDATE payment_orders SET pay_amount=12500 WHERE id=$1", bank)
 	require.NoError(t, err)
-	require.ErrorIs(t, billing.IssueEnterpriseInvoice(ctx, 1, history[0].ID, "  "), service.ErrInvoiceInput)
+	require.ErrorIs(t, billing.IssueEnterpriseInvoice(ctx, 0, history[0].ID, ""), service.ErrInvoiceInput)
 	require.NoError(t, billing.IssueEnterpriseInvoice(ctx, 1, history[0].ID, " "+tag+" "))
 	require.ErrorIs(t, billing.IssueEnterpriseInvoice(ctx, 1, history[0].ID, tag+"-again"), service.ErrInvoiceChanged)
 	data, err = billing.FinancePayments(ctx, admin.ID, query)
@@ -421,15 +421,18 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		}
 		request := service.EnterpriseInvoiceRequest{ProfileID: profile.ID, Revision: profile.Revision, Source: "order", IDs: ids[:2], Amount: decimal.NewFromInt(200),
 			FeePercent: decimal.NewFromInt(6), Fee: decimal.NewFromInt(12)}
-		_, err = billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, request, tag)
+		_, err = billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, request, "", tag)
 		require.ErrorIs(t, err, service.ErrInvoiceDuplicate)
 		balance(20060)
-		id, err := billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, request, "")
+		id, err := billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, request, "issued", "")
 		require.NoError(t, err)
 		balance(20048)
-		_, err = billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, request, "")
+		_, err = billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, request, "issued", "")
 		require.ErrorIs(t, err, service.ErrInvoiceChanged)
-		require.NoError(t, billing.IssueEnterpriseInvoice(ctx, admin.ID, id, tag+"-group"))
+		require.ErrorIs(t, billing.IssueEnterpriseInvoice(ctx, admin.ID, id, tag+"-group"), service.ErrInvoiceChanged)
+		summary, err := ticketRepo.Summary(ctx, ticket.Actor{ID: admin.ID, Admin: true})
+		require.NoError(t, err)
+		require.Equal(t, before.Finance, summary.Finance)
 		query := service.FinancePaymentQuery{CompanyID: account.ID, InvoiceID: id, Page: 1, Size: 1, Status: "unissued", SelectAll: "order"}
 		data, err := billing.FinancePayments(ctx, admin.ID, query)
 		require.NoError(t, err)
@@ -444,7 +447,7 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		require.Len(t, list.Selected, 2)
 		for i, row := range list.Selected {
 			require.Equal(t, ids[i], row.ID)
-			require.Equal(t, tag+"-group", row.Number)
+			require.Empty(t, row.Number)
 			require.Equal(t, "issued", row.Status)
 		}
 		require.Len(t, list.Items, 1)
@@ -453,5 +456,48 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		require.Len(t, list.Matches, 1)
 		require.Equal(t, ids[2], list.Matches[0].ID)
 		balance(20048)
+	})
+	t.Run("issued_without_number", func(t *testing.T) {
+		check := func(orderID int64) {
+			t.Helper()
+			var status string
+			var empty, reviewed bool
+			err := integrationDB.QueryRowContext(ctx, `SELECT i.status, i.invoice_number IS NULL,
+ i.reviewer_id=$1 AND i.reviewed_at IS NOT NULL FROM enterprise_invoices i
+ JOIN payment_orders o ON o.invoice_id=i.id WHERE o.id=$2`, admin.ID, orderID).Scan(&status, &empty, &reviewed)
+			require.NoError(t, err)
+			require.Equal(t, "issued", status)
+			require.True(t, empty)
+			require.True(t, reviewed)
+		}
+		transfer := receipt
+		transfer.RequestID = tag + "-without-number"
+		transfer.Number = ""
+		transfer.Credit = decimal.NewFromInt(80)
+		transfer.Paid = decimal.NewFromInt(100)
+		saved, err := billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, transfer)
+		require.NoError(t, err)
+		require.Equal(t, "issued", saved.InvoiceStatus)
+		require.Empty(t, saved.Warning)
+		check(saved.ID)
+		replay, err := billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, transfer)
+		require.NoError(t, err)
+		require.Equal(t, saved, replay)
+		balance(20128)
+
+		transfer.RequestID = tag + "-pending"
+		transfer.InvoiceStatus = "pending"
+		saved, err = billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, transfer)
+		require.NoError(t, err)
+		require.Equal(t, "pending", saved.InvoiceStatus)
+		var pendingID int64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT invoice_id FROM payment_orders WHERE id=$1", saved.ID).Scan(&pendingID))
+		require.NoError(t, billing.IssueEnterpriseInvoice(ctx, admin.ID, pendingID, "  "))
+		check(saved.ID)
+		require.ErrorIs(t, billing.IssueEnterpriseInvoice(ctx, admin.ID, pendingID, ""), service.ErrInvoiceChanged)
+		summary, err := ticketRepo.Summary(ctx, ticket.Actor{ID: admin.ID, Admin: true})
+		require.NoError(t, err)
+		require.Equal(t, before.Finance, summary.Finance)
+		balance(20208)
 	})
 }

@@ -81,7 +81,7 @@ function close() {
 async function save() {
   const item = selected.value
   if (!item || busy.value || !paymentsReady.value || item.status !== 'pending') return
-  if (reject.value ? !note.value.trim() : !number.value.trim()) return
+  if (reject.value && !note.value.trim()) return
   busy.value = true
   error.value = ''
   try {
@@ -126,13 +126,13 @@ function submitted(issued: boolean) {
           </template>
           <template v-else>
             <p>{{ t('enterprise.issueHint') }}</p>
-            <UFormField :label="t('enterprise.invoiceNumber')" required><UInput v-model.trim="number" required class="w-full" /></UFormField>
+            <UFormField :label="t('enterprise.invoiceNumberOptional')"><UInput v-model.trim="number" class="w-full" /></UFormField>
           </template>
         </fieldset>
         <UAlert v-if="error" role="alert" color="error" :description="error" />
         <div class="flex flex-wrap justify-end gap-2">
           <UButton :disabled="busy" color="neutral" variant="outline" :label="t(reject ? 'common.cancel' : 'enterprise.rejectInvoice')" @click="reject = !reject; error = ''" />
-          <UButton :loading="busy" type="submit" :disabled="!paymentsReady || !(reject ? note.trim() : number.trim())"
+          <UButton :loading="busy" type="submit" :disabled="!paymentsReady || (reject && !note.trim())"
             :color="reject ? 'error' : 'primary'" :label="t(reject ? 'enterprise.rejectInvoice' : 'enterprise.completeInvoice')" />
         </div>
       </form>
