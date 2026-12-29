@@ -10,6 +10,7 @@
           <template v-if="company">
             <button type="button" class="btn btn-secondary" @click="setView('companies')">{{ t('enterprise.backToCompanies') }}</button>
             <strong><span class="enterprise-name">{{ company.enterprise_name }}</span> · {{ t('enterprise.members') }}</strong>
+            <router-link class="btn btn-secondary" :to="companyPayments(company.id)">{{ t('enterprise.companyPayments') }}</router-link>
           </template>
         </div>
       </template>
@@ -315,6 +316,7 @@
             <div class="flex flex-wrap gap-2">
               <button class="btn btn-sm btn-secondary" @click="setView('companies', row)">{{ t('enterprise.members') }}</button>
               <button class="btn btn-sm btn-secondary" @click="enterpriseUser = row">{{ t('enterprise.controls') }}</button>
+              <router-link class="btn btn-sm btn-secondary" :to="companyPayments(row.id)">{{ t('enterprise.companyPayments') }}</router-link>
               <button class="btn btn-sm btn-primary" @click="handleDeposit(row)">{{ t('enterprise.topup') }}</button>
             </div>
           </template>
@@ -351,6 +353,9 @@
                 <p v-if="row.enterprise_role" class="whitespace-normal text-xs text-gray-500 dark:text-dark-300 [overflow-wrap:anywhere]">
                   <span v-if="row.enterprise_name" class="enterprise-name">{{ row.enterprise_name }}</span>
                   <span v-else>#{{ row.enterprise_id }}</span> · {{ t('enterprise.' + row.enterprise_role) }}
+                  <router-link v-if="!company && row.enterprise_id" class="ent-link ml-2 whitespace-nowrap" :to="companyPayments(row.enterprise_id)">
+                    {{ t('enterprise.companyPayments') }}
+                  </router-link>
                 </p>
                 <p v-else-if="row.enterprise_name" class="whitespace-normal text-xs text-gray-500 dark:text-dark-300 [overflow-wrap:anywhere]">
                   <i18n-t keypath="enterprise.formerCompany" scope="global">
@@ -942,6 +947,7 @@ const route = useRoute()
 const subsitePath = computed(() => appStore.cachedPublicSettings?.partner_enabled ? '/admin/partners' : undefined)
 const view = ref<'users' | 'companies'>('users')
 const company = ref<AdminUser>()
+const companyPayments = (id: number) => `/admin/tickets?tab=finance&company_id=${id}`
 const companyList = computed(() => view.value === 'companies' && !company.value)
 const companyColumns = computed<Column[]>(() => [
   { key: 'enterprise_name', label: t('enterprise.company') },

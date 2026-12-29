@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Pagination from '@/components/common/Pagination.vue'
@@ -11,7 +12,7 @@ import UButton from './ui/UButton.vue'
 import UAlert from './ui/UAlert.vue'
 
 const props = defineProps<{ invoice?: Invoice; companyId?: number; reload: number; saving: boolean }>()
-const emit = defineEmits<{ ready: [ready: boolean]; submitted: [issued: boolean] }>()
+const emit = defineEmits<{ ready: [ready: boolean]; submitted: [issued: boolean]; openPayment: [row: FinancePayment] }>()
 const { t } = useI18n()
 const data = ref<FinancePayments>()
 const page = ref(1)
@@ -22,6 +23,7 @@ const busy = ref(false)
 const error = ref('')
 const selection = ref<Pick<FinancePayment, 'id' | 'method' | 'net'>[]>([])
 const profileID = ref(0)
+const batchOpen = ref(false)
 const issued = ref(false)
 const number = ref('')
 const profile = computed(() => data.value?.profiles.find(p => p.id === profileID.value))
@@ -31,7 +33,7 @@ const amount = computed(() => selection.value.reduce((sum, item) => sum + Math.r
 const fee = computed(() => data.value && source.value !== 'bank' ? invoiceFee(amount.value, data.value) : 0)
 const eligible = computed(() => data.value?.items.filter(item => item.invoice_status === 'unissued') ?? [])
 const groups = computed(() => props.invoice && props.invoice.source !== 'redeem' ? ['selected', 'items'] as const : ['items'] as const)
-const ready = computed(() => !!data.value?.active && selection.value.length > 0 && !!profile.value &&
+const ready = computed(() => !props.saving && !!data.value?.active && selection.value.length > 0 && !!profile.value &&
   (source.value === 'bank' || fee.value <= data.value.balance))
 
 async function load(next = 1, selectAll?: 'bank' | 'order') {
@@ -76,8 +78,16 @@ function selectAll(bank: boolean) {
   selection.value = eligible.value.filter(row => (row.method === 'enterprise_bank') === bank)
 }
 
+function closeBatch() {
+  if (busy.value) return
+  batchOpen.value = false
+  issued.value = false
+  number.value = ''
+  error.value = ''
+}
+
 async function apply() {
-  if (busy.value || !data.value || !profile.value || !ready.value || props.invoice || search.value !== appliedSearch.value) return
+  if (busy.value || !data.value || !profile.value || !ready.value || search.value !== appliedSearch.value) return
   busy.value = true
   error.value = ''
   try {
@@ -90,14 +100,13 @@ async function apply() {
     })
     emit('submitted', alreadyIssued)
     selection.value = []
-    issued.value = false
-    number.value = ''
   } catch (err) {
     error.value = errorText(err, t('enterprise.failed'))
     return
   } finally {
     busy.value = false
   }
+  closeBatch()
   data.value = undefined
   await load(1)
 }
@@ -105,10 +114,10 @@ async function apply() {
 
 <template>
   <section class="card space-y-4 p-4">
-    <UAlert v-if="error" color="error" role="alert" :description="error">
+    <UAlert v-if="error && !batchOpen" color="error" role="alert" :description="error">
       <template #actions><UButton size="sm" color="neutral" :label="t('enterprise.refresh')" @click="load(1)" /></template>
     </UAlert>
-    <p v-if="busy" class="ent-sub" role="status">{{ t('enterprise.load') }}</p>
+    <p v-if="busy && !batchOpen" class="ent-sub" role="status">{{ t('enterprise.load') }}</p>
     <template v-if="data">
       <div class="flex flex-wrap items-center gap-2">
         <b class="enterprise-name break-all">{{ data.company }}</b>
@@ -119,6 +128,7 @@ async function apply() {
         <p class="ent-sub">{{ t('enterprise.purchaseHint') }}</p>
       </div>
       <template v-for="group in groups" :key="group">
+        <slot v-if="group === 'items'" name="review" />
         <h3 class="font-semibold">{{ t(group === 'selected' ? 'enterprise.requestPayments' : 'enterprise.companyPayments') }}</h3>
         <UAlert v-if="group === 'selected' && data.selected.length !== invoice?.ids.length" color="warning" :description="t('enterprise.sourceMissing')" />
         <form v-if="group === 'items'" class="flex flex-wrap gap-2" @submit.prevent="load()">
@@ -129,26 +139,31 @@ async function apply() {
           </select>
           <UButton type="submit" color="neutral" :disabled="busy || props.saving" :label="t('common.search')" />
         </form>
-        <div v-if="group === 'items' && !invoice && data.active && (data.total || search !== appliedSearch) && (!status || status === 'unissued')" class="flex flex-wrap items-center gap-2">
+        <div v-if="group === 'items' && data.active && (data.total || search !== appliedSearch) && (!status || status === 'unissued')" class="flex flex-wrap items-center gap-2">
           <UButton v-for="kind in ['order', 'bank']" :key="kind" size="sm" variant="soft"
-            :disabled="busy || (!!selection.length && source !== kind)" :label="t(kind === 'bank' ? 'enterprise.selectBank' : 'enterprise.selectOrders')"
+            :disabled="busy || props.saving || (!!selection.length && source !== kind)" :label="t(kind === 'bank' ? 'enterprise.selectBank' : 'enterprise.selectOrders')"
             @click="selectAll(kind === 'bank')" />
-          <UButton size="sm" color="neutral" :disabled="busy || !selection.length" :label="t('enterprise.clearSelection')" @click="selection = []" />
+          <UButton size="sm" color="neutral" :disabled="busy || props.saving || !selection.length" :label="t('enterprise.clearSelection')" @click="selection = []" />
+          <span v-if="selection.length" class="text-sm tabular-nums sm:ml-auto">
+            {{ t('enterprise.invoiceSelected', { count: selection.length }) }} · {{ t('enterprise.invoiceAmount') }} <b>{{ money(amount) }}</b> · {{ t('enterprise.fee') }} {{ money(fee) }}
+          </span>
+          <UButton size="sm" :disabled="busy || props.saving || !selection.length || !profile || search !== appliedSearch"
+            :label="t('enterprise.batchInvoice')" @click="error = ''; batchOpen = true" />
         </div>
         <div class="overflow-x-auto rounded-xl border border-gray-200 dark:border-dark-600">
           <AdminColumnTable :layout-key="'finance-payments-' + group" class="w-full whitespace-nowrap text-left text-sm tabular-nums">
             <thead class="bg-gray-50 dark:bg-dark-700">
               <tr>
-                <th v-if="!invoice && data.active" data-column-key="select" data-column-locked class="p-3">{{ t('enterprise.select') }}</th>
+                <th v-if="group === 'items' && data.active" data-column-key="select" data-column-locked class="p-3">{{ t('enterprise.select') }}</th>
                 <th v-for="column in ['paymentDetails', 'paymentTime', 'paid', 'credit', 'refunded', 'netPaid', 'invoice']" :key="column" :data-column-key="column" class="p-3 font-medium">{{ t('enterprise.' + column) }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="row in (group === 'selected' ? data.selected : data.items)" :key="row.id" class="border-t border-gray-100 dark:border-dark-600"
                 :class="{ 'bg-primary-50 dark:bg-primary-900/20': matched.has(row.id) }">
-                <td v-if="!invoice && data.active" class="p-3">
+                <td v-if="group === 'items' && data.active" class="p-3">
                   <input v-if="row.invoice_status === 'unissued'" type="checkbox" :checked="matched.has(row.id)" :aria-label="'#' + row.id"
-                    :disabled="busy || search !== appliedSearch || (!!selection.length && (row.method === 'enterprise_bank') !== (source === 'bank'))"
+                    :disabled="busy || props.saving || search !== appliedSearch || (!!selection.length && (row.method === 'enterprise_bank') !== (source === 'bank'))"
                     @change="select(row, ($event.target as HTMLInputElement).checked)" />
                 </td>
                 <td class="p-3">
@@ -166,7 +181,11 @@ async function apply() {
                 <td class="p-3">{{ money(row.refund) }}</td>
                 <td class="p-3 font-semibold">{{ money(row.net) }}</td>
                 <td class="p-3">
-                  <span :class="{ 'text-emerald-700 dark:text-emerald-300': row.invoice_status === 'issued', 'text-amber-700 dark:text-amber-300': row.invoice_status === 'pending' }">{{ t('enterprise.invoiceStatus.' + row.invoice_status) }}</span>
+                  <button v-if="group === 'items' && row.invoice_status === 'pending' && row.invoice_id" type="button"
+                    class="ent-link disabled:opacity-50" :disabled="busy || props.saving || !!selection.length" @click="emit('openPayment', row)">
+                    {{ t('enterprise.invoiceStatus.pending') }} · {{ t('enterprise.handleInvoice') }} →
+                  </button>
+                  <span v-else :class="{ 'text-emerald-700 dark:text-emerald-300': row.invoice_status === 'issued', 'text-amber-700 dark:text-amber-300': row.invoice_status === 'pending' }">{{ t('enterprise.invoiceStatus.' + row.invoice_status) }}</span>
                   <p v-if="row.number" class="font-mono text-xs">{{ row.number }}</p>
                   <p v-if="row.invoice_id" class="ent-sub">{{ t('enterprise.applicationId') }} #{{ row.invoice_id }}</p>
                 </td>
@@ -179,9 +198,10 @@ async function apply() {
           <Pagination :page="page" :page-size="10" :total="data.total" :persist-page-size="false" :show-page-size-selector="false" @update:page="load" />
         </fieldset>
       </template>
-      <template v-if="!invoice">
-        <UAlert v-if="!data.active || !profile" color="warning" :description="t(data.active ? 'enterprise.bankNoProfile' : 'enterprise.inactiveCompany')" />
-        <form v-if="selection.length && data.active && profile" class="space-y-3 border-t pt-4 dark:border-dark-600" @submit.prevent="apply">
+      <UAlert v-if="!data.active || !profile" color="warning" :description="t(data.active ? 'enterprise.bankNoProfile' : 'enterprise.inactiveCompany')" />
+      <BaseDialog v-if="batchOpen && profile" :show="true" :title="t('enterprise.batchInvoice')" @close="closeBatch">
+        <form class="space-y-3" @submit.prevent="apply">
+          <p class="enterprise-name font-medium">{{ data.company }}</p>
           <details>
             <summary class="cursor-pointer font-medium">{{ t('enterprise.invoiceSelected', { count: selection.length }) }}</summary>
             <p class="font-mono break-words">#{{ selection.map(item => item.id).join(', #') }}</p>
@@ -201,9 +221,13 @@ async function apply() {
           <label class="flex items-center gap-2"><input v-model="issued" type="checkbox" :disabled="busy" />{{ t('enterprise.invoiceStatus.issued') }}</label>
           <label v-if="issued" class="block">{{ t('enterprise.invoiceNumberOptional') }} <input v-model.trim="number" class="input mt-1" :disabled="busy" /></label>
           <p v-if="source !== 'bank' && fee > data.balance" class="text-amber-700 dark:text-amber-300">{{ t('enterprise.invoiceShort', { amount: money(fee - data.balance) }) }}</p>
-          <UButton type="submit" :disabled="!ready" :loading="busy" :label="t(issued ? 'enterprise.completeInvoice' : 'enterprise.applyInvoice')" />
+          <UAlert v-if="error" color="error" role="alert" :description="error" />
+          <div class="flex flex-wrap justify-end gap-2">
+            <UButton color="neutral" variant="outline" :disabled="busy" :label="t('enterprise.cancel')" @click="closeBatch" />
+            <UButton type="submit" :disabled="!ready" :loading="busy" :label="t(issued ? 'enterprise.completeInvoice' : 'enterprise.applyInvoice')" />
+          </div>
         </form>
-      </template>
+      </BaseDialog>
     </template>
   </section>
 </template>

@@ -15,7 +15,8 @@
         </button>
       </div>
 
-      <FinanceTickets v-if="section === 'finance'" :key="auth.user?.id" />
+      <FinanceTickets v-if="section === 'finance'" :key="auth.user?.id + ':' + financeCompanyId" :company-id="financeCompanyId"
+        @close-company="router.replace({ query: { tab: 'finance' } })" />
       <template v-else>
       <form class="card flex flex-wrap items-center gap-3 p-4" @submit.prevent="loadList(1)">
         <input v-model="search" type="search" class="input min-w-40 flex-1"
@@ -197,6 +198,10 @@ const router = useRouter()
 const { t } = useI18n()
 const items = ref<TicketItem[]>([])
 const section = ref('open')
+const financeCompanyId = computed(() => {
+  const id = Number(route.query.company_id)
+  return props.admin && Number.isSafeInteger(id) && id > 0 ? id : undefined
+})
 const filter = ref('')
 const siteFilter = ref('')
 const search = ref('')
@@ -278,7 +283,7 @@ function closeDetail() {
 function switchSection(tab: string) {
   if (section.value === tab) return
   if (props.admin && (tab === 'finance' || section.value === 'finance')) {
-    void router.replace({ query: { ...route.query, tab: tab === 'finance' ? 'finance' : undefined } })
+    void router.replace({ query: { ...route.query, tab: tab === 'finance' ? 'finance' : undefined, company_id: undefined } })
   }
   section.value = tab
   filter.value = ''

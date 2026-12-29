@@ -120,6 +120,7 @@ const DataTableStub = {
         <slot :name="'header-' + col.key" :column="col" />
       </template>
       <div v-for="row in data" :key="row.id">
+        <div :data-test="'email-' + row.id"><slot name="cell-email" :row="row" :value="row.email" /></div>
         <slot name="cell-last_used_at" :value="row.last_used_at" :row="row" />
         <slot name="cell-balance" :value="row.balance" :row="row" />
         <div :data-test="'actions-' + row.id"><slot name="cell-actions" :row="row" /></div>
@@ -149,9 +150,10 @@ const mountBulkDeleteView = () => mount(UsersView, {
     stubs: {
       AppLayout: { template: '<div><slot /></div>' },
       TablePageLayout: {
-        template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
+        template: '<div><slot name="actions" /><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
       },
       DataTable: DataTableStub,
+      RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
       Pagination: PaginationStub,
       ConfirmDialog: {
         props: ['show', 'message'],
@@ -239,6 +241,26 @@ describe('admin UsersView', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('links a company search and its members to the same company payments', async () => {
+    const owner = createAdminUser({ enterprise_id: 42, enterprise_role: 'owner', enterprise_name: '星河科技' })
+    const member = createAdminUser({ id: 55, enterprise_id: 42, enterprise_role: 'member', enterprise_name: '星河科技' })
+    listUsers.mockResolvedValue({ items: [owner, member, createAdminUser({ id: 56 })], total: 3, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    const url = '/admin/tickets?tab=finance&company_id=42'
+    expect(wrapper.get('[data-test="email-55"] a').attributes('href')).toBe(url)
+    expect(wrapper.get('[data-test="email-42"] a').attributes('href')).toBe(url)
+    expect(wrapper.find('[data-test="email-56"] a').exists()).toBe(false)
+    listUsers.mockResolvedValueOnce({ items: [owner], total: 1, page: 1, page_size: 20, pages: 1 })
+    await wrapper.findAll('button').find(btn => btn.text() === 'enterprise.companiesView')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="actions-42"] a').attributes('href')).toBe(url)
+    await wrapper.findAll('button').find(btn => btn.text() === 'enterprise.members')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('a[href="' + url + '"]').text()).toContain('enterprise.companyPayments')
+    wrapper.unmount()
   })
 
   it('searches by company and opens the selected owner’s recharge dialog', async () => {

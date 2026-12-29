@@ -167,6 +167,8 @@ watch(() => auth.user?.id, () => {
         <p class="ent-sub">{{ t('enterprise.allocationNote') }}</p>
       </div>
       <div class="flex flex-wrap gap-2">
+        <UButton v-if="permissions.manageCompany" color="neutral" variant="outline"
+          :to="{ path: '/enterprise', query: { tab: 'finance', period: route.query.period } }" :label="t('enterprise.companyPayments')" />
         <UButton v-if="permissions.manageCompany && rows?.member_defaults" color="neutral" variant="outline"
           :label="t('enterprise.memberDefaults')" @click="configuring = true; loadGroups()" />
         <UButton icon="user-plus" :label="t('enterprise.invite')" @click="invitations = true" />
