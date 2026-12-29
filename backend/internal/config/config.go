@@ -1053,6 +1053,7 @@ type ConcurrencyConfig struct {
 
 type AlphaSearchConfig struct {
 	MaxConcurrentPerUser int `mapstructure:"max_concurrent_per_user"`
+	MaxInflightPerUser   int `mapstructure:"max_inflight_per_user"` // active + waiting; zero uses the legacy 3x bound
 	WaitTimeoutSeconds   int `mapstructure:"wait_timeout_seconds"`
 }
 
@@ -2040,6 +2041,12 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	cfg.Gateway.RequestBodyMemoryAutoBudgetBytes = autoRequestBodyMemoryBudget(memoryLimit)
 	cfg.Gateway.RequestBodyMemoryBudgetAuto = !viper.InConfig("gateway.request_body_memory_budget_bytes") && os.Getenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES") == ""
 	cfg.Gateway.OpenAIWS.KeyConnectionFollowUserConcurrency = !viper.InConfig("gateway.openai_ws.max_ingress_connections_per_api_key") && os.Getenv("GATEWAY_OPENAI_WS_MAX_INGRESS_CONNECTIONS_PER_API_KEY") == ""
+	// Existing deployments that set only the execution limit keep their queue
+	// size. Like Viper, ignore empty environment values from Compose.
+	if (viper.InConfig("gateway.alpha_search.max_concurrent_per_user") || os.Getenv("GATEWAY_ALPHA_SEARCH_MAX_CONCURRENT_PER_USER") != "") &&
+		!viper.InConfig("gateway.alpha_search.max_inflight_per_user") && os.Getenv("GATEWAY_ALPHA_SEARCH_MAX_INFLIGHT_PER_USER") == "" {
+		cfg.Gateway.AlphaSearch.MaxInflightPerUser = 0
+	}
 	if cfg.Gateway.RequestBodyMemoryBudgetAuto {
 		cfg.Gateway.RequestBodyMemoryBudgetBytes = cfg.Gateway.RequestBodyMemoryAutoBudgetBytes
 		slog.Info("gateway.request_body_memory_budget_bytes using default preset",
@@ -2638,7 +2645,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_passthrough_allow_timeout_headers", false)
 	viper.SetDefault("gateway.openai_compact_model", "gpt-5.5")
 	viper.SetDefault("gateway.live.max_session_duration_seconds", 3600)
-	viper.SetDefault("gateway.alpha_search.max_concurrent_per_user", 3)
+	viper.SetDefault("gateway.alpha_search.max_concurrent_per_user", 12)
+	viper.SetDefault("gateway.alpha_search.max_inflight_per_user", 50)
 	viper.SetDefault("gateway.alpha_search.wait_timeout_seconds", 15)
 	// OpenAI Responses WebSocket（默认开启；可通过 force_http 紧急回滚）
 	viper.SetDefault("gateway.openai_ws.enabled", true)
@@ -3641,10 +3649,17 @@ func (c *Config) Validate() error {
 				ConnectionPoolIsolationProxy, ConnectionPoolIsolationAccount, ConnectionPoolIsolationAccountProxy)
 		}
 	}
-	if c.Gateway.AlphaSearch.MaxConcurrentPerUser < 0 {
+	search := c.Gateway.AlphaSearch
+	if search.MaxConcurrentPerUser < 0 {
 		return fmt.Errorf("gateway.alpha_search.max_concurrent_per_user must be non-negative")
 	}
-	if c.Gateway.AlphaSearch.MaxConcurrentPerUser > 0 && c.Gateway.AlphaSearch.WaitTimeoutSeconds <= 0 {
+	if search.MaxInflightPerUser < 0 || (search.MaxInflightPerUser > 0 && search.MaxInflightPerUser < search.MaxConcurrentPerUser) {
+		return fmt.Errorf("gateway.alpha_search.max_inflight_per_user must be zero or at least max_concurrent_per_user")
+	}
+	if search.MaxInflightPerUser == 0 && search.MaxConcurrentPerUser > math.MaxInt/3 {
+		return fmt.Errorf("gateway.alpha_search.max_concurrent_per_user overflows the legacy queue capacity")
+	}
+	if search.MaxConcurrentPerUser > 0 && search.WaitTimeoutSeconds <= 0 {
 		return fmt.Errorf("gateway.alpha_search.wait_timeout_seconds must be positive when enabled")
 	}
 	if c.Gateway.ImageConcurrency.MaxConcurrentRequests < 0 {

@@ -297,16 +297,56 @@ func TestLoadRedisUsernameFromEnvironment(t *testing.T) {
 }
 
 func TestAlphaSearchConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		yaml   string
+		active string
+		total  string
+		want   AlphaSearchConfig
+	}{
+		{"defaults", "", "", "", AlphaSearchConfig{MaxConcurrentPerUser: 12, MaxInflightPerUser: 50, WaitTimeoutSeconds: 15}},
+		{"old file", "max_concurrent_per_user: 3", "", "", AlphaSearchConfig{MaxConcurrentPerUser: 3, WaitTimeoutSeconds: 15}},
+		{"old environment", "", "1", "", AlphaSearchConfig{MaxConcurrentPerUser: 1, WaitTimeoutSeconds: 15}},
+		{"file with both limits", "max_concurrent_per_user: 12, max_inflight_per_user: 50", "", "", AlphaSearchConfig{MaxConcurrentPerUser: 12, MaxInflightPerUser: 50, WaitTimeoutSeconds: 15}},
+		{"environment overrides file", "max_concurrent_per_user: 3", "20", "50", AlphaSearchConfig{MaxConcurrentPerUser: 20, MaxInflightPerUser: 50, WaitTimeoutSeconds: 15}},
+		{"only total", "", "", "18", AlphaSearchConfig{MaxConcurrentPerUser: 12, MaxInflightPerUser: 18, WaitTimeoutSeconds: 15}},
+		{"explicit legacy capacity", "", "", "0", AlphaSearchConfig{MaxConcurrentPerUser: 12, WaitTimeoutSeconds: 15}},
+		{"disabled", "", "0", "", AlphaSearchConfig{WaitTimeoutSeconds: 15}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("gateway:\n  alpha_search: {"+tc.yaml+"}\n"), 0o600))
+			t.Setenv("CONFIG_FILE", path)
+			t.Setenv("GATEWAY_ALPHA_SEARCH_MAX_CONCURRENT_PER_USER", tc.active)
+			t.Setenv("GATEWAY_ALPHA_SEARCH_MAX_INFLIGHT_PER_USER", tc.total)
+			t.Setenv("GATEWAY_ALPHA_SEARCH_WAIT_TIMEOUT_SECONDS", "")
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.Gateway.AlphaSearch)
+		})
+	}
+
 	resetViperWithJWTSecret(t)
 	cfg, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, AlphaSearchConfig{MaxConcurrentPerUser: 3, WaitTimeoutSeconds: 15}, cfg.Gateway.AlphaSearch)
-
-	cfg.Gateway.AlphaSearch.WaitTimeoutSeconds = 0
-	require.ErrorContains(t, cfg.Validate(), "alpha_search.wait_timeout_seconds")
-	cfg.Gateway.AlphaSearch.MaxConcurrentPerUser = 0
+	s := &cfg.Gateway.AlphaSearch
+	s.MaxConcurrentPerUser = 12
+	s.MaxInflightPerUser = -1
+	require.ErrorContains(t, cfg.Validate(), "alpha_search.max_inflight_per_user")
+	s.MaxInflightPerUser = 11
+	require.ErrorContains(t, cfg.Validate(), "alpha_search.max_inflight_per_user")
+	s.MaxInflightPerUser = 12
 	require.NoError(t, cfg.Validate())
-	cfg.Gateway.AlphaSearch.MaxConcurrentPerUser = -1
+	s.MaxInflightPerUser = 0
+	s.MaxConcurrentPerUser = math.MaxInt/3 + 1
+	require.ErrorContains(t, cfg.Validate(), "alpha_search.max_concurrent_per_user")
+	s.MaxConcurrentPerUser = 12
+	s.WaitTimeoutSeconds = 0
+	require.ErrorContains(t, cfg.Validate(), "alpha_search.wait_timeout_seconds")
+	s.MaxConcurrentPerUser = 0
+	require.NoError(t, cfg.Validate())
+	s.MaxConcurrentPerUser = -1
 	require.ErrorContains(t, cfg.Validate(), "alpha_search.max_concurrent_per_user")
 }
 
