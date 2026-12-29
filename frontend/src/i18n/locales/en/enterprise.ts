@@ -82,6 +82,8 @@ export default {
   checkin: 'Check-in',
   gift: 'First sign-in bonus',
   refund: 'Refund',
+  openingEnabled: 'Show enterprise sign-up in Profile',
+  openingHint: 'Turn this off to hide enterprise sign-up in Profile. Existing companies can still use and manage their accounts and switch back to personal accounts.',
   newDefaults: 'Applies to new companies. Edit existing companies individually under Users.',
   showEnterprise: 'Show to enterprise users',
   showPartner: 'Show to subsite users',

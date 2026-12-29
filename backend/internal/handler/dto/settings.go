@@ -189,6 +189,7 @@ type SystemSettings struct {
 	CustomEndpoints             []CustomEndpoint `json:"custom_endpoints"`
 
 	DefaultConcurrency              int                            `json:"default_concurrency"`
+	EnterpriseOpeningEnabled        bool                           `json:"enterprise_opening_enabled"`
 	EnterpriseConcurrency           int                            `json:"enterprise_concurrency"`
 	EnterpriseMemberConcurrency     int                            `json:"enterprise_member_concurrency"`
 	EnterpriseMemberDailyLimit      float64                        `json:"enterprise_member_daily_limit"`
@@ -447,6 +448,7 @@ type PublicSettings struct {
 	ToolSiteID                          string                      `json:"tool_site_id,omitempty"`
 	PartnerCustomer                     bool                        `json:"partner_customer"`
 	PartnerPreviewOnly                  bool                        `json:"partner_preview_only"`
+	EnterpriseOpeningEnabled            bool                        `json:"enterprise_opening_enabled"`
 	PartnerEnabled                      bool                        `json:"partner_enabled"`
 	DocURL                              string                      `json:"doc_url"`
 	HomeContent                         string                      `json:"home_content"`

@@ -345,6 +345,7 @@ export const useAppStore = defineStore('app', () => {
         api_base_url: apiBaseUrl.value,
         contact_info: contactInfo.value,
         site_brand: null,
+        enterprise_opening_enabled: false,
         partner_enabled: false,
         partner_customer: false,
         doc_url: docUrl.value,

@@ -127,6 +127,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyOIDCConnectUserInfoIDPath:                 "",
 		SettingKeyOIDCConnectUserInfoUsernamePath:           "",
 		SettingKeyDefaultConcurrency:                        strconv.Itoa(s.cfg.Default.UserConcurrency),
+		SettingKeyEnterpriseOpeningEnabled:                  "false",
 		SettingKeyEnterpriseConcurrency:                     "500",
 		SettingKeyEnterpriseMemberConcurrency:               "50",
 		SettingKeyEnterpriseMemberDailyLimit:                "100",
@@ -454,6 +455,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		result.SMTPPort = 587
 	}
 
+	result.EnterpriseOpeningEnabled = settings[SettingKeyEnterpriseOpeningEnabled] == "true"
 	result.EnterpriseConcurrency = 500
 	result.EnterpriseMemberConcurrency = 50
 	result.EnterpriseMemberDailyLimit = parseEnterpriseAmount(settings[SettingKeyEnterpriseMemberDailyLimit], 100)

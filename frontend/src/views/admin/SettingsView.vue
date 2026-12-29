@@ -6872,57 +6872,6 @@
               <SiteBrandEditor v-model="form.site_brand" />
               <ToolDistribution v-if="form.partner_policy" v-model="form.partner_policy.tools" edit />
 
-              <fieldset v-if="form.partner_policy" class="space-y-4 rounded-xl border border-gray-200 p-4 dark:border-dark-600">
-                <legend class="px-1 font-medium">{{ t("partner.policy") }}</legend>
-                <label class="flex items-center justify-between gap-3">
-                  <span>{{ t("partner.enable") }}</span>
-                  <Toggle v-model="form.partner_policy.enabled" />
-                </label>
-                <router-link v-if="!form.partner_policy.enabled" to="/admin/partners" class="text-primary-600 underline">
-                  {{ t('partner.admin.directory') }} · {{ t('partner.admin.finance') }}
-                </router-link>
-                <label class="flex items-center gap-3">
-                  <input v-model="form.partner_policy.collection_enabled" type="checkbox" />
-                  {{ t('partner.online.enable') }}
-                </label>
-                <label class="block">
-                  <span class="input-label">{{ t('partner.online.rate') }}</span>
-                  <input v-model.number="form.partner_policy.collection_rate" type="number" min="0" step="any" class="input" required />
-                </label>
-                <label class="block text-sm">
-                  <span>{{ t('partner.money.period') }}</span>
-                  <input v-model.number="form.partner_policy.settlement_hours" type="number" min="0" step="1" class="input" required />
-                </label>
-                <p class="text-sm text-gray-500">{{ t("partner.either") }}</p>
-                <div class="grid gap-4 sm:grid-cols-2">
-                  <label>
-                    <span class="input-label">{{ t("partner.recharge") }}</span>
-                    <input v-model.number="form.partner_policy.min_recharge" type="number" min="0" step="any" class="input" required />
-                  </label>
-                  <label>
-                    <span class="input-label">{{ t("partner.days") }}</span>
-                    <input v-model.number="form.partner_policy.min_days" type="number" min="0" step="1" class="input" required />
-                  </label>
-                </div>
-              <div class="mt-5 space-y-3 border-t border-gray-200 pt-4 dark:border-gray-700">
-                  <h4 class="font-medium">{{ t("partner.salesCatalog") }}</h4>
-                  <p class="text-sm text-gray-500">{{ t("partner.saleDefault") }}</p>
-                  <label v-for="group in partnerStandardGroups" :key="group.id" class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="min-w-0 [overflow-wrap:anywhere]">{{ group.name }}</span>
-                    <select
-                      class="input w-auto"
-                      :data-test="`partner-offer-${group.id}`"
-                      :value="form.partner_policy.group_offers?.[group.id] === undefined ? 'default' : form.partner_policy.group_offers[group.id] ? 'enabled' : 'disabled'"
-                      @change="setPartnerGroupSale(group, $event)"
-                    >
-                      <option value="default">{{ t("partner.priceDefault") }}</option>
-                      <option value="enabled">{{ t("partner.sellable") }}</option>
-                      <option value="disabled">{{ t("partner.unavailable") }}</option>
-                    </select>
-                  </label>
-                </div>
-              </fieldset>
-
               <!-- Contact Info -->
               <div>
                 <label
@@ -8348,77 +8297,139 @@
           </section>
         </div>
 
-        <!-- Tab: Payment -->
-        <div v-show="activeTab === 'enterprise'" class="card space-y-4 p-6">
-          <h3 class="text-lg font-semibold">{{ t('enterprise.enterprise') }}</h3>
-          <p class="text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.newDefaults') }}</p>
-          <div class="grid gap-4 sm:grid-cols-2">
-            <label>
-              <span class="input-label">{{ t('enterprise.companyLimit') }}</span>
-              <input v-model.number="form.enterprise_concurrency" type="number" min="1" step="1" class="input" />
-            </label>
-            <label>
-              <span class="input-label">{{ t('enterprise.memberDefault') }}</span>
-              <input v-model.number="form.enterprise_member_concurrency" type="number" min="1" step="1" class="input" />
-            </label>
-          </div>
-          <p v-if="!validEnterpriseLimits" class="text-sm text-red-600">
-            {{ t('enterprise.defaultsInvalid') }}
-          </p>
-          <div class="border-t border-gray-200 pt-4 dark:border-dark-700">
-            <h4 class="font-medium">{{ t('enterprise.memberDefaults') }}</h4>
-            <p class="mt-1 text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.siteMemberHint') }}</p>
-            <div class="mt-3 grid gap-4 sm:grid-cols-2">
+        <div v-show="activeTab === 'enterprise'" role="tabpanel" aria-labelledby="settings-tab-enterprise" class="space-y-6">
+          <section class="card space-y-4 p-6">
+            <h3 class="text-lg font-semibold">{{ t('enterprise.enterprise') }}</h3>
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <span id="enterprise-opening-label" class="font-medium">{{ t('enterprise.openingEnabled') }}</span>
+                <p id="enterprise-opening-hint" class="mt-1 text-sm text-gray-500 dark:text-dark-300">
+                  {{ t('enterprise.openingHint') }}
+                </p>
+              </div>
+              <Toggle v-model="form.enterprise_opening_enabled" aria-labelledby="enterprise-opening-label" aria-describedby="enterprise-opening-hint" />
+            </div>
+            <p class="text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.newDefaults') }}</p>
+            <div class="grid gap-4 sm:grid-cols-2">
               <label>
-                <span class="input-label">{{ t('enterprise.daily') }} (¥)</span>
-                <input v-model.number="form.enterprise_member_daily_limit" name="enterprise_member_daily_limit"
-                  type="number" min="0" step="any" class="input" />
+                <span class="input-label">{{ t('enterprise.companyLimit') }}</span>
+                <input v-model.number="form.enterprise_concurrency" type="number" min="1" step="1" class="input" />
               </label>
               <label>
-                <span class="input-label">{{ t('enterprise.monthlyLimit') }} (¥)</span>
-                <input v-model.number="form.enterprise_member_total_limit" name="enterprise_member_total_limit"
-                  type="number" min="0" step="any" class="input" />
+                <span class="input-label">{{ t('enterprise.memberDefault') }}</span>
+                <input v-model.number="form.enterprise_member_concurrency" type="number" min="1" step="1" class="input" />
               </label>
             </div>
-            <p v-if="!validMemberLimits" class="mt-2 text-sm text-red-600">{{ t('enterprise.memberLimitsInvalid') }}</p>
-          </div>
-          <div class="border-t border-gray-200 pt-4 dark:border-dark-700">
-            <h4 class="font-medium">{{ t('enterprise.billingTitle') }}</h4>
-            <div class="mt-3 grid gap-4 sm:grid-cols-2">
-              <label>
-                <span class="input-label">{{ t('enterprise.bankCreditPercent') }}</span>
-                <input v-model.number="form.enterprise_billing.bank_credit_percent" name="enterprise_bank_credit_percent"
-                  type="number" min="0" max="100" step="any" class="input" />
-                <span class="mt-1 block text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.bankCreditHint') }}</span>
-              </label>
-              <label>
-                <span class="input-label">{{ t('enterprise.invoiceFeePercent') }}</span>
-                <input v-model.number="form.enterprise_billing.invoice_fee_percent" name="enterprise_invoice_fee_percent"
-                  type="number" min="0" max="100" step="any" class="input" />
-                <span class="mt-1 block text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.invoiceFeeHint') }}</span>
-              </label>
-            </div>
-            <p v-if="!validBillingRates" class="mt-2 text-sm text-red-600">{{ t('enterprise.billingInvalid') }}</p>
-          </div>
-          <div class="border-t border-gray-200 pt-4 dark:border-dark-700">
-            <h4 class="font-medium">{{ t('enterprise.transferTitle') }}</h4>
-            <p class="mt-1 text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.transferHint') }}</p>
-            <div class="mt-3 grid gap-4 sm:grid-cols-2">
-              <label>
-                <span class="input-label">{{ t('enterprise.transferPersonalLimit') }}</span>
-                <input v-model.number="form.enterprise_transfer_personal_limit" name="enterprise_transfer_personal_limit"
-                  type="number" min="0" step="0.00000001" class="input" />
-              </label>
-              <label>
-                <span class="input-label">{{ t('enterprise.transferCompanyLimit') }}</span>
-                <input v-model.number="form.enterprise_transfer_company_limit" name="enterprise_transfer_company_limit"
-                  type="number" min="0" step="0.00000001" class="input" />
-              </label>
-            </div>
-            <p v-if="!validTransferLimits" class="mt-2 text-sm text-red-600">
-              {{ t('enterprise.transferInvalid') }}
+            <p v-if="!validEnterpriseLimits" class="text-sm text-red-600">
+              {{ t('enterprise.defaultsInvalid') }}
             </p>
-          </div>
+            <div class="border-t border-gray-200 pt-4 dark:border-dark-700">
+              <h4 class="font-medium">{{ t('enterprise.memberDefaults') }}</h4>
+              <p class="mt-1 text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.siteMemberHint') }}</p>
+              <div class="mt-3 grid gap-4 sm:grid-cols-2">
+                <label>
+                  <span class="input-label">{{ t('enterprise.daily') }} (¥)</span>
+                  <input v-model.number="form.enterprise_member_daily_limit" name="enterprise_member_daily_limit"
+                    type="number" min="0" step="any" class="input" />
+                </label>
+                <label>
+                  <span class="input-label">{{ t('enterprise.monthlyLimit') }} (¥)</span>
+                  <input v-model.number="form.enterprise_member_total_limit" name="enterprise_member_total_limit"
+                    type="number" min="0" step="any" class="input" />
+                </label>
+              </div>
+              <p v-if="!validMemberLimits" class="mt-2 text-sm text-red-600">{{ t('enterprise.memberLimitsInvalid') }}</p>
+            </div>
+            <div class="border-t border-gray-200 pt-4 dark:border-dark-700">
+              <h4 class="font-medium">{{ t('enterprise.billingTitle') }}</h4>
+              <div class="mt-3 grid gap-4 sm:grid-cols-2">
+                <label>
+                  <span class="input-label">{{ t('enterprise.bankCreditPercent') }}</span>
+                  <input v-model.number="form.enterprise_billing.bank_credit_percent" name="enterprise_bank_credit_percent"
+                    type="number" min="0" max="100" step="any" class="input" />
+                  <span class="mt-1 block text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.bankCreditHint') }}</span>
+                </label>
+                <label>
+                  <span class="input-label">{{ t('enterprise.invoiceFeePercent') }}</span>
+                  <input v-model.number="form.enterprise_billing.invoice_fee_percent" name="enterprise_invoice_fee_percent"
+                    type="number" min="0" max="100" step="any" class="input" />
+                  <span class="mt-1 block text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.invoiceFeeHint') }}</span>
+                </label>
+              </div>
+              <p v-if="!validBillingRates" class="mt-2 text-sm text-red-600">{{ t('enterprise.billingInvalid') }}</p>
+            </div>
+            <div class="border-t border-gray-200 pt-4 dark:border-dark-700">
+              <h4 class="font-medium">{{ t('enterprise.transferTitle') }}</h4>
+              <p class="mt-1 text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.transferHint') }}</p>
+              <div class="mt-3 grid gap-4 sm:grid-cols-2">
+                <label>
+                  <span class="input-label">{{ t('enterprise.transferPersonalLimit') }}</span>
+                  <input v-model.number="form.enterprise_transfer_personal_limit" name="enterprise_transfer_personal_limit"
+                    type="number" min="0" step="0.00000001" class="input" />
+                </label>
+                <label>
+                  <span class="input-label">{{ t('enterprise.transferCompanyLimit') }}</span>
+                  <input v-model.number="form.enterprise_transfer_company_limit" name="enterprise_transfer_company_limit"
+                    type="number" min="0" step="0.00000001" class="input" />
+                </label>
+              </div>
+              <p v-if="!validTransferLimits" class="mt-2 text-sm text-red-600">
+                {{ t('enterprise.transferInvalid') }}
+              </p>
+            </div>
+          </section>
+          <section v-if="form.partner_policy" class="card p-6">
+            <fieldset class="space-y-4 rounded-xl border border-gray-200 p-4 dark:border-dark-600">
+              <legend class="px-1 font-medium">{{ t("partner.policy") }}</legend>
+              <label class="flex items-center justify-between gap-3">
+                <span id="partner-enable-label">{{ t("partner.enable") }}</span>
+                <Toggle v-model="form.partner_policy.enabled" aria-labelledby="partner-enable-label" />
+              </label>
+              <router-link v-if="!form.partner_policy.enabled" to="/admin/partners" class="text-primary-600 underline">
+                {{ t('partner.admin.directory') }} · {{ t('partner.admin.finance') }}
+              </router-link>
+              <label class="flex items-center gap-3">
+                <input v-model="form.partner_policy.collection_enabled" type="checkbox" />
+                {{ t('partner.online.enable') }}
+              </label>
+              <label class="block">
+                <span class="input-label">{{ t('partner.online.rate') }}</span>
+                <input v-model.number="form.partner_policy.collection_rate" type="number" min="0" step="any" class="input" required />
+              </label>
+              <label class="block text-sm">
+                <span>{{ t('partner.money.period') }}</span>
+                <input v-model.number="form.partner_policy.settlement_hours" type="number" min="0" step="1" class="input" required />
+              </label>
+              <p class="text-sm text-gray-500">{{ t("partner.either") }}</p>
+              <div class="grid gap-4 sm:grid-cols-2">
+                <label>
+                  <span class="input-label">{{ t("partner.recharge") }}</span>
+                  <input v-model.number="form.partner_policy.min_recharge" type="number" min="0" step="any" class="input" required />
+                </label>
+                <label>
+                  <span class="input-label">{{ t("partner.days") }}</span>
+                  <input v-model.number="form.partner_policy.min_days" type="number" min="0" step="1" class="input" required />
+                </label>
+              </div>
+              <div class="mt-5 space-y-3 border-t border-gray-200 pt-4 dark:border-gray-700">
+                <h4 class="font-medium">{{ t("partner.salesCatalog") }}</h4>
+                <p class="text-sm text-gray-500">{{ t("partner.saleDefault") }}</p>
+                <label v-for="group in partnerStandardGroups" :key="group.id" class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="min-w-0 [overflow-wrap:anywhere]">{{ group.name }}</span>
+                  <select
+                    class="input w-auto"
+                    :data-test="`partner-offer-${group.id}`"
+                    :value="form.partner_policy.group_offers?.[group.id] === undefined ? 'default' : form.partner_policy.group_offers[group.id] ? 'enabled' : 'disabled'"
+                    @change="setPartnerGroupSale(group, $event)"
+                  >
+                    <option value="default">{{ t("partner.priceDefault") }}</option>
+                    <option value="enabled">{{ t("partner.sellable") }}</option>
+                    <option value="disabled">{{ t("partner.unavailable") }}</option>
+                  </select>
+                </label>
+              </div>
+            </fieldset>
+          </section>
         </div>
         <div v-show="activeTab === 'payment'" class="space-y-6">
           <!-- Payment System Settings -->
@@ -9693,7 +9704,7 @@ type SettingsTab =
 const settingsRoute = useRoute();
 const initialTab = settingsRoute?.query?.tab;
 const activeTab = ref<SettingsTab>(
-  initialTab === "security" || initialTab === "partner" ? initialTab : "general",
+  initialTab === "security" || initialTab === "partner" || initialTab === "enterprise" ? initialTab : "general",
 );
 const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
@@ -10476,6 +10487,7 @@ const form = reactive<SettingsForm>({
   affiliate_rebate_per_invitee_cap: 0,
   affiliate_admin_recharge_enabled: false,
   default_concurrency: 1,
+  enterprise_opening_enabled: false,
   enterprise_concurrency: 500,
   enterprise_member_concurrency: 50,
   enterprise_member_daily_limit: 100,
@@ -11978,6 +11990,7 @@ async function loadSettings() {
       settings.payment_load_balance_strategy || "round-robin";
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
     form.site_brand = settings.site_brand ?? {};
+    form.enterprise_opening_enabled = settings.enterprise_opening_enabled === true;
     form.partner_policy = settings.partner_policy ?? form.partner_policy;
     if (form.partner_policy) form.partner_policy.settlement_hours ??= 24;
     partnerWasEnabled.value = settings.partner_policy?.enabled === true;
@@ -12533,6 +12546,7 @@ async function saveSettings() {
       affiliate_rebate_per_invitee_cap: Math.max(0, Number(form.affiliate_rebate_per_invitee_cap) || 0),
       affiliate_admin_recharge_enabled: form.affiliate_admin_recharge_enabled,
       default_concurrency: form.default_concurrency,
+      enterprise_opening_enabled: form.enterprise_opening_enabled,
       enterprise_concurrency: Number(form.enterprise_concurrency),
       enterprise_member_concurrency: Number(form.enterprise_member_concurrency),
       enterprise_member_daily_limit: form.enterprise_member_daily_limit,

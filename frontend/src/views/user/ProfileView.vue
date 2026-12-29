@@ -24,7 +24,7 @@
             <ProfileTotpCard />
             <ProfilePasskeyCard :enabled="passkeyEnabled" />
           </section>
-          <OpenEnterprise v-if="activeTab === 'enterprise' && !hasQuota" :key="user?.id" :company="companyName" />
+          <OpenEnterprise v-if="activeTab === 'enterprise' && showEnterpriseTab" :key="user?.id" :company="companyName" />
           <ProfileBalanceNotifyCard v-if="user && balanceLowNotifyEnabled" v-show="activeTab === 'notify'" :enabled="user.balance_notify_enabled ?? false" :threshold="user.balance_notify_threshold" :extra-emails="user.balance_notify_extra_emails ?? []" :system-default-threshold="hasQuota ? 0 : user.enterprise_id && !systemDefaultThreshold ? 10 : systemDefaultThreshold" :user-email="user.email" />
         </ProfileInfoCard>
       </div>
@@ -55,6 +55,7 @@ import ProfileTotpCard from '@/components/user/profile/ProfileTotpCard.vue'
 import ProfilePasskeyCard from '@/components/user/profile/ProfilePasskeyCard.vue'
 import { isWeChatWebOAuthEnabled } from '@/api/auth'
 import { useAppStore } from '@/stores/app'
+import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { useAuthStore } from '@/stores/auth'
 
 const { t } = useI18n()
@@ -96,9 +97,11 @@ const oidcOAuthProviderName = ref('OIDC')
 const passkeyEnabled = ref(false)
 
 const hasQuota = computed(() => user.value?.enterprise_role === 'admin' || user.value?.enterprise_role === 'member')
+const showEnterpriseTab = computed(() => user.value?.enterprise_role === 'owner' ||
+  (!hasQuota.value && resolveFeatureFlag(appStore.cachedPublicSettings, FeatureFlags.enterpriseOpening)))
 const tabList = computed(() => profileTabs.filter(tab => {
   if (isPartner.value) return tab === 'account' || tab === 'security'
-  if (tab === 'enterprise') return !hasQuota.value
+  if (tab === 'enterprise') return showEnterpriseTab.value
   if (hasQuota.value && ['checkin', 'recharge'].includes(tab)) return false
   return tab !== 'notify' || balanceLowNotifyEnabled.value
 }))

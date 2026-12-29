@@ -27,7 +27,10 @@ vi.mock('@/stores/auth', () => ({
   useAuthStore: () => reactiveAuth
 }))
 
-const { profileSettings } = vi.hoisted(() => ({ profileSettings: { partner_customer: false } }))
+const profileSettings = reactive({
+  partner_customer: false,
+  enterprise_opening_enabled: undefined as boolean | undefined
+})
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     cachedPublicSettings: profileSettings,
@@ -60,6 +63,7 @@ enableAutoUnmount(afterEach)
 describe('ProfileView', () => {
   beforeEach(() => {
     profileSettings.partner_customer = false
+    profileSettings.enterprise_opening_enabled = undefined
     route.query = {}
     replace.mockReset().mockImplementation(({query}) => { route.query = query; return Promise.resolve() })
     getCheckin.mockReset().mockResolvedValue({enabled:false})
@@ -96,7 +100,28 @@ describe('ProfileView', () => {
     })
   })
 
+  it('shows enterprise opening only when enabled, including direct profile links', async () => {
+    route.query = { tab: 'enterprise' }
+    const wrapper = mount(ProfileView, { global: { stubs: { ...shellStubs, OpenEnterprise: true } } })
+    await flushPromises()
+    const hasTab = () => wrapper.findAll('[role=tab]').some(tab => tab.text() === 'enterprise.account')
+    expect(hasTab()).toBe(false)
+    expect(wrapper.find('open-enterprise-stub').exists()).toBe(false)
+
+    profileSettings.enterprise_opening_enabled = true
+    await flushPromises()
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('enterprise.account')
+    expect(wrapper.find('open-enterprise-stub').exists()).toBe(true)
+
+    profileSettings.enterprise_opening_enabled = false
+    await flushPromises()
+    expect(hasTab()).toBe(false)
+    expect(wrapper.find('open-enterprise-stub').exists()).toBe(false)
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
+  })
+
   it('keeps the enterprise tab for the owner to switch back', async () => {
+    profileSettings.enterprise_opening_enabled = false
     reactiveAuth.user = { ...reactiveAuth.user, enterprise_id: 1, enterprise_role: 'owner' }
     route.query = { tab: 'enterprise' }
     const wrapper = mount(ProfileView, { global: { stubs: shellStubs } })
@@ -108,10 +133,12 @@ describe('ProfileView', () => {
   })
 
   it.each(['admin', 'member'])('redirects %s from old tabs without fetching check-in or recharge data', async role => {
+    profileSettings.enterprise_opening_enabled = true
     reactiveAuth.user = { ...reactiveAuth.user, enterprise_id: 2, enterprise_role: role }
     route.query = { tab: 'recharge' }
     const wrapper = mount(ProfileView, { global: { stubs: shellStubs } })
     await flushPromises()
+    expect(wrapper.text()).not.toContain('enterprise.account')
     expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
     expect(wrapper.text()).not.toContain('profile.redesign.recharge')
     await wrapper.get('[role=tab]:last-child').trigger('click')

@@ -544,6 +544,7 @@ export interface SystemSettings {
   affiliate_rebate_per_invitee_cap: number;
   affiliate_admin_recharge_enabled: boolean;
   default_concurrency: number;
+  enterprise_opening_enabled: boolean;
   enterprise_concurrency: number;
   enterprise_member_concurrency: number;
   enterprise_member_daily_limit: number;
@@ -982,6 +983,7 @@ export interface UpdateSettingsRequest {
   affiliate_rebate_per_invitee_cap?: number;
   affiliate_admin_recharge_enabled?: boolean;
   default_concurrency?: number;
+  enterprise_opening_enabled?: boolean;
   enterprise_concurrency?: number;
   enterprise_member_concurrency?: number;
   enterprise_member_daily_limit?: number;

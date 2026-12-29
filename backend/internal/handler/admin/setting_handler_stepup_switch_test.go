@@ -110,6 +110,36 @@ func TestUpdateSettingsDisableStepUpRejectsAdminAPIKey(t *testing.T) {
 	require.Equal(t, "true", repo.values[service.SettingKeyStepUpEnabled])
 }
 
+func TestUpdateSettingsEnterpriseOpening(t *testing.T) {
+	const key = service.SettingKeyEnterpriseOpeningEnabled
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeyPartnerPolicy: `{"enabled":true,"min_days":15,"min_recharge":100}`,
+	})
+	for _, step := range []struct {
+		body map[string]any
+		want bool
+	}{
+		{map[string]any{"site_name": "Example"}, false},
+		{map[string]any{key: true}, true},
+		{map[string]any{"site_name": "Renamed"}, true},
+		{map[string]any{key: nil}, true},
+		{map[string]any{key: false}, false},
+	} {
+		resp := doUpdateSettings(t, h, step.body, nil)
+		require.Equal(t, http.StatusOK, resp.Code)
+		value := gjson.Get(resp.Body.String(), "data."+key)
+		require.True(t, value.Exists())
+		require.Equal(t, step.want, value.Bool())
+		require.True(t, service.ParsePartnerPolicy(repo.values[service.SettingKeyPartnerPolicy]).Enabled)
+		public, err := h.settingService.GetPublicSettings(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, step.want, public.EnterpriseOpeningEnabled)
+		injected, err := h.settingService.GetPublicSettingsForInjection(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, step.want, injected.(*service.PublicSettingsInjectionPayload).EnterpriseOpeningEnabled)
+	}
+}
+
 func TestUpdateSettingsEnterpriseBilling(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
 	resp := doUpdateSettings(t, h, map[string]any{"site_name": "Example"}, nil)

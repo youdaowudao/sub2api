@@ -327,6 +327,7 @@ func (s *SettingService) readPublicSettings(ctx context.Context, sites *PartnerS
 		SettingKeyAPIBaseURL,
 		SettingKeyContactInfo,
 		SettingKeySiteBrand,
+		SettingKeyEnterpriseOpeningEnabled,
 		SettingKeyPartnerPolicy,
 		SettingKeyDocURL,
 		SettingKeyHomeContent,
@@ -508,6 +509,7 @@ func (s *SettingService) readPublicSettings(ctx context.Context, sites *PartnerS
 		ContactInfo:                         settings[SettingKeyContactInfo],
 		SiteBrand:                           parseSiteBrand(settings[SettingKeySiteBrand]),
 
+		EnterpriseOpeningEnabled:    settings[SettingKeyEnterpriseOpeningEnabled] == "true",
 		PartnerEnabled:              partnerPolicy.Enabled,
 		HelperScript:                partnerPolicy.Tools.ScriptURL(),
 		CodexScripts:                codexScripts,
@@ -785,6 +787,7 @@ type PublicSettingsInjectionPayload struct {
 	ToolSiteID                          string                   `json:"tool_site_id,omitempty"`
 	PartnerCustomer                     bool                     `json:"partner_customer"`
 	PartnerPreviewOnly                  bool                     `json:"partner_preview_only"`
+	EnterpriseOpeningEnabled            bool                     `json:"enterprise_opening_enabled"`
 	PartnerEnabled                      bool                     `json:"partner_enabled"`
 	DocURL                              string                   `json:"doc_url"`
 	HomeContent                         string                   `json:"home_content"`
@@ -895,6 +898,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		PartnerPreviewOnly:                  settings.PartnerPreviewOnly,
 		HelperScript:                        settings.HelperScript,
 		CodexScripts:                        settings.CodexScripts,
+		EnterpriseOpeningEnabled:            settings.EnterpriseOpeningEnabled,
 		PartnerEnabled:                      settings.PartnerEnabled,
 		DocURL:                              settings.DocURL,
 		HomeContent:                         settings.HomeContent,

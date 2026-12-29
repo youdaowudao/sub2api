@@ -279,6 +279,7 @@ export interface PublicSettings {
   tool_site_id?: string
   partner_customer?: boolean
   partner_preview_only?: boolean
+  enterprise_opening_enabled?: boolean
   partner_enabled?: boolean
   site_brand?: SiteBrand | null
   captcha_scene_policy?: import('@/utils/captchaScenes').CaptchaScenePolicy

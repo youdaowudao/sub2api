@@ -427,6 +427,7 @@ const (
 
 	// 默认配置
 	SettingKeyDefaultConcurrency              = "default_concurrency" // 新用户默认并发量
+	SettingKeyEnterpriseOpeningEnabled        = "enterprise_opening_enabled"
 	SettingKeyEnterpriseConcurrency           = "enterprise_concurrency"
 	SettingKeyEnterpriseMemberConcurrency     = "enterprise_member_concurrency"
 	SettingKeyEnterpriseMemberDailyLimit      = "enterprise_member_daily_limit"

@@ -81,6 +81,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		ToolSiteID:                          settings.ToolSiteID,
 		PartnerCustomer:                     settings.PartnerCustomer,
 		PartnerPreviewOnly:                  settings.PartnerPreviewOnly,
+		EnterpriseOpeningEnabled:            settings.EnterpriseOpeningEnabled,
 		PartnerEnabled:                      settings.PartnerEnabled,
 		DocURL:                              settings.DocURL,
 		HomeContent:                         settings.HomeContent,

@@ -488,6 +488,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 
 	// 默认配置
 	updates[SettingKeyDefaultConcurrency] = strconv.Itoa(settings.DefaultConcurrency)
+	updates[SettingKeyEnterpriseOpeningEnabled] = strconv.FormatBool(settings.EnterpriseOpeningEnabled)
 	updates[SettingKeyEnterpriseConcurrency] = strconv.Itoa(settings.EnterpriseConcurrency)
 	updates[SettingKeyEnterpriseMemberConcurrency] = strconv.Itoa(settings.EnterpriseMemberConcurrency)
 	if !validEnterpriseAmount(settings.EnterpriseMemberDailyLimit) || !validEnterpriseAmount(settings.EnterpriseMemberTotalLimit) {

@@ -189,6 +189,7 @@ type SystemSettings struct {
 	CustomEndpoints             string // JSON array of custom endpoints
 
 	DefaultConcurrency              int
+	EnterpriseOpeningEnabled        bool
 	EnterpriseConcurrency           int
 	EnterpriseMemberConcurrency     int
 	EnterpriseMemberDailyLimit      float64
@@ -411,6 +412,7 @@ type PublicSettings struct {
 	ToolSiteID                          string
 	PartnerCustomer                     bool
 	PartnerPreviewOnly                  bool
+	EnterpriseOpeningEnabled            bool
 	PartnerEnabled                      bool
 	DocURL                              string
 	HomeContent                         string

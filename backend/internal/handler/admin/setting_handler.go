@@ -288,6 +288,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(settings.CustomMenuItems),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(settings.CustomEndpoints),
 		DefaultConcurrency:                                     settings.DefaultConcurrency,
+		EnterpriseOpeningEnabled:                               settings.EnterpriseOpeningEnabled,
 		EnterpriseConcurrency:                                  settings.EnterpriseConcurrency,
 		EnterpriseMemberConcurrency:                            settings.EnterpriseMemberConcurrency,
 		EnterpriseMemberDailyLimit:                             settings.EnterpriseMemberDailyLimit,

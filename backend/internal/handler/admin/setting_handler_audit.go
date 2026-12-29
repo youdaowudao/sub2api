@@ -387,6 +387,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.QuickImportTextModelID != after.QuickImportTextModelID {
 		changed = append(changed, service.SettingKeyQuickImportTextModelID)
 	}
+	if before.EnterpriseOpeningEnabled != after.EnterpriseOpeningEnabled {
+		changed = append(changed, "enterprise_opening_enabled")
+	}
 	if before.EnterpriseConcurrency != after.EnterpriseConcurrency {
 		changed = append(changed, "enterprise_concurrency")
 	}

@@ -82,6 +82,8 @@ export default {
   checkin: '签到',
   gift: '首次绑定赠送',
   refund: '退款',
+  openingEnabled: '显示企业开通入口',
+  openingHint: '关闭后，个人资料隐藏企业开通入口。已开通的企业仍可正常使用、管理和切回个人。',
   newDefaults: '仅对新开通的企业生效，已开通的企业可在用户管理中单独调整。',
   showEnterprise: '向企业用户显示',
   showPartner: '向分站用户显示',

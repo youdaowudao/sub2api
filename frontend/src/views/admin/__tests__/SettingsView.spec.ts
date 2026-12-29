@@ -1136,6 +1136,39 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("keeps enterprise opening and partner sites independent in the same tab", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    document.body.appendChild(wrapper.element);
+    const opening = wrapper.get<HTMLInputElement>('[aria-labelledby="enterprise-opening-label"]');
+    const partner = wrapper.get<HTMLInputElement>('[aria-labelledby="partner-enable-label"]');
+    expect(opening.isVisible()).toBe(false);
+    expect(partner.isVisible()).toBe(false);
+
+    await wrapper.get("#settings-tab-enterprise").trigger("click");
+    await flushPromises();
+    expect(opening.isVisible()).toBe(true);
+    expect(partner.isVisible()).toBe(true);
+    expect(opening.element.checked).toBe(false);
+    expect(partner.element.checked).toBe(false);
+
+    await opening.setValue(true);
+    await wrapper.get("#partner-enable-label").trigger("click");
+    expect(partner.element.checked).toBe(true);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toMatchObject({
+      enterprise_opening_enabled: true, partner_policy: { enabled: true },
+    });
+    await opening.setValue(false);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.lastCall?.[0]).toMatchObject({
+      enterprise_opening_enabled: false, partner_policy: { enabled: true },
+    });
+    wrapper.unmount();
+  });
+
   it("saves a platform offer override without losing choices for absent groups", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,
@@ -1146,6 +1179,7 @@ describe("admin SettingsView payment visible method controls", () => {
     ]);
     const wrapper = mountView();
     await flushPromises();
+    await wrapper.get("#settings-tab-enterprise").trigger("click");
     const selector = wrapper.get('[data-test="partner-offer-48"]');
     await selector.setValue("disabled");
     await wrapper.get("form").trigger("submit");

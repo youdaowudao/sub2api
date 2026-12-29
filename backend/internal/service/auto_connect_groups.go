@@ -183,9 +183,11 @@ func cachedSettingOmissions(omitted OmittedSettingKeys) int {
 	if _, skip := omitted[SettingKeyOpenAIResponsesHistoryFailoverEnabled]; skip {
 		count--
 	}
-	// Shop selection is read through public settings, including on CSP refresh.
-	if _, skip := omitted[SettingKeyRedeemShops]; skip {
-		count--
+	// These keys are read through public settings, outside the runtime caches.
+	for _, key := range []string{SettingKeyRedeemShops, SettingKeyEnterpriseOpeningEnabled} {
+		if _, skip := omitted[key]; skip {
+			count--
+		}
 	}
 	for _, key := range assistantGroupKeys {
 		if _, skip := omitted[key]; skip {

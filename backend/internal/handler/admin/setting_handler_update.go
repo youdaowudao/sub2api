@@ -187,6 +187,7 @@ type UpdateSettingsRequest struct {
 
 	// 默认配置
 	DefaultConcurrency                        int                               `json:"default_concurrency"`
+	EnterpriseOpeningEnabled                  bool                              `json:"enterprise_opening_enabled"`
 	EnterpriseConcurrency                     *int                              `json:"enterprise_concurrency"`
 	EnterpriseMemberConcurrency               *int                              `json:"enterprise_member_concurrency"`
 	EnterpriseMemberDailyLimit                *float64                          `json:"enterprise_member_daily_limit"`
@@ -568,6 +569,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if string(sentFields[service.SettingKeyQuickImportTextModelID]) == "null" {
 		delete(sentFields, service.SettingKeyQuickImportTextModelID)
 	}
+	if string(sentFields[service.SettingKeyEnterpriseOpeningEnabled]) == "null" {
+		delete(sentFields, service.SettingKeyEnterpriseOpeningEnabled)
+	}
 	omitted := omittedSettingKeys(sentFields)
 	if req.GeminiImageResponseReadMaxMiB == nil {
 		omitted[service.SettingKeyGeminiImageResponseReadMaxMiB] = struct{}{}
@@ -704,8 +708,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
-	// totp_enabled 是值类型。省略时持久化层会跳过该键，审计也应使用原值，
-	// 避免将未提交的零值误报为关闭 TOTP。
+	// 值类型开关省略时持久化层会跳过该键，审计也应使用原值，
+	// 避免将未提交的零值误报为关闭。
+	if _, keep := omitted[service.SettingKeyEnterpriseOpeningEnabled]; keep {
+		req.EnterpriseOpeningEnabled = previousSettings.EnterpriseOpeningEnabled
+	}
 	if _, keep := omitted[service.SettingKeyTotpEnabled]; keep {
 		req.TotpEnabled = previousSettings.TotpEnabled
 	}
@@ -1948,6 +1955,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CustomMenuItems:                        customMenuJSON,
 		CustomEndpoints:                        customEndpointsJSON,
 		DefaultConcurrency:                     req.DefaultConcurrency,
+		EnterpriseOpeningEnabled:               req.EnterpriseOpeningEnabled,
 		EnterpriseConcurrency:                  companyLimit,
 		EnterpriseMemberConcurrency:            memberLimit,
 		EnterpriseMemberDailyLimit:             memberDaily,
@@ -2698,6 +2706,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(updatedSettings.CustomEndpoints),
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,
+		EnterpriseOpeningEnabled:                               updatedSettings.EnterpriseOpeningEnabled,
 		EnterpriseConcurrency:                                  updatedSettings.EnterpriseConcurrency,
 		EnterpriseMemberConcurrency:                            updatedSettings.EnterpriseMemberConcurrency,
 		EnterpriseMemberDailyLimit:                             updatedSettings.EnterpriseMemberDailyLimit,
