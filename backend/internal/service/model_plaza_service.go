@@ -120,7 +120,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 // reuses the same visit's loaded user multipliers.
 func (s *ModelPlazaService) ListGroupsForViewer(
 	ctx context.Context,
-	visible func(groupID int64, exclusive bool) bool,
+	visible func(group *Group) bool,
 	userRates map[int64]float64,
 ) ([]PlazaGroup, error) {
 	channels, err := s.channelRepo.ListAll(ctx)
@@ -140,7 +140,7 @@ func (s *ModelPlazaService) ListGroupsForViewer(
 	videoGroups := make(map[int64]string)
 	for i := range groups {
 		g := &groups[i]
-		if (visible == nil || visible(g.ID, g.IsExclusive)) && s.videoGateway.VideoCatalogEnabled(g) {
+		if (visible == nil || visible(g)) && s.videoGateway.VideoCatalogEnabled(g) {
 			videoGroups[g.ID] = PlatformOpenAI
 		}
 	}
@@ -167,7 +167,7 @@ func (s *ModelPlazaService) ListGroupsForViewer(
 	order := make([]int64, 0, len(groups))
 	for i := range groups {
 		g := &groups[i]
-		if visible != nil && !visible(g.ID, g.IsExclusive) {
+		if visible != nil && !visible(g) {
 			continue
 		}
 		byGroup[g.ID] = &PlazaGroup{

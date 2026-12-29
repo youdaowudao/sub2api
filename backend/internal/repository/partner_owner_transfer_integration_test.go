@@ -4,8 +4,10 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -89,6 +91,17 @@ func TestPartnerOwnerTransfer(t *testing.T) {
 	require.NoError(t, settings.Set(ctx, key, `{"enabled":false}`))
 	require.True(t, check(60, 0).Enabled)
 
+	// The same account can operate a site and a company. This transfer now
+	// debits the company wallet and must appear in its finance statement.
+	repo := newUserRepositoryWithSQL(client, integrationDB)
+	require.NoError(t, owner.SetPassword("fixture-password"))
+	exec("UPDATE users SET password_hash=$1 WHERE id=$2", owner.PasswordHash, owner.ID)
+	_, err = repo.OpenEnterprise(ctx, owner.ID, "Test company", "fixture-password", "")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		exec("UPDATE users SET enterprise_id=NULL,enterprise_role=NULL WHERE id=$1", owner.ID)
+		exec("DELETE FROM enterprises WHERE owner_id=$1", owner.ID)
+	})
 	type reply struct {
 		receipt *service.PartnerOwnerTransfer
 		err     error
@@ -134,6 +147,19 @@ func TestPartnerOwnerTransfer(t *testing.T) {
 	require.Len(t, entries, 2)
 	require.Equal(t, first.EntryID, entries[1].ID)
 	require.Equal(t, first.Amount, entries[1].After)
+	data, err := repo.EnterpriseFinance(ctx, service.EnterpriseIdentity{UserID: owner.ID, CompanyID: owner.ID, Role: service.EnterpriseOwner},
+		service.EnterpriseReportFilter{Start: time.Now().Add(-time.Hour), Cutoff: time.Now().Add(time.Hour), Page: 1, Size: 10})
+	require.NoError(t, err)
+	var ledger struct {
+		Items []struct {
+			Kind   string
+			Amount float64
+		}
+	}
+	require.NoError(t, json.Unmarshal(data, &ledger))
+	require.Len(t, ledger.Items, 1)
+	require.Equal(t, "siteTransfer", ledger.Items[0].Kind)
+	require.InDelta(t, -first.Amount, ledger.Items[0].Amount, 1e-9)
 	require.Equal(t, first.Personal, check(0, 0).Personal)
 	totalRecharge, err := codes.SumPositiveBalanceByUser(ctx, owner.ID)
 	require.NoError(t, err)

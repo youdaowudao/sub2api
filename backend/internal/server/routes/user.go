@@ -24,6 +24,13 @@ func RegisterUserRoutes(
 	authenticated.Use(panelRateLimiter.Global())
 	// 用户管理面变更类操作入审计（含 TOTP 启用/禁用、step-up 验证、密码修改等安全事件）
 	authenticated.Use(gin.HandlerFunc(auditLog))
+	registerEnterpriseRoutes(authenticated, h.User)
+	authenticated.POST("/enterprise/open", h.Auth.SwitchEnterprise(false))
+	authenticated.POST("/enterprise/personal", h.Auth.SwitchEnterprise(true))
+	authenticated.POST("/enterprise/verification", h.Auth.EnterpriseVerification)
+	authenticated.PUT("/enterprise/verification", h.Auth.EnterpriseVerification)
+	authenticated.POST("/enterprise/transfer", h.Auth.EnterpriseTransfer)
+	authenticated.PUT("/enterprise/transfer", h.Auth.EnterpriseTransfer)
 	{
 		// 用户接口
 		user := authenticated.Group("/user")
@@ -76,18 +83,18 @@ func RegisterUserRoutes(
 			}
 			user.PUT("/password", h.User.ChangePassword)
 			user.PUT("", h.User.UpdateProfile)
-			user.GET("/aff", h.User.GetAffiliate)
-			user.GET("/aff/rate", h.User.GetAffiliateRebateRate)
-			user.POST("/aff/transfer", h.User.TransferAffiliateQuota)
+			user.GET("/aff", personalFeatures, h.User.GetAffiliate)
+			user.GET("/aff/rate", personalFeatures, h.User.GetAffiliateRebateRate)
+			user.POST("/aff/transfer", personalFeatures, h.User.TransferAffiliateQuota)
 			user.POST("/account-bindings/email/send-code", h.User.SendEmailBindingCode)
-			user.POST("/account-bindings/email", h.User.BindEmailIdentity)
+			user.POST("/account-bindings/email", h.Auth.BindEmailIdentityWithVerification(h.User))
 			user.DELETE("/account-bindings/:provider", h.User.UnbindIdentity)
 			user.POST("/auth-identities/bind/start", h.User.StartIdentityBinding)
 			user.GET("/api-keys/:id/usage/daily", panelRateLimiter.Heavy(), h.Usage.GetMyAPIKeyDailyUsage)
 			user.GET("/platform-quotas", h.User.GetMyPlatformQuotas)
 
 			// 通知邮箱管理
-			notifyEmail := user.Group("/notify-email")
+			notifyEmail := user.Group("/notify-email", walletFeatures)
 			{
 				notifyEmail.POST("/send-code", h.User.SendNotifyEmailCode)
 				notifyEmail.POST("/verify", h.User.VerifyNotifyEmail)
@@ -170,11 +177,11 @@ func RegisterUserRoutes(
 		redeem := authenticated.Group("/redeem")
 		{
 			redeem.POST("", h.Redeem.Redeem)
-			redeem.GET("/history", h.Redeem.GetHistory)
+			redeem.GET("/history", walletFeatures, h.Redeem.GetHistory)
 		}
 
 		// 用户订阅
-		subscriptions := authenticated.Group("/subscriptions")
+		subscriptions := authenticated.Group("/subscriptions", personalFeatures)
 		{
 			subscriptions.GET("", h.Subscription.List)
 			subscriptions.GET("/active", h.Subscription.GetActive)
@@ -205,7 +212,7 @@ func RegisterUserRoutes(
 }
 
 func registerCheckinUserRoutes(user *gin.RouterGroup, h *handler.CheckinHandler) {
-	checkin := user.Group("/checkin")
+	checkin := user.Group("/checkin", walletFeatures)
 	checkin.GET("", h.GetState)
 	checkin.GET("/records", h.ListMonth)
 	checkin.POST("", h.Submit)

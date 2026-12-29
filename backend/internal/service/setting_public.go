@@ -395,6 +395,9 @@ func (s *SettingService) readPublicSettings(ctx context.Context, sites *PartnerS
 
 	settings, err := s.settingRepo.GetMultiple(ctx, keys)
 	if err != nil {
+		if sites != nil {
+			sites.ToolDirectory.markRefreshFailed()
+		}
 		return nil, fmt.Errorf("get public settings: %w", err)
 	}
 
@@ -450,6 +453,7 @@ func (s *SettingService) readPublicSettings(ctx context.Context, sites *PartnerS
 	policy, policyInvalid := captchaScenePolicyFromSettings(settings)
 	if sites != nil {
 		if err := sites.loadInitial(ctx, settings); err != nil {
+			sites.ToolDirectory.markRefreshFailed()
 			return nil, err
 		}
 	}

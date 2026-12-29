@@ -14,6 +14,7 @@ import (
 
 var ErrUsageBillingRequestIDRequired = errors.New("usage billing request_id is required")
 var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerprint conflict")
+var ErrBatchImageCommitUncertain = errors.New("batch image billing commit outcome is unknown")
 
 // PartnerBilling is captured before forwarding, alongside the customer amount.
 // Main-site commands keep it nil and preserve their existing dedup fingerprints.
@@ -30,7 +31,10 @@ type UsageBillingCommand struct {
 	RequestFingerprint string
 	RequestPayloadHash string
 
-	UserID              int64
+	UserID int64
+	// PayerID selects the wallet, not the requester in the dedup fingerprint.
+	// Zero keeps the existing personal and owner billing paths.
+	PayerID             int64
 	AccountID           int64
 	SubscriptionID      *int64
 	AccountType         string
@@ -55,6 +59,13 @@ type UsageBillingCommand struct {
 	// 只用于选择账号配额累加语句，不参与幂等指纹；实际累加哪些维度以数据库中的账号配置为准。
 	AccountQuotaHasDailyLimit  bool
 	AccountQuotaHasWeeklyLimit bool
+}
+
+func (c *UsageBillingCommand) BalancePayerID() int64 {
+	if c.PayerID > 0 {
+		return c.PayerID
+	}
+	return c.UserID
 }
 
 func (c *UsageBillingCommand) Normalize() {
@@ -179,11 +190,13 @@ type AccountQuotaState struct {
 }
 
 type UsageBillingApplyResult struct {
-	Applied              bool
-	APIKeyQuotaExhausted bool
-	NewBalance           *float64           // post-deduction balance (nil = no balance deduction)
-	BalanceOverdrafted   bool               // true when the sufficient-balance guard missed and debt was still recorded
-	QuotaState           *AccountQuotaState // post-increment quota state (nil = no quota increment)
+	EnterpriseAlert          *EnterpriseChargeAlert
+	Applied                  bool
+	EnterpriseQuotaExhausted bool
+	APIKeyQuotaExhausted     bool
+	NewBalance               *float64           // post-deduction balance (nil = no balance deduction)
+	BalanceOverdrafted       bool               // true when the sufficient-balance guard missed and debt was still recorded
+	QuotaState               *AccountQuotaState // post-increment quota state (nil = no quota increment)
 }
 
 // BatchImageBalanceHoldCommand describes an idempotent balance hold operation.
@@ -194,9 +207,26 @@ type BatchImageBalanceHoldCommand struct {
 	RequestFingerprint string
 	RequestPayloadHash string
 	UserID             int64
+	PayerID            int64
 	BatchID            string
 	HoldAmount         float64
 	ActualAmount       float64
+	// These operations share the transaction with the corresponding wallet change.
+	CreateJob *CreateBatchImageJobParams
+	SettleJob *MarkBatchImageJobSettledParams
+	EndJob    *BatchImageTerminalTransition
+	Usage     *UsageLog
+}
+
+func (c *BatchImageBalanceHoldCommand) BalancePayerID() int64 {
+	if c.PayerID > 0 {
+		return c.PayerID
+	}
+	return c.UserID
+}
+
+func (c *BatchImageBalanceHoldCommand) IsEnterpriseMember() bool {
+	return c.PayerID > 0 && c.PayerID != c.UserID
 }
 
 func (c *BatchImageBalanceHoldCommand) Normalize() {
@@ -233,9 +263,12 @@ func buildBatchImageBalanceHoldFingerprint(c *BatchImageBalanceHoldCommand) stri
 }
 
 type BatchImageBalanceHoldResult struct {
-	Applied       bool
-	NewBalance    *float64
-	FrozenBalance *float64
+	EnterpriseAlert *EnterpriseChargeAlert
+	Applied         bool
+	NewBalance      *float64
+	FrozenBalance   *float64
+	Job             *BatchImageJob
+	QuotaExceeded   bool
 }
 
 type UsageBillingRepository interface {

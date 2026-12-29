@@ -113,7 +113,9 @@ func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID
 		}
 
 		res, err := txClient.ExecContext(txCtx,
-			"UPDATE user_affiliates SET inviter_id = $1, updated_at = NOW() WHERE user_id = $2 AND inviter_id IS NULL",
+			`UPDATE user_affiliates SET inviter_id = $1, updated_at = NOW() WHERE user_id = $2 AND inviter_id IS NULL
+			 AND EXISTS (SELECT 1 FROM users WHERE id=$1 AND enterprise_id IS NULL AND deleted_at IS NULL)
+			 AND EXISTS (SELECT 1 FROM users WHERE id=$2 AND enterprise_id IS NULL AND deleted_at IS NULL)`,
 			inviterID, userID,
 		)
 		if err != nil {
@@ -154,7 +156,20 @@ func (r *affiliateRepository) AccrueQuota(ctx context.Context, inviterID, invite
 		} else {
 			updateSQL = "UPDATE user_affiliates SET aff_quota = aff_quota + $1, aff_history_quota = aff_history_quota + $1, updated_at = NOW() WHERE user_id = $2"
 		}
-		res, err := txClient.ExecContext(txCtx, updateSQL, amount, inviterID)
+		updateSQL += ` AND EXISTS (SELECT 1 FROM users WHERE id=$3 AND enterprise_id IS NULL)
+		 AND EXISTS (SELECT 1 FROM users WHERE id=$2 AND enterprise_id IS NULL)`
+		args := []any{amount, inviterID, inviteeUserID}
+		if sourceOrderID != nil {
+			// A retry may run after the account has switched back to personal.
+			// The original credit, not the retry, determines eligibility.
+			updateSQL += ` AND NOT EXISTS (
+			 SELECT 1 FROM enterprises e JOIN payment_orders o ON o.user_id=e.owner_id
+			 JOIN redeem_codes r ON r.code=o.recharge_code AND r.used_by=o.user_id
+			 WHERE e.owner_id=$3 AND o.id=$4 AND r.used_at>=e.created_at AND NOT e.personal_periods @> r.used_at
+			)`
+			args = append(args, *sourceOrderID)
+		}
+		res, err := txClient.ExecContext(txCtx, updateSQL, args...)
 		if err != nil {
 			return err
 		}
@@ -313,7 +328,7 @@ FROM cleared`, userID)
 		}
 
 		affected, err := txClient.User.Update().
-			Where(user.IDEQ(userID)).
+			Where(user.IDEQ(userID), user.DeletedAtIsNil()).
 			AddBalance(transferred).
 			AddTotalRecharged(transferred).
 			Save(txCtx)
@@ -984,6 +999,7 @@ ON CONFLICT (user_id) DO NOTHING`, userID, code)
 func queryAffiliateByUserID(ctx context.Context, client affiliateQueryExecer, userID int64) (*service.AffiliateSummary, error) {
 	rows, err := client.QueryContext(ctx, `
 SELECT user_id,
+       EXISTS(SELECT 1 FROM users WHERE id=$1 AND enterprise_id IS NOT NULL),
        aff_code,
        aff_code_custom,
        aff_rebate_rate_percent,
@@ -1012,6 +1028,7 @@ WHERE user_id = $1`, userID)
 	var rebateRate sql.NullFloat64
 	if err := rows.Scan(
 		&out.UserID,
+		&out.Enterprise,
 		&out.AffCode,
 		&out.AffCodeCustom,
 		&rebateRate,
@@ -1038,6 +1055,7 @@ WHERE user_id = $1`, userID)
 func queryAffiliateByCode(ctx context.Context, client affiliateQueryExecer, code string) (*service.AffiliateSummary, error) {
 	rows, err := client.QueryContext(ctx, `
 SELECT user_id,
+       EXISTS(SELECT 1 FROM users WHERE id=user_affiliates.user_id AND enterprise_id IS NOT NULL),
        aff_code,
        aff_code_custom,
        aff_rebate_rate_percent,
@@ -1068,6 +1086,7 @@ LIMIT 1`, strings.ToUpper(strings.TrimSpace(code)))
 	var rebateRate sql.NullFloat64
 	if err := rows.Scan(
 		&out.UserID,
+		&out.Enterprise,
 		&out.AffCode,
 		&out.AffCodeCustom,
 		&rebateRate,

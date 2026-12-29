@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -331,11 +332,24 @@ func (s *SettingService) loadStartupSettings(ctx context.Context, includeVideo b
 
 	keys := []string{SettingKeyAPIKeyACLTrustForwardedIP, SettingKeyForwardedClientIPHeaders, settingKeyForwardedClientIPModeV2}
 	if includeVideo {
-		keys = append(keys, videoSuccessSettingKey)
+		keys = append(keys, videoSuccessSettingKey, SettingKeyBalanceLowNotifyThreshold)
 	}
 	values, err := s.settingRepo.GetMultiple(ctx, keys)
 	if includeVideo {
 		s.loadVideoSuccessSource(values[videoSuccessSettingKey], err != nil)
+		if err == nil {
+			threshold, _ := strconv.ParseFloat(values[SettingKeyBalanceLowNotifyThreshold], 64)
+			// A pending media settlement can run before the first gateway request.
+			// Seed only the threshold, without extending the lifetime of other settings.
+			gatewayForwardingPublishMu.Lock()
+			next := &cachedGatewayForwardingSettings{}
+			if cached, ok := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings); ok && cached != nil {
+				*next = *cached
+			}
+			next.enterpriseThreshold = threshold
+			gatewayForwardingCache.Store(next)
+			gatewayForwardingPublishMu.Unlock()
+		}
 	}
 	if err != nil {
 		s.cfg.SetForwardedClientIPSettings(false, nil)

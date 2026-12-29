@@ -15,6 +15,7 @@ import type {
   NotifyEmailEntry,
 } from "@/types";
 import type { RechargeBonusTier } from "@/utils/rechargeBonus";
+import type { EnterpriseBillingRates } from "@/types/payment";
 
 export interface DefaultSubscriptionSetting {
   group_id: number;
@@ -543,6 +544,13 @@ export interface SystemSettings {
   affiliate_rebate_per_invitee_cap: number;
   affiliate_admin_recharge_enabled: boolean;
   default_concurrency: number;
+  enterprise_concurrency: number;
+  enterprise_member_concurrency: number;
+  enterprise_member_daily_limit: number;
+  enterprise_member_total_limit: number;
+  enterprise_transfer_personal_limit: number;
+  enterprise_transfer_company_limit: number;
+  enterprise_billing: EnterpriseBillingRates;
   default_user_rpm_limit: number;
   default_subscriptions: DefaultSubscriptionSetting[];
   auth_source_default_email_balance?: number;
@@ -974,6 +982,13 @@ export interface UpdateSettingsRequest {
   affiliate_rebate_per_invitee_cap?: number;
   affiliate_admin_recharge_enabled?: boolean;
   default_concurrency?: number;
+  enterprise_concurrency?: number;
+  enterprise_member_concurrency?: number;
+  enterprise_member_daily_limit?: number;
+  enterprise_member_total_limit?: number;
+  enterprise_transfer_personal_limit?: number;
+  enterprise_transfer_company_limit?: number;
+  enterprise_billing?: EnterpriseBillingRates;
   default_user_rpm_limit?: number;
   default_subscriptions?: DefaultSubscriptionSetting[];
   auth_source_default_email_balance?: number;

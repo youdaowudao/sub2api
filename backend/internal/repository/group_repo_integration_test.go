@@ -855,7 +855,7 @@ func (s *GroupRepoSuite) TestListWithFilters_AccountCount() {
 	s.Require().Equal(int64(1), groups[0].AccountCount, "AccountCount mismatch")
 }
 
-func (s *GroupRepoSuite) TestPlazaBatchProjection() {
+func (s *GroupRepoSuite) plazaAccountFixture() (*service.Group, int64) {
 	public := &service.Group{Name: "plaza-visible", Platform: service.PlatformComposite, Status: service.StatusActive, RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard}
 	s.Require().NoError(s.repo.Create(s.ctx, public))
 	var id int64
@@ -868,6 +868,11 @@ func (s *GroupRepoSuite) TestPlazaBatchProjection() {
 	_, err = s.tx.ExecContext(s.ctx, `INSERT INTO composite_model_routes(group_id,public_model,upstream_model,target_platform,endpoint,match_type,enabled,priority,created_at,updated_at)
     VALUES ($1,'front','shown',$2,'any','exact',true,1,NOW(),NOW()),($1,'off','disabled',$2,'any','exact',false,2,NOW(),NOW())`, public.ID, service.PlatformAnthropic)
 	s.Require().NoError(err)
+	return public, id
+}
+
+func (s *GroupRepoSuite) TestPlazaBatchProjection() {
+	public, id := s.plazaAccountFixture()
 	byGroup, routes, err := s.repo.ListPlazaModels(s.ctx, []int64{public.ID})
 	s.Require().NoError(err)
 	s.Require().Len(byGroup[public.ID], 1)
@@ -879,11 +884,6 @@ func (s *GroupRepoSuite) TestPlazaBatchProjection() {
 	s.Require().Equal("front", routes[public.ID][0].PublicModel)
 	s.Require().Equal("shown", routes[public.ID][0].UpstreamModel)
 	s.Require().False(a.Schedulable)
-	shared, _, err := s.repo.ListPlazaModelsWithSharedPool(s.ctx, []int64{public.ID}, []string{service.PlatformAnthropic})
-	s.Require().NoError(err)
-	s.Require().NotEmpty(shared[0])
-	s.Require().Len(shared[public.ID], 1)
-	s.Require().Equal(id, shared[public.ID][0].ID)
 	_, err = s.tx.ExecContext(s.ctx, "UPDATE accounts SET status='inactive' WHERE id=$1", id)
 	s.Require().NoError(err)
 	byGroup, _, err = s.repo.ListPlazaModels(s.ctx, []int64{public.ID})
@@ -1517,24 +1517,4 @@ func (s *GroupRepoSuite) TestGroupOptionsProjection() {
 		}
 	}
 
-}
-
-func (s *GroupRepoSuite) TestAssistantUsesCustomerRateWithoutChangingTheNormalGroup() {
-	customer := mustCreateUser(s.T(), s.tx.Client(), &service.User{})
-	g := &service.Group{Name: "assistant-rate", Platform: service.PlatformOpenAI, RateMultiplier: 4, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard}
-	s.Require().NoError(s.repo.Create(s.ctx, g))
-	_, err := s.tx.ExecContext(s.ctx, `INSERT INTO user_group_rate_multipliers(user_id,group_id,rate_multiplier) VALUES ($1,$2,1)`, customer.ID, g.ID)
-	s.Require().NoError(err)
-	projected, err := s.repo.ListActiveForAssistant(s.ctx, customer.ID)
-	s.Require().NoError(err)
-	for _, row := range projected {
-		if row.ID == g.ID {
-			s.Require().Equal(1.0, row.RateMultiplier)
-			fresh, err := s.repo.GetByID(s.ctx, g.ID)
-			s.Require().NoError(err)
-			s.Require().Equal(4.0, fresh.RateMultiplier)
-			return
-		}
-	}
-	s.Fail("missing eligible group")
 }

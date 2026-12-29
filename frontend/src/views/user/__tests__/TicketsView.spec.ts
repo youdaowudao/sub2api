@@ -59,13 +59,37 @@ async function page(admin = false, owner = false) {
   const wrapper = mount(TicketsView, {
     props: { admin, owner },
     global: { stubs: {
-      RouterLink: link,
+      RouterLink: link, FinanceTickets: { props: ['companyId'], template: '<div data-testid="finance-tickets">{{ companyId }}</div>' },
       BaseDialog: { props: ['show'], emits: ['close'], template: `<div v-if="show"><button class="test-close" @click="$emit('close')">close</button><slot /></div>` } } }
   })
   await flushPromises()
   const button = (label: string) => wrapper.findAll('button').find(btn => btn.text() === label)!
   return { wrapper, button }
 }
+
+describe('finance tickets', () => {
+  it('opens the exact company and clears its selection when returning to the finance list', async () => {
+    route.query = { tab: 'finance', company_id: '42' }
+    const { wrapper } = await page(true)
+    expect(wrapper.get('[data-testid=finance-tickets]').text()).toBe('42')
+    route.query = { tab: 'finance', company_id: '7' }
+    await flushPromises()
+    expect(wrapper.get('[data-testid=finance-tickets]').text()).toBe('7')
+    route.query = { tab: 'finance' }
+    await flushPromises()
+    expect(wrapper.get('[data-testid=finance-tickets]').text()).toBe('')
+    expect(api.list).not.toHaveBeenCalled()
+  })
+
+
+  it.each([[true, false], [false, true], [false, false]])('shows the finance tab only to site staff (admin %s, owner %s)', async (admin, owner) => {
+    route.query = { tab: 'finance' }
+    const { wrapper } = await page(admin, owner)
+    expect(wrapper.text().includes('enterprise.financeTickets')).toBe(admin)
+    expect(wrapper.find('[data-testid=finance-tickets]').exists()).toBe(admin)
+    expect(api.list).toHaveBeenCalledTimes(admin ? 0 : 1)
+  })
+})
 
 describe('staff links to customer records', () => {
   it.each([

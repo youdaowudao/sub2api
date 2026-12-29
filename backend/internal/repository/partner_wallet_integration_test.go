@@ -22,23 +22,12 @@ func TestPartnerWalletRedemption(t *testing.T) {
 	codes := NewRedeemCodeRepository(client)
 	settings := NewSettingRepository(client)
 	key := service.SettingKeyPartnerPolicy
-	old, err := settings.Get(ctx, key)
-	if err != nil {
-		require.ErrorIs(t, err, service.ErrSettingNotFound)
-	}
+	enablePartnerCustomerRegistration(t)
 	exec := func(q string, params ...any) {
 		t.Helper()
 		_, err := integrationDB.ExecContext(ctx, q, params...)
 		require.NoError(t, err)
 	}
-	t.Cleanup(func() {
-		if old != nil {
-			require.NoError(t, settings.Set(ctx, key, old.Value))
-		} else {
-			exec("DELETE FROM settings WHERE key=$1", key)
-		}
-	})
-	require.NoError(t, settings.Set(ctx, key, `{"enabled":true}`))
 	manager := service.NewPartnerService(sites, codes)
 	redeem := service.NewRedeemService(codes, accounts, nil, nil, nil, client, nil, nil)
 	owner := mustCreateUser(t, client, &service.User{})

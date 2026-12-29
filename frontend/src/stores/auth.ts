@@ -10,6 +10,7 @@ import { getStoredUserID } from '@/api/tokenRefresh'
 import { requestAccessToken } from '@/api/client'
 import type { TicketItem, TicketSummary } from '@/api/tickets'
 import { sessionIdentity } from '@/utils/authSessionIdentity'
+import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 import type {
   User,
   LoginRequest,
@@ -93,6 +94,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   const user = ref<User | null>(null)
   let balanceSeq = 0
+  let enterpriseSeq = 0
   const logoutVersion = ref(0)
   const isLoggingOut = ref(false)
   const token = ref<string | null>(null)
@@ -119,6 +121,7 @@ export const useAuthStore = defineStore('auth', () => {
   let ticketRefreshAt = 0
   let ticketGeneration = 0
   let ticketChanges = 0
+  let financeChanges = 0
   let nextOwnerRequest = 0
   let appliedOwnerRequest = 0
   let personalTicketsChecked = false
@@ -152,6 +155,11 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  function updateFinance(count: number) {
+    financeChanges++
+    tickets.value = { managed: 0, latest_event: 0, ...tickets.value, finance: Math.max(0, count) }
+  }
+
   function updateTickets(change: Pick<TicketSummary, 'managed'>) {
     ticketChanges++
     if (!tickets.value) return
@@ -182,7 +190,7 @@ export const useAuthStore = defineStore('auth', () => {
     return !!unreadReplies.value[id]
   }
 
-  function applyTicketSummary(summary: TicketSummary, before: { changes: number; open: Map<number, number>; unread: Record<number, number> }) {
+  function applyTicketSummary(summary: TicketSummary, before: { changes: number; financeChanges: number; open: Map<number, number>; unread: Record<number, number> }) {
     const { open, unread, ...counts } = summary
     for (const [id, version] of Object.entries(open)) {
       syncStatus(Number(id), version, true)
@@ -202,8 +210,14 @@ export const useAuthStore = defineStore('auth', () => {
     }
     // An owner list can populate its queue before the first personal profile.
     // Merge independent counters without letting a stale response undo a local change.
-    if (!tickets.value || before.changes === ticketChanges) tickets.value = counts
-    else if (!personalTicketsChecked) tickets.value = { ...counts, ...tickets.value }
+    const current = tickets.value
+    const incoming = !current || before.changes === ticketChanges ? counts :
+      personalTicketsChecked ? current : { ...counts, ...current }
+    tickets.value = {
+      ...incoming,
+      finance: before.financeChanges === financeChanges ? counts.finance : current?.finance,
+      latest_invoice: counts.latest_invoice,
+    }
     personalTicketsChecked = true
   }
 
@@ -437,6 +451,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function setAuthFromResponse(response: AuthResponse): void {
+    if (user.value?.id !== response.user.id) localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
     sessionVersion++
     // Store token and user
     resetTickets()
@@ -476,14 +491,11 @@ export const useAuthStore = defineStore('auth', () => {
    * @returns Promise resolving to the newly registered and authenticated user
    * @throws Error if registration fails
    */
-  async function register(userData: RegisterRequest): Promise<User> {
+  async function register(userData: RegisterRequest): Promise<LoginResponse> {
     try {
       const response = await authAPI.register(userData)
-
-      // Use the common helper to set auth state
-      setAuthFromResponse(response)
-
-      return user.value!
+      if (!isTotp2FARequired(response)) setAuthFromResponse(response)
+      return response
     } catch (error) {
       // Clear any partial state on error
       clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
@@ -499,6 +511,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function setToken(newToken: string): Promise<User> {
     const session = ++sessionVersion
     // Clear any previous state first (avoid mixing sessions)
+    localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
     stopAutoRefresh()
     stopTokenRefresh()
@@ -561,6 +574,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Clears all authentication state and persisted data
    */
   async function logout(): Promise<void> {
+    sessionStorage.removeItem('enterprise.transfer')
     isLoggingOut.value = true
     const version = ++logoutVersion.value
     try {
@@ -589,6 +603,20 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user.value))
   }
 
+  function finishAccountTransfer() {
+    sessionStorage.removeItem('enterprise.transfer')
+    logoutVersion.value++
+    clearAuth()
+    sessionStorage.removeItem('register_data')
+  }
+
+  function applyEnterpriseIdentity(id: number, identity: Pick<User, 'enterprise_id' | 'enterprise_role' | 'enterprise_name' | 'enterprise_short_name' | 'balance_notify_enabled'>) {
+    if (user.value?.id !== id) return
+    enterpriseSeq++
+    user.value = { ...user.value, enterprise_name: undefined, enterprise_short_name: undefined, enterprise_daily: undefined, ...identity, company_disabled: false, owner_api_disabled: false }
+    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user.value))
+  }
+
   async function refreshUser(guardProfile = false): Promise<User> {
     if (!token.value) {
       throw new Error('Not authenticated')
@@ -597,6 +625,7 @@ export const useAuthStore = defineStore('auth', () => {
     const session = sessionVersion
     const request = ++profileRequest
     const requestBalanceSeq = balanceSeq
+    const requestEnterpriseSeq = enterpriseSeq
     const accountID = user.value?.id ?? 0
     const generation = logoutVersion.value
     const startedToken = localStorage.getItem(AUTH_TOKEN_KEY)
@@ -610,6 +639,7 @@ export const useAuthStore = defineStore('auth', () => {
       ? {
           generation: ++ticketGeneration,
           changes: ticketChanges,
+          financeChanges,
           open: new Map(Array.from(openTickets, id => [id, ticketVersions.get(id)!] as const)),
           unread: { ...unreadReplies.value }
         }
@@ -643,6 +673,17 @@ export const useAuthStore = defineStore('auth', () => {
       if (requestBalanceSeq !== balanceSeq && user.value?.id === userData.id) {
         userData.balance = user.value.balance
       }
+      if (requestEnterpriseSeq !== enterpriseSeq && user.value?.id === userData.id) {
+        userData.enterprise_id = user.value.enterprise_id
+        userData.enterprise_role = user.value.enterprise_role
+        userData.enterprise_name = user.value.enterprise_name
+        userData.enterprise_short_name = user.value.enterprise_short_name
+        userData.enterprise_daily = user.value.enterprise_daily
+        userData.company_disabled = user.value.company_disabled
+        userData.owner_api_disabled = user.value.owner_api_disabled
+        userData.balance_notify_enabled = user.value.balance_notify_enabled
+      }
+      if (accountID && userData.id !== accountID) localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
       user.value = userData
 
       // Update localStorage
@@ -683,6 +724,7 @@ export const useAuthStore = defineStore('auth', () => {
     resetTickets()
     localStorage.removeItem(AUTH_TOKEN_KEY)
     localStorage.removeItem(AUTH_USER_KEY)
+    localStorage.removeItem(PAYMENT_RECOVERY_STORAGE_KEY)
     localStorage.removeItem(REFRESH_TOKEN_KEY)
     localStorage.removeItem(TOKEN_EXPIRES_AT_KEY)
 
@@ -706,6 +748,7 @@ export const useAuthStore = defineStore('auth', () => {
     activeUnreadTickets,
     syncTicket,
     updateTickets,
+    updateFinance,
     ownerQueueReceipt,
     runMode: readonly(runMode),
     pendingAuthSession: readonly(pendingAuthSession),
@@ -725,9 +768,12 @@ export const useAuthStore = defineStore('auth', () => {
     register,
     setToken,
     logout,
+    finishAccountTransfer,
+    clearAuth,
     checkAuth,
     refreshUser,
     applyBalance,
+    applyEnterpriseIdentity,
     setPendingAuthSession,
     clearPendingAuthSession
   }

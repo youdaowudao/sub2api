@@ -488,6 +488,24 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 
 	// 默认配置
 	updates[SettingKeyDefaultConcurrency] = strconv.Itoa(settings.DefaultConcurrency)
+	updates[SettingKeyEnterpriseConcurrency] = strconv.Itoa(settings.EnterpriseConcurrency)
+	updates[SettingKeyEnterpriseMemberConcurrency] = strconv.Itoa(settings.EnterpriseMemberConcurrency)
+	if !validEnterpriseAmount(settings.EnterpriseMemberDailyLimit) || !validEnterpriseAmount(settings.EnterpriseMemberTotalLimit) {
+		return nil, infraerrors.BadRequest("ENTERPRISE_MEMBER_LIMIT", "新员工额度须为非负金额，最多保留 8 位小数")
+	}
+	// Normalize negative zero so enrollment reads the same zero limit as the settings page.
+	updates[SettingKeyEnterpriseMemberDailyLimit] = strconv.FormatFloat(math.Abs(settings.EnterpriseMemberDailyLimit), 'f', -1, 64)
+	updates[SettingKeyEnterpriseMemberTotalLimit] = strconv.FormatFloat(math.Abs(settings.EnterpriseMemberTotalLimit), 'f', -1, 64)
+	if !validEnterpriseAmount(settings.EnterpriseTransferPersonalLimit) || !validEnterpriseAmount(settings.EnterpriseTransferCompanyLimit) {
+		return nil, infraerrors.BadRequest("ENTERPRISE_TRANSFER_LIMIT", "旧余额转入上限须为非负金额，最多保留 8 位小数")
+	}
+	updates[SettingKeyEnterpriseTransferPersonalLimit] = strconv.FormatFloat(settings.EnterpriseTransferPersonalLimit, 'f', -1, 64)
+	updates[SettingKeyEnterpriseTransferCompanyLimit] = strconv.FormatFloat(settings.EnterpriseTransferCompanyLimit, 'f', -1, 64)
+	if settings.EnterpriseBilling != (EnterpriseBillingRates{}) {
+		if err := settings.EnterpriseBilling.writeTo(updates); err != nil {
+			return nil, err
+		}
+	}
 	updates[SettingKeyDefaultBalance] = strconv.FormatFloat(settings.DefaultBalance, 'f', 8, 64)
 	settings.AffiliateRebateRate = clampAffiliateRebateRate(settings.AffiliateRebateRate)
 	updates[SettingKeyAffiliateRebateRate] = strconv.FormatFloat(settings.AffiliateRebateRate, 'f', 8, 64)
@@ -886,6 +904,7 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings, capture
 	})
 	gatewayForwardingSF.Forget("gateway_forwarding")
 	publishGatewayForwardingSettings(epoch, &cachedGatewayForwardingSettings{
+		enterpriseThreshold:                  settings.BalanceLowNotifyThreshold,
 		geminiImageResponseReadMaxMiB:        settings.GeminiImageResponseReadMaxMiB,
 		openAINativeTPMStreamRecoveryEnabled: settings.OpenAINativeTPMStreamRecoveryEnabled,
 		openAITTFTMode:                       normalizeOpenAITTFTMode(settings.OpenAITTFTMode),

@@ -20,7 +20,7 @@ const {
 const { getCheckin, getHistory, replace } = vi.hoisted(() => ({ getCheckin: vi.fn(), getHistory: vi.fn(), replace: vi.fn() }))
 const reactiveAuth = reactive(authState)
 const route = reactive({ query: {} as Record<string,string> })
-vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ replace }) }))
+vi.mock('vue-router', () => ({ RouterLink: { template: '<a><slot /></a>' }, useRoute: () => route, useRouter: () => ({ replace }) }))
 vi.mock('@/api/checkin', () => ({ checkinAPI: { get: getCheckin, records: vi.fn() } }))
 vi.mock('@/api/redeem', () => ({ redeemAPI: { getHistory } }))
 vi.mock('@/stores/auth', () => ({
@@ -53,7 +53,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
 function checkinDetail(status: CheckinDetails['status']): CheckinDetails {
   return {enabled:true,status,today:'2026-11-28',seconds_until_reset:3600,registered_month:'2026-11',needs_captcha:false,needs_email:false,today_amount:status==='done'?.2:null,stats:{total_days:0,total_amount:0,streak:0},month:'2026-11',month_amount:0,records:[]}
 }
-const shellStubs = { AppLayout:{template:'<div><slot name="header-actions"/><slot/></div>'},ProfileInfoCard:{template:'<div><slot/><slot name="balance-actions"/></div>'},ProfilePasswordForm:true,ProfileTotpCard:true,ProfilePasskeyCard:true,ProfileBalanceNotifyCard:true,UserDashboardCheckin:true,Icon:true }
+const shellStubs = { AccountDetails:true, AppLayout:{template:'<div><slot name="header-actions"/><slot/></div>'},ProfileInfoCard:{template:'<div><slot/><slot name="balance-actions"/></div>'},ProfilePasswordForm:true,ProfileTotpCard:true,ProfilePasskeyCard:true,ProfileBalanceNotifyCard:true,UserDashboardCheckin:true,Icon:true }
 
 enableAutoUnmount(afterEach)
 
@@ -94,6 +94,36 @@ describe('ProfileView', () => {
       oidc_oauth_enabled: true,
       oidc_oauth_provider_name: 'OIDC'
     })
+  })
+
+  it('keeps the enterprise tab for the owner to switch back', async () => {
+    reactiveAuth.user = { ...reactiveAuth.user, enterprise_id: 1, enterprise_role: 'owner' }
+    route.query = { tab: 'enterprise' }
+    const wrapper = mount(ProfileView, { global: { stubs: shellStubs } })
+    await flushPromises()
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('enterprise.account')
+    expect(wrapper.text()).toContain('profile.redesign.checkin')
+    expect(wrapper.text()).toContain('profile.redesign.recharge')
+    expect(getCheckin).toHaveBeenCalledOnce()
+  })
+
+  it.each(['admin', 'member'])('redirects %s from old tabs without fetching check-in or recharge data', async role => {
+    reactiveAuth.user = { ...reactiveAuth.user, enterprise_id: 2, enterprise_role: role }
+    route.query = { tab: 'recharge' }
+    const wrapper = mount(ProfileView, { global: { stubs: shellStubs } })
+    await flushPromises()
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
+    expect(wrapper.text()).not.toContain('profile.redesign.recharge')
+    await wrapper.get('[role=tab]:last-child').trigger('click')
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.security')
+    expect(wrapper.find('profile-password-form-stub').exists()).toBe(true)
+    expect(wrapper.find('profile-totp-card-stub').exists()).toBe(true)
+    expect(wrapper.find('profile-passkey-card-stub').exists()).toBe(true)
+    expect(getCheckin).not.toHaveBeenCalled()
+    expect(getHistory).not.toHaveBeenCalled()
+    route.query = { tab: 'checkin' }
+    await flushPromises()
+    expect(wrapper.get('[role=tab][aria-selected=true]').text()).toBe('profile.redesign.account')
   })
 
   it('allows the customer to manage their password without loading main records', async () => {

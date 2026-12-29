@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	entsql "entgo.io/ent/dialect/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,8 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"entgo.io/ent/dialect"
+	"entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -24,6 +26,9 @@ import (
 // --- Order Creation ---
 
 func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest) (*CreateOrderResponse, error) {
+	if req.Actor.UserID == 0 {
+		req.Actor.UserID = req.UserID
+	}
 	if req.OrderType == "" {
 		req.OrderType = payment.OrderTypeBalance
 	}
@@ -44,7 +49,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkCancelRateLimit(ctx, req.UserID, cfg); err != nil {
+	if err := s.checkCancelRateLimit(ctx, req.Actor.UserID, cfg); err != nil {
 		return nil, err
 	}
 	user, err := s.userRepo.GetByID(ctx, req.UserID)
@@ -54,7 +59,10 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if user.Status != payment.EntityStatusActive {
 		return nil, infraerrors.Forbidden("USER_INACTIVE", "user account is disabled")
 	}
-	if s.notificationEmailService != nil {
+	if req.Actor.CompanyID != 0 && (user.EnterpriseID != req.Actor.CompanyID || user.ID != req.Actor.WalletID() || !req.Actor.AllowsPayment(req.OrderType)) {
+		return nil, ErrEnterpriseForbidden
+	}
+	if s.notificationEmailService != nil && req.Actor.UserID == req.UserID {
 		s.notificationEmailService.RememberRecipientLocale(ctx, req.UserID, user.Email, req.Locale)
 	}
 	feeRate := cfg.RechargeFeeRate
@@ -141,6 +149,9 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 }
 
 func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*dbent.SubscriptionPlan, error) {
+	if strings.EqualFold(strings.TrimSpace(req.PaymentType), enterpriseBankType) {
+		return nil, infraerrors.Forbidden("ENTERPRISE_BANK_ONLY", "对公转账请联系官方客服。客服确认收款后，由主站登记到账金额。需要发票时可在企业财务申请")
+	}
 	// 订单类型必须走白名单：未知类型会跳过充值开关与倍率计算，履约时却仍按余额到账。
 	switch req.OrderType {
 	case payment.OrderTypeBalance, PartnerStockOrder, PartnerCustomerOrder:
@@ -184,15 +195,18 @@ func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRe
 }
 
 func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount, bonusAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
+	if req.Actor.UserID == 0 {
+		req.Actor.UserID = req.UserID
+	}
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := s.checkPendingLimit(ctx, tx, req.UserID, cfg.MaxPendingOrders); err != nil {
+	if err := s.checkPendingLimit(ctx, tx, req.Actor, cfg.MaxPendingOrders); err != nil {
 		return nil, err
 	}
-	if err := s.checkDailyLimit(ctx, tx, req.UserID, limitAmount, cfg.DailyLimit); err != nil {
+	if err := s.checkDailyLimit(ctx, tx, req.Actor, limitAmount, cfg.DailyLimit); err != nil {
 		return nil, err
 	}
 	tm := cfg.OrderTimeoutMin
@@ -255,7 +269,29 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		return nil, fmt.Errorf("create order: %w", err)
 	}
 	code := fmt.Sprintf("PAY-%d-%d", order.ID, time.Now().UnixNano()%100000)
-	order, err = tx.PaymentOrder.UpdateOneID(order.ID).SetRechargeCode(code).Save(ctx)
+	// The transfer transaction takes FOR UPDATE on the old user before
+	// checking for orders. A new order must either be visible to that check
+	// or roll back before the provider is called. This lock permits debits.
+	lock := ""
+	if tx.Client().Driver().Dialect() == dialect.Postgres {
+		lock = " FOR KEY SHARE"
+	}
+	var operator any
+	if req.Actor.UserID != req.UserID {
+		operator = req.Actor.UserID
+	}
+	order.UpdatedAt = time.Now()
+	result, err := tx.Client().ExecContext(ctx, `UPDATE payment_orders SET recharge_code=$1,operator_id=$2,updated_at=$3
+        WHERE id=$4 AND EXISTS (SELECT 1 FROM users WHERE id=$5 AND deleted_at IS NULL`+lock+`)`,
+		code, operator, order.UpdatedAt, order.ID, req.UserID)
+	if err == nil {
+		var count int64
+		count, err = result.RowsAffected()
+		if err == nil && count != 1 {
+			return nil, ErrUserNotFound
+		}
+	}
+	order.RechargeCode = code
 	if err != nil {
 		return nil, fmt.Errorf("set recharge code: %w", err)
 	}
@@ -280,11 +316,27 @@ func (s *PaymentService) allocateOutTradeNo(ctx context.Context, tx *dbent.Tx) (
 	return "", fmt.Errorf("generate unique out_trade_no: exhausted %d attempts", maxAttempts)
 }
 
-func (s *PaymentService) checkPendingLimit(ctx context.Context, tx *dbent.Tx, userID int64, max int) error {
+// 本人订单按实际充值人过滤。总账户在查账时可看全部，限额仍按本人计算。
+func actorOrderScope(actor EnterpriseIdentity, ownOnly bool) predicate.PaymentOrder {
+	return func(sel *sql.Selector) {
+		sel.Where(sql.EQ(sel.C(paymentorder.FieldUserID), actor.WalletID()))
+		if actor.CompanyID == 0 {
+			return
+		}
+		if actor.UserID != actor.CompanyID {
+			sel.Where(sql.EQ(sel.C("operator_id"), actor.UserID))
+			sel.Where(sql.EQ(sel.C(paymentorder.FieldOrderType), payment.OrderTypeBalance))
+		} else if ownOnly {
+			sel.Where(sql.IsNull(sel.C("operator_id")))
+		}
+	}
+}
+
+func (s *PaymentService) checkPendingLimit(ctx context.Context, tx *dbent.Tx, actor EnterpriseIdentity, max int) error {
 	if max <= 0 {
 		max = defaultMaxPendingOrders
 	}
-	c, err := tx.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID), paymentorder.StatusEQ(OrderStatusPending)).Count(ctx)
+	c, err := tx.PaymentOrder.Query().Where(actorOrderScope(actor, true), paymentorder.StatusEQ(OrderStatusPending)).Count(ctx)
 	if err != nil {
 		return fmt.Errorf("count pending orders: %w", err)
 	}
@@ -363,12 +415,12 @@ func paymentOrderSnapshotWxpayAppID(sel *payment.InstanceSelection, req CreateOr
 	return strings.TrimSpace(sel.Config["appId"])
 }
 
-func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, userID int64, amount, limit float64) error {
+func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, actor EnterpriseIdentity, amount, limit float64) error {
 	if limit <= 0 {
 		return nil
 	}
 	ts := psStartOfDayUTC(time.Now())
-	orders, err := tx.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID), paymentorder.StatusIn(OrderStatusPaid, OrderStatusRecharging, OrderStatusCompleted), paymentorder.PaidAtGTE(ts)).All(ctx)
+	orders, err := tx.PaymentOrder.Query().Where(actorOrderScope(actor, true), paymentorder.PaymentTypeNEQ(enterpriseBankType), paymentorder.StatusIn(OrderStatusPaid, OrderStatusRecharging, OrderStatusCompleted), paymentorder.PaidAtGTE(ts)).All(ctx)
 	if err != nil {
 		return fmt.Errorf("query daily usage: %w", err)
 	}
@@ -509,7 +561,7 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 	if err != nil {
 		return nil, fmt.Errorf("update order with payment details: %w", err)
 	}
-	s.writeAuditLog(ctx, order.ID, "ORDER_CREATED", fmt.Sprintf("user:%d", req.UserID), map[string]any{
+	s.writeAuditLog(ctx, order.ID, "ORDER_CREATED", fmt.Sprintf("user:%d", req.Actor.UserID), map[string]any{
 		"paymentAmount":  req.Amount,
 		"creditedAmount": order.Amount,
 		"bonusAmount":    order.BonusAmount,
@@ -865,12 +917,42 @@ func normalizePaymentRedirectPath(path string) string {
 // --- Order Queries ---
 
 func (s *PaymentService) GetOrder(ctx context.Context, orderID, userID int64) (*dbent.PaymentOrder, error) {
-	o, err := s.entClient.PaymentOrder.Get(ctx, orderID)
+	return s.GetActorOrder(ctx, orderID, EnterpriseIdentity{UserID: userID})
+}
+
+// Project the operator on the existing order read. The order user is still
+// the wallet owner for fulfillment and refunds.
+func selectPaymentOperator(sel *sql.Selector) {
+	// The first row may have no operator. Return text even then, so the
+	// driver can infer a scan type for this extra column.
+	sel.AppendSelectExprAs(sql.Expr("COALESCE((SELECT u.email FROM users u WHERE u.id="+sel.C("operator_id")+" AND u.enterprise_id="+sel.C(paymentorder.FieldUserID)+"), CAST("+sel.C("operator_id")+" AS TEXT), '')"), "operator_email")
+}
+
+func PaymentOperatorEmail(order *dbent.PaymentOrder) string {
+	value, _ := order.Value("operator_email")
+	email, _ := value.(string)
+	return email
+}
+
+func (s *PaymentService) GetActorOrder(ctx context.Context, orderID int64, actor EnterpriseIdentity) (*dbent.PaymentOrder, error) {
+	q := s.entClient.PaymentOrder.Query().Where(paymentorder.IDEQ(orderID), actorOrderScope(actor, false))
+	if actor.CompanyID > 0 && actor.CompanyID == actor.UserID {
+		q.Where(selectPaymentOperator)
+	}
+	o, err := q.Only(ctx)
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
-	if o.UserID != userID || !paymentSiteMatches(ctx, o) {
+	if !paymentSiteMatches(ctx, o) {
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
+	}
+	return o, nil
+}
+
+func (s *PaymentService) GetAdminOrderDetail(ctx context.Context, orderID int64) (*dbent.PaymentOrder, error) {
+	o, err := s.entClient.PaymentOrder.Query().Where(paymentorder.IDEQ(orderID), selectPaymentOperator).Only(ctx)
+	if err != nil {
+		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
 	return o, nil
 }
@@ -884,10 +966,14 @@ func (s *PaymentService) GetOrderByID(ctx context.Context, orderID int64) (*dben
 }
 
 func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p OrderListParams) ([]*dbent.PaymentOrder, int, error) {
-	q := s.entClient.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID))
+	return s.GetActorOrders(ctx, EnterpriseIdentity{UserID: userID}, p)
+}
+
+func (s *PaymentService) GetActorOrders(ctx context.Context, actor EnterpriseIdentity, p OrderListParams) ([]*dbent.PaymentOrder, int, error) {
+	q := s.entClient.PaymentOrder.Query().Where(actorOrderScope(actor, false))
 	if PartnerFromContext(ctx) != nil {
-		q = q.Where(paymentorder.OrderTypeEQ(PartnerCustomerOrder), func(sel *entsql.Selector) {
-			sel.Where(entsql.P(func(b *entsql.Builder) {
+		q = q.Where(paymentorder.OrderTypeEQ(PartnerCustomerOrder), func(sel *sql.Selector) {
+			sel.Where(sql.P(func(b *sql.Builder) {
 				b.Ident(sel.C(paymentorder.FieldProviderSnapshot)).WriteString("->>'partner_site_id' = ").Arg(strconv.FormatInt(PartnerSiteID(ctx), 10))
 			}))
 		})
@@ -906,6 +992,9 @@ func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p Orde
 		return nil, 0, fmt.Errorf("count user orders: %w", err)
 	}
 	ps, pg := applyPagination(p.PageSize, p.Page)
+	if actor.CompanyID > 0 && actor.CompanyID == actor.UserID {
+		q.Where(selectPaymentOperator)
+	}
 	orders, err := q.Order(dbent.Desc(paymentorder.FieldCreatedAt)).Limit(ps).Offset((pg - 1) * ps).All(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query user orders: %w", err)
@@ -940,6 +1029,7 @@ func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p Or
 		return nil, 0, fmt.Errorf("count admin orders: %w", err)
 	}
 	ps, pg := applyPagination(p.PageSize, p.Page)
+	q.Where(selectPaymentOperator)
 	orders, err := q.Order(dbent.Desc(paymentorder.FieldCreatedAt)).Limit(ps).Offset((pg - 1) * ps).All(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query admin orders: %w", err)

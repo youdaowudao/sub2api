@@ -193,14 +193,19 @@ func (s *SettingService) IsPasswordResetEnabled(ctx context.Context) bool {
 
 // IsTotpEnabled 检查是否启用 TOTP 双因素认证功能
 func (s *SettingService) IsTotpEnabled(ctx context.Context) bool {
+	enabled, _ := s.TotpEnabledForVerification(ctx)
+	return enabled
+}
+
+func (s *SettingService) TotpEnabledForVerification(ctx context.Context) (bool, error) {
 	if site := PartnerFromContext(ctx); site != nil {
-		return site.Registration[SettingKeyTotpEnabled] == "true"
+		return site.Registration[SettingKeyTotpEnabled] == "true", nil
 	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyTotpEnabled)
-	if err != nil {
-		return false // 默认关闭
+	if errors.Is(err, ErrSettingNotFound) {
+		return false, nil
 	}
-	return value == "true"
+	return value == "true", err
 }
 
 // PasskeyEnabled reports the effective runtime switch. WebAuthn deployment

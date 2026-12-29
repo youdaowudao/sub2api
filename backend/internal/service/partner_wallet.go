@@ -77,7 +77,7 @@ type partnerCodeSettler interface {
 // Only the owner's business tab selects the stock destination. Personal
 // redemption, administrator fulfillment and payment retries never opt into it.
 func (s *RedeemService) RedeemPartnerStock(ctx context.Context, userID int64, code string) (*RedeemCode, error) {
-	return s.redeem(ctx, userID, code, redeemIntoPartnerWallet)
+	return s.redeem(ctx, EnterpriseIdentity{UserID: userID}, code, redeemIntoPartnerWallet)
 }
 
 func partnerRedemptionAllowed(ctx context.Context, kind string, policy redeemRateLimitPolicy) bool {

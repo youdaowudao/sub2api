@@ -7229,6 +7229,18 @@
                     </select>
                   </div>
 
+                  <div v-if="item.visibility === 'user'" class="flex flex-wrap gap-4 text-sm sm:col-span-2">
+                    <label class="flex items-center gap-2">
+                      <input type="checkbox" :checked="item.show_for_enterprise !== false" @change="item.show_for_enterprise = ($event.target as HTMLInputElement).checked" />
+                      {{ t('enterprise.showEnterprise') }}
+                    </label>
+                    <label class="flex items-center gap-2">
+                      <input type="checkbox" :checked="item.show_for_partner !== false" @change="item.show_for_partner = ($event.target as HTMLInputElement).checked" />
+                      {{ t('enterprise.showPartner') }}
+                      <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('enterprise.partnerHint') }}</span>
+                    </label>
+                  </div>
+
                   <!-- URL (full width) -->
                   <div class="sm:col-span-2">
                     <label
@@ -8337,6 +8349,77 @@
         </div>
 
         <!-- Tab: Payment -->
+        <div v-show="activeTab === 'enterprise'" class="card space-y-4 p-6">
+          <h3 class="text-lg font-semibold">{{ t('enterprise.enterprise') }}</h3>
+          <p class="text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.newDefaults') }}</p>
+          <div class="grid gap-4 sm:grid-cols-2">
+            <label>
+              <span class="input-label">{{ t('enterprise.companyLimit') }}</span>
+              <input v-model.number="form.enterprise_concurrency" type="number" min="1" step="1" class="input" />
+            </label>
+            <label>
+              <span class="input-label">{{ t('enterprise.memberDefault') }}</span>
+              <input v-model.number="form.enterprise_member_concurrency" type="number" min="1" step="1" class="input" />
+            </label>
+          </div>
+          <p v-if="!validEnterpriseLimits" class="text-sm text-red-600">
+            {{ t('enterprise.defaultsInvalid') }}
+          </p>
+          <div class="border-t border-gray-200 pt-4 dark:border-dark-700">
+            <h4 class="font-medium">{{ t('enterprise.memberDefaults') }}</h4>
+            <p class="mt-1 text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.siteMemberHint') }}</p>
+            <div class="mt-3 grid gap-4 sm:grid-cols-2">
+              <label>
+                <span class="input-label">{{ t('enterprise.daily') }} (¥)</span>
+                <input v-model.number="form.enterprise_member_daily_limit" name="enterprise_member_daily_limit"
+                  type="number" min="0" step="any" class="input" />
+              </label>
+              <label>
+                <span class="input-label">{{ t('enterprise.monthlyLimit') }} (¥)</span>
+                <input v-model.number="form.enterprise_member_total_limit" name="enterprise_member_total_limit"
+                  type="number" min="0" step="any" class="input" />
+              </label>
+            </div>
+            <p v-if="!validMemberLimits" class="mt-2 text-sm text-red-600">{{ t('enterprise.memberLimitsInvalid') }}</p>
+          </div>
+          <div class="border-t border-gray-200 pt-4 dark:border-dark-700">
+            <h4 class="font-medium">{{ t('enterprise.billingTitle') }}</h4>
+            <div class="mt-3 grid gap-4 sm:grid-cols-2">
+              <label>
+                <span class="input-label">{{ t('enterprise.bankCreditPercent') }}</span>
+                <input v-model.number="form.enterprise_billing.bank_credit_percent" name="enterprise_bank_credit_percent"
+                  type="number" min="0" max="100" step="any" class="input" />
+                <span class="mt-1 block text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.bankCreditHint') }}</span>
+              </label>
+              <label>
+                <span class="input-label">{{ t('enterprise.invoiceFeePercent') }}</span>
+                <input v-model.number="form.enterprise_billing.invoice_fee_percent" name="enterprise_invoice_fee_percent"
+                  type="number" min="0" max="100" step="any" class="input" />
+                <span class="mt-1 block text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.invoiceFeeHint') }}</span>
+              </label>
+            </div>
+            <p v-if="!validBillingRates" class="mt-2 text-sm text-red-600">{{ t('enterprise.billingInvalid') }}</p>
+          </div>
+          <div class="border-t border-gray-200 pt-4 dark:border-dark-700">
+            <h4 class="font-medium">{{ t('enterprise.transferTitle') }}</h4>
+            <p class="mt-1 text-sm text-gray-500 dark:text-dark-300">{{ t('enterprise.transferHint') }}</p>
+            <div class="mt-3 grid gap-4 sm:grid-cols-2">
+              <label>
+                <span class="input-label">{{ t('enterprise.transferPersonalLimit') }}</span>
+                <input v-model.number="form.enterprise_transfer_personal_limit" name="enterprise_transfer_personal_limit"
+                  type="number" min="0" step="0.00000001" class="input" />
+              </label>
+              <label>
+                <span class="input-label">{{ t('enterprise.transferCompanyLimit') }}</span>
+                <input v-model.number="form.enterprise_transfer_company_limit" name="enterprise_transfer_company_limit"
+                  type="number" min="0" step="0.00000001" class="input" />
+              </label>
+            </div>
+            <p v-if="!validTransferLimits" class="mt-2 text-sm text-red-600">
+              {{ t('enterprise.transferInvalid') }}
+            </p>
+          </div>
+        </div>
         <div v-show="activeTab === 'payment'" class="space-y-6">
           <!-- Payment System Settings -->
           <div class="card">
@@ -9601,6 +9684,7 @@ type SettingsTab =
   | "diagnostics"
   | "security"
   | "users"
+  | "enterprise"
   | "gateway"
   | "payment"
   | "partner"
@@ -9619,6 +9703,7 @@ const settingsTabs = [
   { key: "diagnostics" as SettingsTab, icon: "search" as const },
   { key: "security" as SettingsTab, icon: "shield" as const },
   { key: "users" as SettingsTab, icon: "user" as const },
+  { key: "enterprise" as SettingsTab, icon: "user" as const },
   { key: "gateway" as SettingsTab, icon: "server" as const },
   { key: "payment" as SettingsTab, icon: "creditCard" as const },
   { key: "email" as SettingsTab, icon: "mail" as const },
@@ -10391,6 +10476,13 @@ const form = reactive<SettingsForm>({
   affiliate_rebate_per_invitee_cap: 0,
   affiliate_admin_recharge_enabled: false,
   default_concurrency: 1,
+  enterprise_concurrency: 500,
+  enterprise_member_concurrency: 50,
+  enterprise_member_daily_limit: 100,
+  enterprise_member_total_limit: 3000,
+  enterprise_transfer_personal_limit: 1,
+  enterprise_transfer_company_limit: 10,
+  enterprise_billing: { bank_credit_percent: 80, invoice_fee_percent: 6 },
   default_subscriptions: [],
   force_email_on_third_party_signup: false,
   default_user_rpm_limit: 0,
@@ -10454,6 +10546,8 @@ const form = reactive<SettingsForm>({
     visibility: "user" | "admin";
     sort_order: number;
     hide_open_button?: boolean;
+    show_for_enterprise?: boolean;
+    show_for_partner?: boolean;
   }>,
   custom_endpoints: [] as Array<{
     name: string;
@@ -12166,6 +12260,28 @@ const siteBillingModeHint = computed(() =>
   t(`admin.settings.features.siteBillingMode.hints.${SITE_BILLING_MODE_I18N_KEYS[siteBillingMode.value]}`),
 );
 
+const validEnterpriseLimits = computed(() =>
+  Number.isInteger(form.enterprise_concurrency) && Number.isInteger(form.enterprise_member_concurrency)
+  && form.enterprise_member_concurrency > 0 && form.enterprise_member_concurrency <= form.enterprise_concurrency
+  && form.enterprise_concurrency <= 2147483647
+);
+
+const validBillingRates = computed(() =>
+  [form.enterprise_billing.bank_credit_percent, form.enterprise_billing.invoice_fee_percent]
+    .every((value) => Number.isFinite(value) && value > 0 && value <= 100)
+);
+
+const validEnterpriseAmount = (value: number) =>
+  Number.isFinite(value) && value >= 0 && value < 1e12 && Number(value.toFixed(8)) === value;
+
+const validMemberLimits = computed(() =>
+  [form.enterprise_member_daily_limit, form.enterprise_member_total_limit].every(validEnterpriseAmount)
+);
+
+const validTransferLimits = computed(() =>
+  [form.enterprise_transfer_personal_limit, form.enterprise_transfer_company_limit].every(validEnterpriseAmount)
+);
+
 function isShopURL(value: string) {
   try {
     const url = new URL(value);
@@ -12177,6 +12293,26 @@ function isShopURL(value: string) {
 
 async function saveSettings() {
   if (loading.value || loadFailed.value || checkinToggleSaving.value) return;
+  if (!validEnterpriseLimits.value) {
+    activeTab.value = "enterprise";
+    appStore.showError(t("enterprise.defaultsInvalid"));
+    return;
+  }
+  if (!validBillingRates.value) {
+    activeTab.value = "enterprise";
+    appStore.showError(t("enterprise.billingInvalid"));
+    return;
+  }
+  if (!validMemberLimits.value) {
+    activeTab.value = "enterprise";
+    appStore.showError(t("enterprise.memberLimitsInvalid"));
+    return;
+  }
+  if (!validTransferLimits.value) {
+    activeTab.value = "enterprise";
+    appStore.showError(t("enterprise.transferInvalid"));
+    return;
+  }
   saving.value = true;
   try {
     const { first, second, active } = form.redeem_shops;
@@ -12397,6 +12533,13 @@ async function saveSettings() {
       affiliate_rebate_per_invitee_cap: Math.max(0, Number(form.affiliate_rebate_per_invitee_cap) || 0),
       affiliate_admin_recharge_enabled: form.affiliate_admin_recharge_enabled,
       default_concurrency: form.default_concurrency,
+      enterprise_concurrency: Number(form.enterprise_concurrency),
+      enterprise_member_concurrency: Number(form.enterprise_member_concurrency),
+      enterprise_member_daily_limit: form.enterprise_member_daily_limit,
+      enterprise_member_total_limit: form.enterprise_member_total_limit,
+      enterprise_transfer_personal_limit: form.enterprise_transfer_personal_limit,
+      enterprise_transfer_company_limit: form.enterprise_transfer_company_limit,
+      enterprise_billing: { ...form.enterprise_billing },
       default_subscriptions: normalizedDefaultSubscriptions,
       force_email_on_third_party_signup: form.force_email_on_third_party_signup,
       default_user_rpm_limit: form.default_user_rpm_limit,

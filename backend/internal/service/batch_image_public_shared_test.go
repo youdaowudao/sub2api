@@ -29,7 +29,7 @@ func newTestBatchImagePublicService(enabled bool) (*BatchImagePublicService, *fa
 			vertex,
 		),
 		Pricing:     &fakeBatchImagePricingResolver{unitPrice: 0.25},
-		BillingRepo: &fakeBatchImageBillingRepo{},
+		BillingRepo: &fakeBatchImageBillingRepo{repo: repo},
 		AuthCache:   &fakeBatchImageAuthCacheInvalidator{},
 		Config: &config.Config{BatchImage: config.BatchImageConfig{
 			Enabled:                 enabled,
@@ -190,6 +190,7 @@ type publicBatchImageProvider struct {
 	name           string
 	submits        []BatchImageInput
 	submitErr      error
+	afterSubmit    func()
 	cancelCount    int
 	cancelErr      error
 	result         string
@@ -203,6 +204,9 @@ func (p *publicBatchImageProvider) SupportsAccount(*Account) bool { return true 
 
 func (p *publicBatchImageProvider) Submit(_ context.Context, _ *BatchImageJob, _ *Account, input BatchImageInput) (*BatchProviderJob, error) {
 	p.submits = append(p.submits, input)
+	if p.afterSubmit != nil {
+		p.afterSubmit()
+	}
 	if p.submitErr != nil {
 		return nil, p.submitErr
 	}

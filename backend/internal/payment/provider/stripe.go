@@ -235,7 +235,7 @@ func (s *Stripe) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 
 	r, err := s.sc.V1Refunds.Create(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("stripe refund: %w", err)
+		return nil, fmt.Errorf("stripe refund: %w", payment.RefundSubmissionError(err))
 	}
 
 	refundStatus := payment.ProviderStatusPending

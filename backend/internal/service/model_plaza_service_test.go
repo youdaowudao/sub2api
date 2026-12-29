@@ -291,7 +291,7 @@ func TestPlazaSharedPoolUsesGatewayScope(t *testing.T) {
 	svc := newPlazaService(nil, groups, nil)
 	svc.groupRepo = repo
 	svc.videoGateway = &OpenAIGatewayService{cfg: &config.Config{RunMode: config.RunModeSimple}}
-	out, err := svc.ListGroupsForViewer(context.Background(), func(_ int64, exclusive bool) bool { return !exclusive }, nil)
+	out, err := svc.ListGroupsForViewer(context.Background(), visiblePublicPlazaGroup, nil)
 	require.NoError(t, err)
 	require.Equal(t, [][]int64{{1, 2}}, repo.reads)
 	require.Len(t, out, 2)
@@ -502,8 +502,7 @@ func TestPlazaVisibleGroupsBatchAndFailure(t *testing.T) {
 	svc := newPlazaService(nil, groups, nil)
 	svc.groupRepo = repo
 	ctx := context.Background()
-	visible := func(id int64, exclusive bool) bool { return !exclusive }
-	out, err := svc.ListGroupsForViewer(ctx, visible, nil)
+	out, err := svc.ListGroupsForViewer(ctx, visiblePublicPlazaGroup, nil)
 	require.NoError(t, err)
 	require.Equal(t, [][]int64{{3, 16}}, repo.reads)
 	require.Len(t, out, 2)
@@ -514,7 +513,7 @@ func TestPlazaVisibleGroupsBatchAndFailure(t *testing.T) {
 		require.Equal(t, slices.Sorted(maps.Keys(allowed)), slices.Sorted(maps.Keys(plazaModelsByName(g.Models))))
 	}
 	repo.accounts = nil
-	out, err = svc.ListGroupsForViewer(ctx, visible, nil)
+	out, err = svc.ListGroupsForViewer(ctx, visiblePublicPlazaGroup, nil)
 	require.NoError(t, err)
 	require.Len(t, out, 2)
 	// The gateway uses the platform catalogue for unmapped and empty pools.
@@ -523,7 +522,7 @@ func TestPlazaVisibleGroupsBatchAndFailure(t *testing.T) {
 		require.Nil(t, m.Pricing)
 	}
 	repo.err = errors.New("unavailable")
-	out, err = svc.ListGroupsForViewer(ctx, visible, nil)
+	out, err = svc.ListGroupsForViewer(ctx, visiblePublicPlazaGroup, nil)
 	require.ErrorIs(t, err, repo.err)
 	require.Empty(t, out)
 }

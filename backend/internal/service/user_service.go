@@ -65,10 +65,13 @@ var (
 
 // UserListFilters contains all filter options for listing users
 type UserListFilters struct {
-	Status    string // User status filter
-	Role      string // User role filter
-	Search    string // Search in email, username
-	GroupName string // Filter by allowed group name (fuzzy match)
+	Status        string // User status filter
+	Role          string // User role filter
+	Search        string // Search in email, username, notes and API keys
+	SearchCompany bool   // Match all members by company name in the admin user list.
+	CompanyList   bool
+	CompanyID     int64
+	GroupName     string // Filter by allowed group name (fuzzy match)
 	// APIKeyGroupID filters users who own at least one non-soft-deleted API key
 	// bound to this group (api_keys.group_id). 0 = no filter. Covers all three
 	// group types since it matches the key's group directly, not allowed_groups.
@@ -254,6 +257,7 @@ const (
 
 // UpdateProfileRequest 更新用户资料请求
 type UpdateProfileRequest struct {
+	CompanyNotifyEnabled   *bool    `json:"company_notify_enabled"`
 	Email                  *string  `json:"email"`
 	Username               *string  `json:"username"`
 	AvatarURL              *string  `json:"avatar_url"`
@@ -354,16 +358,16 @@ func (s *UserService) GetProfileIdentitySummaries(ctx context.Context, userID in
 		DingTalk: s.buildProviderIdentitySummary("dingtalk", user, records),
 	}
 
-	s.applyExplicitProviderAvailability(ctx, &summaries)
+	s.applyExplicitProviderAvailability(ctx, &summaries, user)
 	return summaries, nil
 }
 
-func (s *UserService) applyExplicitProviderAvailability(ctx context.Context, summaries *UserIdentitySummarySet) {
+func (s *UserService) applyExplicitProviderAvailability(ctx context.Context, summaries *UserIdentitySummarySet, user *User) {
 	if s == nil || summaries == nil || s.settingRepo == nil {
 		return
 	}
 
-	settings, err := s.settingRepo.GetMultiple(ctx, []string{
+	keys := []string{
 		SettingKeyLinuxDoConnectEnabled,
 		SettingKeyOIDCConnectEnabled,
 		SettingKeyWeChatConnectEnabled,
@@ -372,9 +376,19 @@ func (s *UserService) applyExplicitProviderAvailability(ctx context.Context, sum
 		SettingKeyWeChatConnectMobileEnabled,
 		SettingKeyWeChatConnectMode,
 		SettingKeyDingTalkConnectEnabled,
-	})
+	}
+	var companyKey string
+	if user.EnterpriseRole == EnterpriseAdmin {
+		companyKey = notificationEmailPreferenceKey(NotificationEmailEventEnterpriseBalance, user.Email)
+		keys = append(keys, companyKey)
+	}
+	settings, err := s.settingRepo.GetMultiple(ctx, keys)
 	if err != nil {
 		return
+	}
+	if companyKey != "" {
+		enabled := settings[companyKey] != "unsubscribed"
+		user.CompanyNotifyEnabled = &enabled
 	}
 
 	if raw, ok := settings[SettingKeyLinuxDoConnectEnabled]; ok && strings.TrimSpace(raw) != "" && raw != "true" {
@@ -501,6 +515,23 @@ func (s *UserService) updateProfile(ctx context.Context, userID int64, req Updat
 	if err != nil {
 		return nil, false, fmt.Errorf("get user: %w", err)
 	}
+	if req.CompanyNotifyEnabled != nil {
+		if user.EnterpriseRole != EnterpriseAdmin || s.settingRepo == nil {
+			return nil, false, ErrEnterpriseForbidden
+		}
+		if req.BalanceNotifyEnabled != nil || req.BalanceNotifyThreshold != nil || req.Email != nil || req.Username != nil || req.Concurrency != nil || req.AvatarURL != nil {
+			return nil, false, ErrEnterpriseConfig
+		}
+		preference := "subscribed"
+		if !*req.CompanyNotifyEnabled {
+			preference = "unsubscribed"
+		}
+		if err := s.settingRepo.Set(ctx, notificationEmailPreferenceKey(NotificationEmailEventEnterpriseBalance, user.Email), preference); err != nil {
+			return nil, false, err
+		}
+		user.CompanyNotifyEnabled = req.CompanyNotifyEnabled
+		return user, false, nil
+	}
 	cacheChanged := false
 
 	// fields 只登记本次请求真正带上的字段。余额、状态等列不由这里回写，
@@ -542,11 +573,23 @@ func (s *UserService) updateProfile(ctx context.Context, userID int64, req Updat
 	}
 
 	if req.BalanceNotifyEnabled != nil {
+		if user.EnterpriseID != 0 && *req.BalanceNotifyEnabled && s.settingRepo != nil {
+			event := NotificationEmailEventEnterpriseQuota
+			if user.EnterpriseRole == EnterpriseOwner {
+				event = NotificationEmailEventEnterpriseBalance
+			}
+			if err := s.settingRepo.Set(ctx, notificationEmailPreferenceKey(event, user.Email), "subscribed"); err != nil {
+				return nil, false, err
+			}
+		}
 		cacheChanged = cacheChanged || user.BalanceNotifyEnabled != *req.BalanceNotifyEnabled
 		user.BalanceNotifyEnabled = *req.BalanceNotifyEnabled
 		fields.BalanceNotifySettings = true
 	}
 	if req.BalanceNotifyThreshold != nil {
+		if user.EnterpriseID != 0 {
+			user.BalanceNotifyThresholdType = thresholdTypeFixed
+		}
 		if *req.BalanceNotifyThreshold <= 0 {
 			cacheChanged = cacheChanged || user.BalanceNotifyThreshold != nil
 			user.BalanceNotifyThreshold = nil // clear to system default

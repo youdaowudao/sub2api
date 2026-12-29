@@ -15,7 +15,7 @@ const { list, create, getKeyById, getPublicSettings, getAvailable, showSuccess, 
   showSuccess: vi.fn(),
   showError: vi.fn(),
   copyToClipboard: vi.fn().mockResolvedValue(true),
-  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; doc_url?: string; helper_script?: string; partner_preview_only?: boolean; partner_customer?: boolean; tool_site_id?: string; site_brand?: import('@/types').SiteBrand; redeem_page_enabled?: boolean } | null }
+  settings: { value: { payment_enabled: true } as { payment_enabled: boolean; payment_balance_disabled?: boolean; doc_url?: string; helper_script?: string; partner_preview_only?: boolean; partner_customer?: boolean; tool_site_id?: string; site_brand?: import('@/types').SiteBrand; redeem_page_enabled?: boolean } | null }
 }))
 
 vi.mock('@/api/keys', () => ({ keysAPI: { list, create, getById: getKeyById } }))
@@ -45,7 +45,7 @@ async function collapsedPanel() {
   return panel({ totalRequests: 11 })
 }
 
-async function panel(props: { totalApiKeys?: number; totalRequests?: number; balance?: number; accountId?: number; statsAccountId?: number } = {}) {
+async function panel(props: { employee?: boolean; companyOwner?: boolean; totalApiKeys?: number; totalRequests?: number; balance?: number; accountId?: number; statsAccountId?: number } = {}) {
   const w = mount(UserDashboardQuickStart, {
     props: { totalApiKeys: 0, totalRequests: 0, balance: 0, accountId: 7, statsAccountId: 7, ...props },
     global: { stubs: { Icon: true, QqGroupDialog: true, CreateKeyGuideDialog: true, RouterLink: { props: ['to'], template: '<a :data-to="typeof to === \'string\' ? to : JSON.stringify(to)"><slot /></a>' } } }
@@ -79,6 +79,28 @@ beforeEach(() => {
 })
 
 describe('quick start panel', () => {
+  it('starts with personal keys for employees and hides personal promotions for all company accounts', async () => {
+    const employee = await panel({ employee: true })
+    expect(employee.get('[data-testid="quick-start-step-1"] a').attributes('data-to')).toBe('/keys')
+    expect(employee.get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/purchase')
+    expect(employee.find('[data-testid="quick-start-balance"]').exists()).toBe(false)
+    const owner = await panel({ companyOwner: true })
+    expect(owner.get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/purchase')
+    expect(owner.text()).toContain('enterprise.balance')
+    for (const account of [employee, owner]) {
+      expect(account.find('[data-testid="quick-start-reward"]').exists()).toBe(false)
+      expect(account.text()).not.toContain('community.newcomerReward')
+      await account.get('[data-testid="quick-start-collapse"]').trigger('click')
+      expect(account.get('[data-testid="quick-start-tip"]').attributes('data-tip')).not.toBe('invite')
+    }
+  })
+
+  it('does not direct employees to subscription-only payments or redemption', async () => {
+    settings.value = { payment_enabled: true, payment_balance_disabled: true, redeem_page_enabled: true }
+    expect((await panel({ employee: true })).find('[data-testid="quick-start-recharge"]').exists()).toBe(false)
+    expect((await panel({ companyOwner: true })).get('[data-testid="quick-start-recharge"]').attributes('data-to')).toBe('/redeem')
+  })
+
   it.each(['', '12'])('never distributes the backup address via assistant or helper scripts (site %s)', async (scope) => {
     settings.value = { ...settings.value!, partner_preview_only: true, tool_site_id: scope }
     const w = await panel()

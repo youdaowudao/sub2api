@@ -59,6 +59,7 @@ func (c *testPartnerMailboxOTP) IncrVerificationCodeAttempts(_ context.Context, 
 func TestPartnerMailboxCanRegisterOnMainAndTwoSites(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)
+	enablePartnerCustomerRegistration(t)
 	accounts := newUserRepositoryWithSQL(client, integrationDB)
 	cfg := &config.Config{}
 	fixture := make([]byte, 32)

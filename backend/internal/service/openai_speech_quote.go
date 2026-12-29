@@ -76,7 +76,7 @@ func (s *OpenAIGatewayService) PrepareOpenAISpeechQuote(ctx context.Context, key
 	}
 	base := group.RateMultiplier
 	if key.PartnerSiteID == 0 {
-		base = s.ResolveUserGroupRateMultiplier(ctx, key.User.ID, group.ID, group.RateMultiplier)
+		base = s.ResolveUserGroupRateMultiplier(ctx, key.User.BalancePayerID(), group.ID, group.RateMultiplier)
 	}
 	multiplier, _ := computePeakAwareMultipliers(key, base, pricingAt)
 	if !videoRelayFiniteNonnegative(base) || !videoRelayFiniteNonnegative(multiplier) {

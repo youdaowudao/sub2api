@@ -280,6 +280,12 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 		}
 	}
 	if existingIdentityUser != nil {
+		if existingIdentityUser.EnterpriseID != nil {
+			if err := h.authService.CheckEnterpriseLogin(c.Request.Context(), &service.User{EnterpriseID: *existingIdentityUser.EnterpriseID}); err != nil {
+				redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
+				return
+			}
+		}
 		if err := h.ensureWeChatRuntimeIdentityBinding(c.Request.Context(), existingIdentityUser.ID, identityRef, upstreamClaims); err != nil {
 			redirectOAuthError(c, frontendCallback, "session_error", infraerrors.Reason(err), infraerrors.Message(err))
 			return

@@ -224,7 +224,7 @@ func (h *TicketHandler) submit(c *gin.Context, id int64) {
 	}
 	ctx := c.Request.Context()
 	if cmd.OrderID != 0 {
-		if _, err := h.payments.GetOrder(ctx, cmd.OrderID, actor.ID); err != nil {
+		if _, err := h.payments.GetActorOrder(ctx, cmd.OrderID, enterpriseActor(c)); err != nil {
 			response.NotFound(c, "找不到这笔订单，请取消关联后再提交")
 			return
 		}

@@ -78,6 +78,7 @@ type ChangePasswordRequest struct {
 
 // UpdateProfileRequest represents the update profile request payload
 type UpdateProfileRequest struct {
+	CompanyNotifyEnabled   *bool    `json:"company_notify_enabled"`
 	Username               *string  `json:"username"`
 	AvatarURL              *string  `json:"avatar_url"`
 	BalanceNotifyEnabled   *bool    `json:"balance_notify_enabled"`
@@ -85,6 +86,7 @@ type UpdateProfileRequest struct {
 }
 
 type userProfileResponse struct {
+	CompanyNotifyEnabled *bool `json:"company_notify_enabled,omitempty"`
 	dto.User
 	AvatarURL         string                                 `json:"avatar_url,omitempty"`
 	AvatarSource      *userProfileSourceContext              `json:"avatar_source,omitempty"`
@@ -116,7 +118,7 @@ func (h *UserHandler) GetProfile(c *gin.Context) {
 		return
 	}
 
-	userData, err := h.userService.GetProfile(c.Request.Context(), subject.UserID)
+	userData, err := h.userService.GetProfile(service.WithEnterpriseStatus(c.Request.Context()), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -175,12 +177,13 @@ func (h *UserHandler) UpdateProfile(c *gin.Context) {
 	}
 
 	svcReq := service.UpdateProfileRequest{
+		CompanyNotifyEnabled:   req.CompanyNotifyEnabled,
 		Username:               req.Username,
 		AvatarURL:              req.AvatarURL,
 		BalanceNotifyEnabled:   req.BalanceNotifyEnabled,
 		BalanceNotifyThreshold: req.BalanceNotifyThreshold,
 	}
-	updatedUser, err := h.userService.UpdateProfile(c.Request.Context(), subject.UserID, svcReq)
+	updatedUser, err := h.userService.UpdateProfile(service.WithEnterpriseStatus(c.Request.Context()), subject.UserID, svcReq)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -254,9 +257,11 @@ type StartIdentityBindingRequest struct {
 }
 
 type BindEmailIdentityRequest struct {
-	Email      string `json:"email" binding:"required,email"`
-	VerifyCode string `json:"verify_code" binding:"required"`
-	Password   string `json:"password" binding:"required"`
+	EnterpriseToken string `json:"enterprise_token"`
+	EnterpriseCode  string `json:"enterprise_code"`
+	Email           string `json:"email" binding:"required,email"`
+	VerifyCode      string `json:"verify_code" binding:"required"`
+	Password        string `json:"password" binding:"required"`
 }
 
 type SendEmailBindingCodeRequest struct {
@@ -292,6 +297,10 @@ func (h *UserHandler) StartIdentityBinding(c *gin.Context) {
 // BindEmailIdentity verifies and binds a local email identity for the current user.
 // POST /api/v1/user/account-bindings/email
 func (h *UserHandler) BindEmailIdentity(c *gin.Context) {
+	h.bindEmailIdentity(c, nil)
+}
+
+func (h *UserHandler) bindEmailIdentity(c *gin.Context, totp *service.TotpService) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
@@ -308,8 +317,26 @@ func (h *UserHandler) BindEmailIdentity(c *gin.Context) {
 		return
 	}
 
+	ctx := c.Request.Context()
+	if subject.EnterpriseID > 0 && req.EnterpriseToken != "" && totp != nil {
+		session, err := totp.GetLoginSession(ctx, req.EnterpriseToken)
+		if err != nil {
+			response.ErrorFrom(c, service.ErrServiceUnavailable)
+			return
+		}
+		user, err := h.userService.GetByID(ctx, subject.UserID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if err := totp.VerifyEnterpriseSession(ctx, session, user, req.EnterpriseToken, req.EnterpriseCode, service.EnterpriseChangeEmail); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		ctx = service.WithEnterpriseLoginProof(ctx, user)
+	}
 	updatedUser, err := h.authService.BindEmailIdentity(
-		c.Request.Context(),
+		service.WithEnterpriseStatus(ctx),
 		subject.UserID,
 		req.Email,
 		req.VerifyCode,
@@ -339,7 +366,7 @@ func (h *UserHandler) UnbindIdentity(c *gin.Context) {
 	}
 
 	updatedUser, unbound, err := h.userService.UnbindUserAuthProviderWithResult(
-		c.Request.Context(),
+		service.WithEnterpriseStatus(c.Request.Context()),
 		subject.UserID,
 		c.Param("provider"),
 	)
@@ -447,7 +474,7 @@ func (h *UserHandler) VerifyNotifyEmail(c *gin.Context) {
 	}
 
 	// Return updated user
-	updatedUser, err := h.userService.GetByID(c.Request.Context(), subject.UserID)
+	updatedUser, err := h.userService.GetByID(service.WithEnterpriseStatus(c.Request.Context()), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -489,7 +516,7 @@ func (h *UserHandler) RemoveNotifyEmail(c *gin.Context) {
 	}
 
 	// Return updated user
-	updatedUser, err := h.userService.GetByID(c.Request.Context(), subject.UserID)
+	updatedUser, err := h.userService.GetByID(service.WithEnterpriseStatus(c.Request.Context()), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -531,7 +558,7 @@ func (h *UserHandler) ToggleNotifyEmail(c *gin.Context) {
 		return
 	}
 
-	updatedUser, err := h.userService.GetByID(c.Request.Context(), subject.UserID)
+	updatedUser, err := h.userService.GetByID(service.WithEnterpriseStatus(c.Request.Context()), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -562,21 +589,22 @@ func userProfileResponseFromService(user *service.User, identities service.UserI
 	bindings := userProfileBindingMap(identities)
 	profileSources, avatarSource, usernameSource := inferUserProfileSources(user, identities)
 	return userProfileResponse{
-		User:              *base,
-		AvatarURL:         user.AvatarURL,
-		AvatarSource:      avatarSource,
-		UsernameSource:    usernameSource,
-		DisplayNameSource: usernameSource,
-		NicknameSource:    usernameSource,
-		ProfileSources:    profileSources,
-		Identities:        identities,
-		AuthBindings:      bindings,
-		IdentityBindings:  bindings,
-		EmailBound:        identities.Email.Bound,
-		LinuxDoBound:      identities.LinuxDo.Bound,
-		OIDCBound:         identities.OIDC.Bound,
-		WeChatBound:       identities.WeChat.Bound,
-		DingTalkBound:     identities.DingTalk.Bound,
+		CompanyNotifyEnabled: user.CompanyNotifyEnabled,
+		User:                 *base,
+		AvatarURL:            user.AvatarURL,
+		AvatarSource:         avatarSource,
+		UsernameSource:       usernameSource,
+		DisplayNameSource:    usernameSource,
+		NicknameSource:       usernameSource,
+		ProfileSources:       profileSources,
+		Identities:           identities,
+		AuthBindings:         bindings,
+		IdentityBindings:     bindings,
+		EmailBound:           identities.Email.Bound,
+		LinuxDoBound:         identities.LinuxDo.Bound,
+		OIDCBound:            identities.OIDC.Bound,
+		WeChatBound:          identities.WeChat.Bound,
+		DingTalkBound:        identities.DingTalk.Bound,
 	}
 }
 

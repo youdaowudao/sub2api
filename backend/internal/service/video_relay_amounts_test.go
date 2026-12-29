@@ -58,6 +58,11 @@ func TestVideoRelaySettlementAmountGuard(t *testing.T) {
 
 func TestVideoRelayQuotedInsufficientBalance(t *testing.T) {
 	q := videoRelayReservationQuote(4.98, false, nil, 6, "720p", 1)
+	member := videoRelayBalanceFailure(q, ErrEnterpriseBalanceInsufficient)
+	require.Equal(t, 402, member.Status)
+	require.Equal(t, "4.98000000", member.BillingDetail.RequiredAmount)
+	require.Nil(t, member.BillingDetail.AvailableBalance)
+	require.Nil(t, member.BillingDetail.Shortfall)
 	err := videoRelayBalanceFailure(q, &VideoRelayInsufficientBalance{Available: "4.00000000"})
 	require.Equal(t, "4.98000000", err.BillingDetail.RequiredAmount)
 	require.Equal(t, "0.98000000", *err.BillingDetail.Shortfall)

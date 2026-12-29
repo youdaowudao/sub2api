@@ -50,7 +50,7 @@
 
       <!-- 分组分节的模型清单 -->
       <div v-if="filteredGroups.length > 0" class="space-y-5">
-        <PlazaGroupSection v-for="g in filteredGroups" :key="g.id" :group="g" />
+        <PlazaGroupSection v-for="g in filteredGroups" :key="g.id" :group="g" :enterprise="!!authStore.user?.enterprise_id" />
       </div>
       <div
         v-else

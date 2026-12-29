@@ -78,7 +78,7 @@ func (h *PaymentHandler) GetOrderDetail(c *gin.Context) {
 	if !ok {
 		return
 	}
-	order, err := h.paymentService.GetOrderByID(c.Request.Context(), orderID)
+	order, err := h.paymentService.GetAdminOrderDetail(c.Request.Context(), orderID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -117,6 +117,7 @@ func (h *PaymentHandler) RetryFulfillment(c *gin.Context) {
 }
 
 type AdminPaymentOrderResult struct {
+	OperatorEmail       string     `json:"operator_email,omitempty"`
 	ID                  int64      `json:"id"`
 	UserID              int64      `json:"user_id"`
 	UserEmail           string     `json:"user_email,omitempty"`
@@ -176,6 +177,7 @@ func sanitizeAdminPaymentOrderForResponse(order *dbent.PaymentOrder) *AdminPayme
 		return nil
 	}
 	return &AdminPaymentOrderResult{
+		OperatorEmail:       service.PaymentOperatorEmail(order),
 		ID:                  order.ID,
 		UserID:              order.UserID,
 		UserEmail:           order.UserEmail,

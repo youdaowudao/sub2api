@@ -68,7 +68,7 @@ func partnerOrderBinding(ctx context.Context, client *dbent.Client, req CreateOr
 	if err != nil {
 		return 0, 0, fmt.Errorf("load partner recipient: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var siteID int64
 	var raw string
 	if !rows.Next() {
@@ -199,7 +199,7 @@ func applyPartnerPayment(ctx context.Context, client *dbent.Client, o *dbent.Pay
 	if err != nil {
 		return 0, fmt.Errorf("post partner payment: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err = rows.Err(); err != nil {
 			return 0, err

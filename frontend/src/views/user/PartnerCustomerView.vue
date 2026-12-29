@@ -42,10 +42,10 @@
         <template v-else>
           <p v-if="book === 'orders' || book === 'balance'" class="text-xs text-gray-500">{{ tr(book + 'Hint') }}</p>
           <div class="overflow-x-auto">
-            <table class="w-full text-left text-sm tabular-nums">
+            <AdminColumnTable :layout-key="auth.isAdmin ? 'partner-customer-' + book : undefined" class="w-full text-left text-sm tabular-nums">
               <thead>
                 <tr>
-                  <th v-for="label in columns" :key="label" scope="col" class="whitespace-nowrap py-2 pr-5 font-medium text-gray-500">
+                  <th v-for="label in columns" :key="label" :data-column-key="label" scope="col" class="whitespace-nowrap py-2 pr-5 font-medium text-gray-500">
                     {{ tr(label === 'balance' ? 'after' : label) }}
                   </th>
                 </tr>
@@ -63,7 +63,7 @@
                   </td>
                 </tr>
               </tbody>
-            </table>
+            </AdminColumnTable>
           </div>
         </template>
         <footer v-if="pageNumber > 1 || page?.more" class="flex justify-end gap-3 text-sm">
@@ -77,6 +77,7 @@
 </template>
 
 <script setup lang="ts">
+import AdminColumnTable from '@/components/common/AdminColumnTable.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'

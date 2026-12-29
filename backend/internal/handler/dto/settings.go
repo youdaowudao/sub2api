@@ -9,14 +9,16 @@ import (
 
 // CustomMenuItem represents a user-configured custom menu entry.
 type CustomMenuItem struct {
-	ID             string `json:"id"`
-	Label          string `json:"label"`
-	IconSVG        string `json:"icon_svg"`
-	URL            string `json:"url"`
-	PageSlug       string `json:"page_slug,omitempty"`
-	Visibility     string `json:"visibility"` // "user" or "admin"
-	SortOrder      int    `json:"sort_order"`
-	HideOpenButton bool   `json:"hide_open_button,omitempty"`
+	ShowForEnterprise *bool  `json:"show_for_enterprise,omitempty"`
+	ShowForPartner    *bool  `json:"show_for_partner,omitempty"`
+	ID                string `json:"id"`
+	Label             string `json:"label"`
+	IconSVG           string `json:"icon_svg"`
+	URL               string `json:"url"`
+	PageSlug          string `json:"page_slug,omitempty"`
+	Visibility        string `json:"visibility"` // "user" or "admin"
+	SortOrder         int    `json:"sort_order"`
+	HideOpenButton    bool   `json:"hide_open_button,omitempty"`
 }
 
 // CustomEndpoint represents an admin-configured API endpoint for quick copy.
@@ -186,15 +188,22 @@ type SystemSettings struct {
 	CustomMenuItems             []CustomMenuItem `json:"custom_menu_items"`
 	CustomEndpoints             []CustomEndpoint `json:"custom_endpoints"`
 
-	DefaultConcurrency           int                          `json:"default_concurrency"`
-	DefaultBalance               float64                      `json:"default_balance"`
-	AffiliateRebateRate          float64                      `json:"affiliate_rebate_rate"`
-	AffiliateRebateFreezeHours   int                          `json:"affiliate_rebate_freeze_hours"`
-	AffiliateRebateDurationDays  int                          `json:"affiliate_rebate_duration_days"`
-	AffiliateRebatePerInviteeCap float64                      `json:"affiliate_rebate_per_invitee_cap"`
-	AdminRechargeRebateEnabled   bool                         `json:"affiliate_admin_recharge_enabled"`
-	DefaultUserRPMLimit          int                          `json:"default_user_rpm_limit"`
-	DefaultSubscriptions         []DefaultSubscriptionSetting `json:"default_subscriptions"`
+	DefaultConcurrency              int                            `json:"default_concurrency"`
+	EnterpriseConcurrency           int                            `json:"enterprise_concurrency"`
+	EnterpriseMemberConcurrency     int                            `json:"enterprise_member_concurrency"`
+	EnterpriseMemberDailyLimit      float64                        `json:"enterprise_member_daily_limit"`
+	EnterpriseMemberTotalLimit      float64                        `json:"enterprise_member_total_limit"`
+	EnterpriseTransferPersonalLimit float64                        `json:"enterprise_transfer_personal_limit"`
+	EnterpriseTransferCompanyLimit  float64                        `json:"enterprise_transfer_company_limit"`
+	EnterpriseBilling               service.EnterpriseBillingRates `json:"enterprise_billing"`
+	DefaultBalance                  float64                        `json:"default_balance"`
+	AffiliateRebateRate             float64                        `json:"affiliate_rebate_rate"`
+	AffiliateRebateFreezeHours      int                            `json:"affiliate_rebate_freeze_hours"`
+	AffiliateRebateDurationDays     int                            `json:"affiliate_rebate_duration_days"`
+	AffiliateRebatePerInviteeCap    float64                        `json:"affiliate_rebate_per_invitee_cap"`
+	AdminRechargeRebateEnabled      bool                           `json:"affiliate_admin_recharge_enabled"`
+	DefaultUserRPMLimit             int                            `json:"default_user_rpm_limit"`
+	DefaultSubscriptions            []DefaultSubscriptionSetting   `json:"default_subscriptions"`
 
 	// Model fallback configuration
 	EnableModelFallback      bool   `json:"enable_model_fallback"`

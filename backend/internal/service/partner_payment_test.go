@@ -11,6 +11,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEnterprisePartnerStockPermission(t *testing.T) {
+	owner := EnterpriseIdentity{UserID: 7, CompanyID: 7, Role: EnterpriseOwner}
+	require.True(t, owner.AllowsPayment(PartnerStockOrder))
+	require.False(t, owner.AllowsPayment(payment.OrderTypeSubscription))
+	for _, role := range []string{EnterpriseAdmin, EnterpriseMember} {
+		person := EnterpriseIdentity{UserID: 8, CompanyID: 7, Role: role}
+		require.False(t, person.AllowsPayment(PartnerStockOrder))
+		require.True(t, person.AllowsPayment(payment.OrderTypeBalance))
+	}
+}
+
 func TestPartnerPaymentDestination(t *testing.T) {
 	main := context.Background()
 	host := &PartnerHost{ID: 8, Enabled: true, OnlinePayment: true}

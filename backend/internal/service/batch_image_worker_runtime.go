@@ -26,11 +26,12 @@ func ProvideBatchImageWorkerRuntime(
 	accountRepo AccountRepository,
 	queue BatchImageQueue,
 	billingRepo UsageBillingRepository,
-	usageLogRepo UsageLogRepository,
+	billingCache *BillingCacheService,
 	pricing *BatchImageModelPricingResolver,
 	authCache APIKeyAuthCacheInvalidator,
 	cfg *config.Config,
 	ops *AsyncTaskErrorRecorder,
+	notifications *BalanceNotifyService,
 ) *BatchImageWorkerRuntime {
 	processor := &BatchImagePipelineProcessor{
 		ProviderProcessor: &BatchImageProviderProcessor{
@@ -39,27 +40,30 @@ func ProvideBatchImageWorkerRuntime(
 			ProviderRegistry: NewBatchImageProviderRegistryFromConfig(cfg),
 			AccountResolver:  &BatchImageAccountRepositoryResolver{Repo: accountRepo},
 			BillingRepo:      billingRepo,
+			BillingCache:     billingCache,
 			AuthCache:        authCache,
 		},
 		SettlementService: &BatchImageSettlementService{
-			Ops:          ops,
-			Repo:         repo,
-			BillingRepo:  billingRepo,
-			UsageLogRepo: usageLogRepo,
-			Pricing:      pricing,
-			AuthCache:    authCache,
-			Config:       cfg,
+			Notifications: notifications,
+			Ops:           ops,
+			Repo:          repo,
+			BillingRepo:   billingRepo,
+			BillingCache:  billingCache,
+			Pricing:       pricing,
+			AuthCache:     authCache,
+			Config:        cfg,
 		},
 	}
 	runtime := NewBatchImageWorkerRuntime(NewBatchImageWorker(queue, processor, NewBatchImageWorkerOptionsFromConfig(cfg)), cfg)
 	runtime.billingRecovery = &BatchImageBillingRecoveryService{
-		Ops:        ops,
-		Repo:       repo,
-		Billing:    billingRepo,
-		AuthCache:  authCache,
-		Queue:      queue,
-		StaleAfter: NewBatchImageWorkerOptionsFromConfig(cfg).StaleActiveAfter,
-		Limit:      NewBatchImageWorkerOptionsFromConfig(cfg).RecoverLimit,
+		Queue:        queue,
+		Ops:          ops,
+		Repo:         repo,
+		Billing:      billingRepo,
+		BillingCache: billingCache,
+		AuthCache:    authCache,
+		StaleAfter:   NewBatchImageWorkerOptionsFromConfig(cfg).StaleActiveAfter,
+		Limit:        NewBatchImageWorkerOptionsFromConfig(cfg).RecoverLimit,
 	}
 	runtime.Start()
 	return runtime

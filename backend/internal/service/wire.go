@@ -192,8 +192,9 @@ func ProvideUserAccountBlockService(cache UserAccountBlockCache, settings *Setti
 	return blocks
 }
 
-func ProvideBatchImagePublicService(repo BatchImageRepository, accountRepo AccountRepository, groupRepo GroupRepository, userGroupRateRepo UserGroupRateRepository, queue BatchImageQueue, pricing *BatchImageModelPricingResolver, billingRepo UsageBillingRepository, authCache APIKeyAuthCacheInvalidator, cfg *config.Config, blocks *UserAccountBlockService) *BatchImagePublicService {
+func ProvideBatchImagePublicService(repo BatchImageRepository, accountRepo AccountRepository, groupRepo GroupRepository, userGroupRateRepo UserGroupRateRepository, queue BatchImageQueue, pricing *BatchImageModelPricingResolver, billingRepo UsageBillingRepository, authCache APIKeyAuthCacheInvalidator, cfg *config.Config, blocks *UserAccountBlockService, billingCache *BillingCacheService) *BatchImagePublicService {
 	svc := NewBatchImagePublicService(repo, accountRepo, groupRepo, userGroupRateRepo, queue, pricing, billingRepo, authCache, cfg)
+	svc.BillingCache = billingCache
 	svc.SetUserAccountBlockService(blocks)
 	return svc
 }
@@ -1081,8 +1082,9 @@ func ProvidePaymentConfigService(entClient *dbent.Client, settingRepo SettingRep
 }
 
 // ProvideBalanceNotifyService creates BalanceNotifyService
-func ProvideBalanceNotifyService(emailService *EmailService, settingRepo SettingRepository, accountRepo AccountRepository, notificationEmailService *NotificationEmailService, partnerSites *PartnerService) *BalanceNotifyService {
+func ProvideBalanceNotifyService(emailService *EmailService, settingRepo SettingRepository, accountRepo AccountRepository, notificationEmailService *NotificationEmailService, userRepo UserRepository, partnerSites *PartnerService) *BalanceNotifyService {
 	svc := NewBalanceNotifyService(emailService, settingRepo, accountRepo)
+	svc.enterpriseReader, _ = userRepo.(enterpriseAlertReader)
 	svc.partnerSites = partnerSites
 	svc.SetNotificationEmailService(notificationEmailService)
 	return svc

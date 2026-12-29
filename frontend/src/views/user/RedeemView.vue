@@ -30,10 +30,12 @@
           </div>
           <div class="space-y-4 p-5">
             <div class="flex items-center justify-between gap-2 text-sm text-gray-500 dark:text-dark-300">
-              <span>{{ t('redeem.currentBalance') }}
+              <span v-if="user?.enterprise_role === 'admin'">{{ t('enterprise.companyRedeem') }}</span>
+              <span v-else>
+                {{ t(user?.enterprise_role === 'owner' ? 'enterprise.balance' : 'redeem.currentBalance') }}
                 <strong class="ml-1 text-lg tabular-nums text-gray-900 dark:text-white">¥{{ user?.balance?.toFixed(2) || '0.00' }}</strong>
               </span>
-              <span>{{ t('redeem.concurrency') }} {{ user?.concurrency || 0 }}</span>
+              <span v-if="!user?.enterprise_id">{{ t('redeem.concurrency') }} {{ user?.concurrency || 0 }}</span>
             </div>
             <form class="space-y-3" @submit.prevent="handleRedeem">
               <div class="flex flex-wrap items-center justify-between gap-2">
@@ -174,7 +176,7 @@
                 class="mt-2 list-inside list-disc space-y-1 text-sm text-primary-700 dark:text-primary-400"
               >
                 <li>{{ t('redeem.codeRule1') }}</li>
-                <li>{{ t('redeem.codeRule2') }}</li>
+                <li v-if="!user?.enterprise_id">{{ t('redeem.codeRule2') }}</li>
                 <li>
                   {{ t('redeem.codeRule3') }}
                   <span
@@ -189,7 +191,10 @@
             </details>
           </div>
         </section>
-        <section class="card history">
+        <router-link v-if="user?.enterprise_role === 'admin'" to="/enterprise?tab=finance" class="text-primary-600 dark:text-primary-400">
+          {{ t('enterprise.ledger') }} →
+        </router-link>
+        <section v-else class="card history">
           <h2 class="sticky top-0 z-10 flex items-center gap-2 border-b border-gray-100 bg-white px-4 py-3 text-sm font-semibold dark:border-dark-700 dark:bg-dark-900">
             <Icon name="clock" size="sm" class="text-gray-400" />
             {{ t('redeem.records') }}
@@ -496,7 +501,7 @@ const handleRedeem = async () => {
     }
 
     // If subscription type, immediately refresh subscription status
-    if (result.type === 'subscription') {
+    if (result.type === 'subscription' && !user.value?.enterprise_id) {
       try {
         await subscriptionStore.fetchActiveSubscriptions(true) // force refresh
       } catch (error) {
@@ -509,8 +514,7 @@ const handleRedeem = async () => {
     redeemCode.value = ''
     notice.value = ''
 
-    // Refresh history
-    await fetchHistory()
+    if (user.value?.enterprise_role !== 'admin') await fetchHistory()
 
     // Show success toast
     appStore.showSuccess(t('redeem.codeRedeemSuccess'))
@@ -524,7 +528,7 @@ const handleRedeem = async () => {
 }
 
 onMounted(async () => {
-  fetchHistory()
+  if (user.value?.enterprise_role !== 'admin') fetchHistory()
   try {
     const settings = await authAPI.getPublicSettings()
     shopURL.value = sanitizeUrl(settings.redeem_shop_url || '')

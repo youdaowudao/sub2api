@@ -55,6 +55,7 @@ const backendModeDBTimeout = 5 * time.Second
 
 // cachedGatewayForwardingSettings 缓存网关转发行为设置（进程内缓存，60s TTL）
 type cachedGatewayForwardingSettings struct {
+	enterpriseThreshold                   float64
 	openAIResponsesHistoryFailoverEnabled bool
 	geminiImageResponseReadMaxMiB         int
 	openAINativeTPMStreamRecoveryEnabled  bool
@@ -1029,6 +1030,7 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 		defer cancel()
 		values, err := s.settingRepo.GetMultiple(dbCtx, []string{
 			SettingKeyOpenAITTFTMode,
+			SettingKeyBalanceLowNotifyThreshold,
 			SettingKeyGeminiImageResponseReadMaxMiB,
 			SettingKeyOpenAINativeTPMStreamRecoveryEnabled,
 			SettingKeyEnableFingerprintUnification,
@@ -1045,7 +1047,9 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 		})
 		if err != nil {
 			slog.Warn("failed to get gateway forwarding settings", "error", err)
+			previous, _ := gatewayForwardingCache.Load().(*cachedGatewayForwardingSettings)
 			published := publishGatewayForwardingSettings(epoch, &cachedGatewayForwardingSettings{
+				enterpriseThreshold:              previous.enterpriseThresholdOrDefault(),
 				geminiImageResponseReadMaxMiB:    defaultGeminiImageResponseReadMaxMiB,
 				openAITTFTMode:                   OpenAITTFTModeSemantic,
 				fingerprintUnification:           true,
@@ -1082,7 +1086,9 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 		if v, ok := values[SettingKeyEnableClientDatelineNormalization]; ok && v != "" {
 			clientDatelineNormalization = v == "true"
 		}
+		threshold, _ := strconv.ParseFloat(values[SettingKeyBalanceLowNotifyThreshold], 64)
 		published := publishGatewayForwardingSettings(epoch, &cachedGatewayForwardingSettings{
+			enterpriseThreshold:                  threshold,
 			geminiImageResponseReadMaxMiB:        parseGeminiImageResponseReadMaxMiB(values),
 			openAINativeTPMStreamRecoveryEnabled: parseOpenAINativeTPMStreamRecoveryEnabled(values),
 			openAITTFTMode:                       ttftMode,

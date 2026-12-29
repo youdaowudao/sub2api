@@ -94,6 +94,19 @@ describe('useAuthStore', () => {
     expect(store.unreadTickets).toBe(unread + 1)
   })
 
+  it('keeps the latest finance count and the support events from a slower profile', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue({ ...fakeAuthResponse, user: fakeAdminUser })
+    await store.login({ email: 'test@example.com', password: '123456' })
+    let complete!: (value: unknown) => void
+    mockGetCurrentUser.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    const first = store.refreshUser()
+    store.updateFinance(1)
+    complete({ data: { ...fakeAdminUser, tickets: { open: {}, unread: {}, managed: 4, latest_event: 15, finance: 2, latest_invoice: 13 } } })
+    await first
+    expect(store.tickets).toMatchObject({ managed: 4, latest_event: 15, finance: 1, latest_invoice: 13 })
+  })
+
   it('checks on the next automatic refresh after a timer fires a few milliseconds late', async () => {
     const store = useAuthStore()
     mockLogin.mockResolvedValue(fakeAuthResponse)
@@ -801,6 +814,24 @@ describe('useAuthStore', () => {
       mockGetCurrentUser.mockResolvedValue({ data: { ...fakeUser, balance: 12.1 } })
       await store.refreshUser()
       expect(store.user?.balance).toBe(12.1)
+    })
+
+    it('切回个人后，较早的资料请求不会恢复企业身份', async () => {
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+      let resolve!: (value: { data: typeof fakeUser }) => void
+      mockGetCurrentUser.mockReturnValueOnce(new Promise(r => { resolve = r }))
+      const pending = store.refreshUser()
+      store.applyEnterpriseIdentity(fakeUser.id, { enterprise_id: undefined, enterprise_role: undefined, balance_notify_enabled: false })
+      const previous = { ...fakeUser, enterprise_id: fakeUser.id, enterprise_role: 'owner', enterprise_name: 'Old company', enterprise_short_name: 'Old', balance_notify_enabled: true }
+      resolve({ data: previous })
+      await pending
+      expect(store.user?.enterprise_id).toBeUndefined()
+      expect(store.user?.enterprise_name).toBeUndefined()
+      expect(store.user?.enterprise_short_name).toBeUndefined()
+      expect(store.user?.balance_notify_enabled).toBe(false)
+      expect(JSON.parse(localStorage.getItem('auth_user')!).enterprise_role).toBeUndefined()
     })
 
     it('未认证时抛出错误', async () => {

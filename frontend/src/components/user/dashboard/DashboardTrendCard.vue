@@ -23,7 +23,7 @@
           <g v-for="tick in ticks" :key="tick.index">
             <line :x1="left" :x2="width-right" :y1="tick.y" :y2="tick.y" stroke="var(--trend-grid)" :stroke-dasharray="tick.index ? '3 4' : undefined" />
             <text :x="left - 8" :y="tick.y + 4" text-anchor="end">{{ tick.primary }}</text>
-            <text v-if="mode !== 'req' && tick.secondary !== null" :x="width-right+8" :y="tick.y+4">{{ tick.secondary }}</text>
+            <text v-if="showSecondary && tick.secondary !== null" :x="width-right+8" :y="tick.y+4">{{ tick.secondary }}</text>
           </g>
           <text v-for="label in labels" :key="label.index" :x="x(label.index)" :y="height-6" text-anchor="middle">{{ label.text }}</text>
           <template v-if="mode !== 'cost'">
@@ -36,9 +36,9 @@
           <template v-else>
             <path :d="areaPath" fill="url(#dashboard-trend-area)" />
             <path :d="linePath(actualPoints)" fill="none" stroke="var(--trend-primary)" stroke-width="2.4" stroke-linejoin="round" />
-            <path :d="linePath(standardPoints)" fill="none" stroke="var(--trend-standard)" stroke-width="1.8" stroke-dasharray="5 4" />
+            <path v-if="!actualOnly" :d="linePath(standardPoints)" fill="none" stroke="var(--trend-standard)" stroke-width="1.8" stroke-dasharray="5 4" />
             <circle v-if="actualPoints.length === 1" data-testid="trend-actual-point" :cx="actualPoints[0].x" :cy="actualPoints[0].y" r="4" fill="var(--trend-primary)" />
-            <circle v-if="standardPoints.length === 1" data-testid="trend-standard-point" :cx="standardPoints[0].x" :cy="standardPoints[0].y" r="6" fill="none" stroke="var(--trend-standard)" stroke-width="1.8" stroke-dasharray="3 2" />
+            <circle v-if="!actualOnly && standardPoints.length === 1" data-testid="trend-standard-point" :cx="standardPoints[0].x" :cy="standardPoints[0].y" r="6" fill="none" stroke="var(--trend-standard)" stroke-width="1.8" stroke-dasharray="3 2" />
             <template v-if="selectedPoint">
               <line :x1="x(selectedPoint.index)" :x2="x(selectedPoint.index)" :y1="top" :y2="bottom" stroke="rgb(var(--p500) / .5)" stroke-dasharray="3 3" />
               <circle :cx="x(selectedPoint.index)" :cy="y(selectedPoint.point.actual_cost)" r="5" fill="var(--trend-primary)" stroke="white" stroke-width="2" />
@@ -54,7 +54,7 @@
             <div><span>{{ t('dashboard.requests') }}</span><span>{{ formatNumber(selectedPoint.point.requests) }}</span></div>
           </template>
           <div v-else-if="mode === 'req'"><span>{{ t('dashboard.requests') }}</span><span>{{ formatNumber(selectedPoint.point.requests) }}</span></div>
-          <template v-else><div><span>{{ t('dashboard.actual') }}</span><span>¥{{ formatCost(selectedPoint.point.actual_cost) }}</span></div><div><span>{{ t('dashboard.standard') }}</span><span>${{ formatCost(selectedPoint.point.cost) }}</span></div></template>
+          <template v-else><div><span>{{ t('dashboard.actual') }}</span><span>¥{{ formatCost(selectedPoint.point.actual_cost) }}</span></div><div v-if="!actualOnly"><span>{{ t('dashboard.standard') }}</span><span>${{ formatCost(selectedPoint.point.cost) }}</span></div></template>
         </div>
       </div>
     </template>
@@ -69,7 +69,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import type { TrendDataPoint } from '@/types'
 import { avgPerRequest, axisMaximum, axisRatio, axisLabel, completeTrend, findPeak, formatBalance, formatCost, formatNumber, formatTokens, type Granularity } from '@/utils/dashboardMetrics'
 
-const props = defineProps<{ trend: TrendDataPoint[]; startDate: string; endDate: string; granularity: Granularity; loading: boolean; error: boolean }>()
+const props = defineProps<{ trend: TrendDataPoint[]; startDate: string; endDate: string; granularity: Granularity; loading: boolean; error: boolean; actualOnly?: boolean }>()
 const { t } = useI18n()
 const modes = ['tok', 'req', 'cost'] as const
 type Mode = typeof modes[number]
@@ -103,10 +103,11 @@ const slots = computed(() => completeTrend(props.trend, props.startDate, props.e
 const value = (point: TrendDataPoint) => mode.value === 'tok' ? point.total_tokens : mode.value === 'req' ? point.requests : point.actual_cost
 const secondary = (point: TrendDataPoint) => mode.value === 'tok' ? avgPerRequest(point.total_tokens, point.requests) ?? 0 : point.cost
 const max = computed(() => axisMaximum(props.trend.map(value)))
-const maxSecond = computed(() => mode.value === 'req' ? 0 : axisMaximum(props.trend.map(secondary)))
+const showSecondary = computed(() => mode.value === 'tok' || (mode.value === 'cost' && !props.actualOnly))
+const maxSecond = computed(() => !showSecondary.value ? 0 : axisMaximum(props.trend.map(secondary)))
 const hasData = computed(() => props.trend.length > 0 && (max.value > 0 || (mode.value === 'cost' && maxSecond.value > 0)))
 const left = 46, top = 18
-const right = computed(() => mode.value === 'req' ? 12 : 44)
+const right = computed(() => showSecondary.value ? 44 : 12)
 const bottom = computed(() => height.value - 26)
 const slotWidth = computed(() => Math.max(1, width.value - left - right.value) / Math.max(1, slots.value.length))
 const barWidth = computed(() => Math.min(26, slotWidth.value * .6))
@@ -149,6 +150,6 @@ const legend = computed(() => {
   const item = (label: string, value: string, color = 'var(--trend-primary)', line = false) => ({ label: t('dashboard.redesign.' + label), value, color, line })
   return mode.value === 'tok' ? [item('tokenTotal', formatTokens(totals.tok)), item('avgPerRequest', totals.req ? formatTokens(totals.tok / totals.req) : '—', 'var(--trend-average)', true)] :
     mode.value === 'req' ? [item('requestTotal', formatNumber(totals.req))] :
-    [item('actualCost', '¥' + formatBalance(totals.actual)), item('standardCost', '$' + formatBalance(totals.cost), 'var(--trend-standard)', true)]
+    [item('actualCost', '¥' + formatBalance(totals.actual)), ...(props.actualOnly ? [] : [item('standardCost', '$' + formatBalance(totals.cost), 'var(--trend-standard)', true)])]
 })
 </script>

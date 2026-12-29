@@ -1066,7 +1066,7 @@ async function groupScenarios(c) {
       await click(userGroupMenu + ' > div:first-child')
       assert.equal(await evaluate('Boolean(document.querySelector(".user-group-replace-menu"))'), false, 'Clicking the menu heading did not close it')
       await click(exclusiveGroupTrigger)
-      await click('main input[placeholder="Search by email, username, notes, or API key"]')
+      await click('main input[data-test="user-search"]')
       assert.equal(await evaluate('Boolean(document.querySelector(".user-group-replace-menu"))'), false, 'Clicking outside did not close the menu')
       assert.equal(f.requests.length, start, 'Closing or toggling group panels must reuse loaded data')
     }, { width: 1366 })

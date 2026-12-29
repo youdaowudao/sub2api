@@ -132,7 +132,7 @@ func (c *apiKeyCache) SubscribeAuthCacheInvalidation(ctx context.Context, handle
 	}()
 	service.NotifyAuthCacheSubscriptionReady(ctx)
 
-	ch := pubsub.Channel()
+	ch := pubsub.ChannelWithSubscriptions()
 	for {
 		select {
 		case <-ctx.Done():
@@ -141,8 +141,13 @@ func (c *apiKeyCache) SubscribeAuthCacheInvalidation(ctx context.Context, handle
 			if !ok {
 				return errors.New("auth cache invalidation pubsub channel closed")
 			}
-			if msg != nil {
-				handler(msg.Payload)
+			switch event := msg.(type) {
+			case *redis.Subscription:
+				if event.Kind == "subscribe" {
+					service.NotifyAuthCacheSubscriptionReady(ctx)
+				}
+			case *redis.Message:
+				handler(event.Payload)
 			}
 		}
 	}

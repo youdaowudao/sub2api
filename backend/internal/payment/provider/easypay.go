@@ -524,7 +524,7 @@ func (e *EasyPay) Refund(ctx context.Context, req payment.RefundRequest) (*payme
 	for i, attempt := range attempts {
 		body, status, err := e.postRaw(ctx, e.apiBase()+"/api.php?act=refund", attempt.params)
 		if err != nil {
-			return nil, fmt.Errorf("easypay refund request: %w", err)
+			return nil, fmt.Errorf("easypay refund request: %w", payment.RefundSubmissionError(err))
 		}
 		if err := parseEasyPayRefundResponse(status, body, successCode); err != nil {
 			if firstErr == nil {

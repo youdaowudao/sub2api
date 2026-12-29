@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { visibleCustomMenuItems } from '@/utils/customMenuVisibility'
 import { RouterView, useRouter, useRoute } from 'vue-router'
 import { purchaseWallet } from '@/components/payment/paymentFlow'
 import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
@@ -23,11 +24,11 @@ const adminSettingsStore = useAdminSettingsStore()
 
 function updateDocumentTitle() {
   const customMenuItems = [
-    ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
-    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
+    ...(visibleCustomMenuItems(appStore.cachedPublicSettings?.custom_menu_items, authStore.user)),
+    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin') : []),
   ]
   document.title = resolveRouteDocumentTitle(route, appStore.siteName, customMenuItems, {
-    billingMode: resolveSiteBillingMode(appStore.cachedPublicSettings),
+    billingMode: authStore.user?.enterprise_id ? 'recharge_only' : resolveSiteBillingMode(appStore.cachedPublicSettings),
   })
 }
 
@@ -52,6 +53,7 @@ watch(
     () => appStore.cachedPublicSettings?.subscription_enabled,
     () => appStore.cachedPublicSettings?.payment_balance_disabled,
     () => authStore.isAdmin,
+    () => authStore.user?.enterprise_role,
     () => adminSettingsStore.customMenuItems,
   ],
   updateDocumentTitle,
@@ -66,7 +68,7 @@ function onVisibilityChange() {
 }
 
 // 订阅功能开关（opt-out）。关闭后不再预加载/轮询订阅接口；开关在登录后才到达时补启动，反向则清空。
-const subscriptionFeatureEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.subscription))
+const subscriptionFeatureEnabled = computed(() => !authStore.user?.enterprise_id && isFeatureFlagEnabled(FeatureFlags.subscription))
 
 function startSubscriptionSync() {
   subscriptionStore.fetchActiveSubscriptions().catch((error) => {
@@ -75,25 +77,18 @@ function startSubscriptionSync() {
   subscriptionStore.startPolling()
 }
 
-watch(subscriptionFeatureEnabled, (enabled) => {
-  if (!authStore.isAuthenticated) return
+watch(() => authStore.isAuthenticated && subscriptionFeatureEnabled.value, (enabled) => {
   if (enabled) {
     startSubscriptionSync()
   } else {
     subscriptionStore.clear()
   }
-})
+}, { immediate: true })
 
 watch(
   () => authStore.isAuthenticated,
   (isAuthenticated, oldValue) => {
     if (isAuthenticated) {
-      // User logged in: preload subscriptions and start polling (skipped when the
-      // subscription feature is switched off; see the flag watcher below)
-      if (subscriptionFeatureEnabled.value) {
-        startSubscriptionSync()
-      }
-
       // Announcements: new login vs page refresh restore
       if (oldValue === false) {
         // New login: delay 3s then force fetch
@@ -106,8 +101,7 @@ watch(
       // Register visibility change listener
       document.addEventListener('visibilitychange', onVisibilityChange)
     } else {
-      // User logged out: clear data and stop polling
-      subscriptionStore.clear()
+      // User logged out: clear announcements and stop listening for visibility changes
       announcementStore.reset()
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }

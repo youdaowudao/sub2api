@@ -41,6 +41,7 @@ const (
 )
 
 type checkPaidOptions struct {
+	closedAccount  bool
 	cancelIfUnpaid bool
 }
 
@@ -107,17 +108,18 @@ func cancelRateLimitWindowStart(cfg *PaymentConfig) time.Time {
 }
 
 func (s *PaymentService) CancelOrder(ctx context.Context, orderID, userID int64) (string, error) {
-	o, err := s.entClient.PaymentOrder.Get(ctx, orderID)
+	return s.CancelActorOrder(ctx, orderID, EnterpriseIdentity{UserID: userID})
+}
+
+func (s *PaymentService) CancelActorOrder(ctx context.Context, orderID int64, actor EnterpriseIdentity) (string, error) {
+	o, err := s.GetActorOrder(ctx, orderID, actor)
 	if err != nil {
 		return "", infraerrors.NotFound("NOT_FOUND", "order not found")
-	}
-	if o.UserID != userID || !paymentSiteMatches(ctx, o) {
-		return "", infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
 	}
 	if o.Status != OrderStatusPending {
 		return "", infraerrors.BadRequest("INVALID_STATUS", "order cannot be cancelled in current status")
 	}
-	return s.cancelCore(ctx, o, OrderStatusCancelled, fmt.Sprintf("user:%d", userID), "user cancelled order")
+	return s.cancelCore(ctx, o, OrderStatusCancelled, fmt.Sprintf("user:%d", actor.UserID), "user cancelled order")
 }
 
 func (s *PaymentService) AdminCancelOrder(ctx context.Context, orderID int64) (string, error) {
@@ -194,6 +196,32 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 				return ""
 			}
 			resp = retriedResp
+		}
+		// Closed accounts need a verified payment, not a gateway's
+		// preliminary "paid" status. Only the validated notification may
+		// persist the transaction number.
+		if opts.closedAccount {
+			// EasyPay and WeChat can echo the merchant order number when
+			// the upstream response omits its transaction number.
+			tradeNo := strings.TrimSpace(resp.TradeNo)
+			orderNo := strings.TrimSpace(o.OutTradeNo)
+			if tradeNo == "" || strings.EqualFold(tradeNo, orderNo) {
+				tradeNo = strings.TrimSpace(o.PaymentTradeNo)
+			}
+			if tradeNo == "" || strings.EqualFold(tradeNo, orderNo) {
+				return checkPaidResultQueryFailed
+			}
+			err := s.HandlePaymentNotification(ctx, &payment.PaymentNotification{TradeNo: tradeNo, OrderID: o.OutTradeNo, Amount: resp.Amount, Status: payment.ProviderStatusSuccess, Metadata: resp.Metadata}, prov.ProviderKey())
+			if err == nil {
+				return checkPaidResultAlreadyPaid
+			}
+			// A verified payment can fail fulfillment because the old wallet
+			// no longer exists. Check the durable receipt before reporting it.
+			saved, readErr := s.entClient.PaymentOrder.Get(ctx, o.ID)
+			if readErr == nil && saved.PaidAt != nil && saved.PaymentTradeNo == tradeNo && saved.Status == OrderStatusFailed {
+				return checkPaidResultAlreadyPaid
+			}
+			return checkPaidResultQueryFailed
 		}
 		notificationTradeNo := o.PaymentTradeNo
 		if upstreamTradeNo := strings.TrimSpace(resp.TradeNo); paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, notificationTradeNo) {
@@ -299,17 +327,21 @@ func paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, current
 // if a payment was made, and processes it if so. This handles the case where
 // the provider's notify callback was missed (e.g. EasyPay popup mode).
 func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo string, userID int64) (*dbent.PaymentOrder, error) {
+	return s.VerifyActorOrder(ctx, outTradeNo, EnterpriseIdentity{UserID: userID})
+}
+
+func (s *PaymentService) VerifyActorOrder(ctx context.Context, outTradeNo string, actor EnterpriseIdentity) (*dbent.PaymentOrder, error) {
 	outTradeNo, err := normalizeOrderLookupOutTradeNo(outTradeNo)
 	if err != nil {
 		return nil, err
 	}
 	o, err := s.entClient.PaymentOrder.Query().
-		Where(paymentorder.OutTradeNo(outTradeNo)).
+		Where(paymentorder.OutTradeNo(outTradeNo), actorOrderScope(actor, false)).
 		Only(ctx)
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
-	if o.UserID != userID || !paymentSiteMatches(ctx, o) {
+	if !paymentSiteMatches(ctx, o) {
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
 	}
 	// Only verify orders that are still pending or recently expired
@@ -370,7 +402,7 @@ func (s *PaymentService) VerifyOrderPublic(ctx context.Context, outTradeNo strin
 		return nil, err
 	}
 	o, err := s.entClient.PaymentOrder.Query().
-		Where(paymentorder.OutTradeNo(outTradeNo)).
+		Where(paymentorder.OutTradeNo(outTradeNo), paymentorder.PaymentTypeNEQ(enterpriseBankType)).
 		Only(ctx)
 	if err != nil || !paymentSiteMatches(ctx, o) {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")

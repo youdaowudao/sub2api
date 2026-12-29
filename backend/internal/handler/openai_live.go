@@ -105,6 +105,10 @@ func (h *OpenAIGatewayHandler) Live(c *gin.Context) {
 		subject.Concurrency,
 	)
 	if err != nil {
+		if errors.Is(err, service.ErrEnterpriseNoConcurrency) {
+			h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", service.ErrEnterpriseNoConcurrency.Message)
+			return
+		}
 		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Live concurrency unavailable")
 		return
 	}

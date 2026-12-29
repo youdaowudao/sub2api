@@ -109,7 +109,7 @@ func (h *PasskeyHandler) FinishLogin(c *gin.Context) {
 		return
 	}
 	credentialRequest := cloneRequestWithJSON(c.Request, req.Credential)
-	user, err := h.passkeys.FinishLogin(c.Request.Context(), req.SessionToken, credentialRequest)
+	user, err := h.passkeys.FinishLogin(service.WithEnterpriseStatus(c.Request.Context()), req.SessionToken, credentialRequest)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -121,6 +121,7 @@ func (h *PasskeyHandler) FinishLogin(c *gin.Context) {
 	middleware2.SetAuditActor(c, user.ID, user.Email)
 	c.Set("auth_method", service.AuditAuthMethodPasskey)
 	h.authService.RecordSuccessfulLogin(c.Request.Context(), user.ID)
+	c.Request = c.Request.WithContext(service.WithEnterpriseLoginProof(c.Request.Context(), user))
 	respondWithTokenPair(c, h.authService, user)
 }
 

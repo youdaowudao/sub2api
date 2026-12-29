@@ -171,6 +171,10 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 	for attempts := 0; attempts < geminiCachedContentCreateMaxAttempts; {
 		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, "", modelName, excluded, "", int64(0))
 		if err != nil {
+			if errors.Is(err, service.ErrEnterpriseFallbackGroup) {
+				googleError(c, http.StatusForbidden, service.ErrEnterpriseFallbackGroup.Message)
+				return
+			}
 			if failoverClientGone(c) {
 				return
 			}

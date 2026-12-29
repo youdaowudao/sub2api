@@ -288,31 +288,29 @@ function readRouteQueryString(key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
+function readCurrentRecoverySnapshot(resumeToken?: string) {
+  if (typeof window === 'undefined') return null
+  return readPaymentRecoverySnapshot(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY), {
+    resumeToken,
+    userId: authStore.user?.id,
+    legacyPersonal: !!authStore.user && !authStore.user.enterprise_id,
+  })
+}
+
 function restoreRecoverySnapshot(context: {
   resumeToken: string
   routeOrderId: number
   routeOutTradeNo: string
 }) {
-  if (typeof window === 'undefined') {
-    return null
-  }
-
-  const rawSnapshot = window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)
-  if (!rawSnapshot) {
-    return null
-  }
-
   if (context.resumeToken) {
-    return readPaymentRecoverySnapshot(rawSnapshot, {
-      resumeToken: context.resumeToken,
-    })
+    return readCurrentRecoverySnapshot(context.resumeToken)
   }
 
   if (!context.routeOrderId && !context.routeOutTradeNo) {
     return null
   }
 
-  const restored = readPaymentRecoverySnapshot(rawSnapshot)
+  const restored = readCurrentRecoverySnapshot()
   if (!restored) {
     return null
   }
@@ -361,7 +359,7 @@ function clearStatusRefreshTimer(): void {
 
 function clearRecoverySnapshot(): void {
   if (typeof window === 'undefined' || !restoredOrderId) return
-  const current = readPaymentRecoverySnapshot(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY))
+  const current = readCurrentRecoverySnapshot(readRouteQueryString('resume_token'))
   if (current?.orderId !== restoredOrderId) return
   clearPaymentRecoverySnapshot(window.localStorage, PAYMENT_RECOVERY_STORAGE_KEY)
 }

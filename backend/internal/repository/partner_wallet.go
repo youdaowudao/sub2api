@@ -97,32 +97,46 @@ func (r *redeemCodeRepository) ApplyPartnerCode(ctx context.Context, c *service.
 	}
 	siteID := service.PartnerSiteID(ctx)
 	stock := c.Type == service.RedeemTypePartnerStock
-	if !(stock && siteID == 0 || c.Type == service.RedeemTypePartnerCredit && siteID > 0) {
+	if (stock && siteID != 0) || (!stock && (c.Type != service.RedeemTypePartnerCredit || siteID <= 0)) {
 		return service.ErrRedeemCodeNotFound
 	}
-	const q = `WITH target AS (
- SELECT s.id FROM partner_sites s JOIN users u ON u.id=$2
+	// A waiting statement keeps its original snapshot. Lock the account and
+	// wallet first, then claim and settle against a fresh snapshot, as for
+	// owner transfers. Recheck eligibility in case the site was paused.
+	const target = `SELECT s.id FROM partner_sites s JOIN users u ON u.id=$1
+ JOIN partner_wallets w ON w.site_id=s.id
  WHERE u.status='active' AND u.deleted_at IS NULL AND
- (($3::bigint=0 AND s.owner_id=$2 AND u.partner_site_id IS NULL AND s.state IN ('active','paused')) OR
- (s.id=$3 AND u.partner_site_id=s.id AND s.state='active'
- AND EXISTS(SELECT 1 FROM settings WHERE key=$6 AND (value::jsonb->'enabled')='true'::jsonb AND ` + partnerHasAddress + `)))
+ (($2::bigint=0 AND s.owner_id=$1 AND u.partner_site_id IS NULL AND s.state IN ('active','paused')) OR
+ (s.id=$2 AND u.partner_site_id=s.id AND s.state='active'
+ AND EXISTS(SELECT 1 FROM settings WHERE key=$3 AND (value::jsonb->'enabled')='true'::jsonb AND ` + partnerHasAddress + `)))`
+	client := tx.Client()
+	var lockedSite int64
+	err := scanSingleRow(ctx, client, target+` FOR NO KEY UPDATE OF u,w`,
+		[]any{userID, siteID, service.SettingKeyPartnerPolicy}, &lockedSite)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrRedeemCodeNotFound
+	}
+	if err != nil {
+		return err
+	}
+	const q = `WITH target AS (` + target + ` AND s.id=$4
  ), claimed AS (
- UPDATE redeem_codes c SET status='used',used_at=clock_timestamp(),used_by=$2
- FROM target t WHERE c.id=$1 AND c.type=$4 AND c.status='unused' AND c.value=$5 AND c.value>0
+ UPDATE redeem_codes c SET status='used',used_at=clock_timestamp(),used_by=$1
+ FROM target t WHERE c.id=$5 AND c.type=$6 AND c.status='unused' AND c.value=$7 AND c.value>0
  AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp())
- AND c.partner_site_id IS NOT DISTINCT FROM NULLIF($3,0)
+ AND c.partner_site_id IS NOT DISTINCT FROM NULLIF($2,0)
  RETURNING t.id AS site_id,c.id,c.value,c.used_at
  ), credited AS (
  UPDATE users u SET balance=u.balance+c.value,total_recharged=u.total_recharged+c.value,updated_at=now()
- FROM claimed c WHERE $3>0 AND u.id=$2 AND u.partner_site_id=c.site_id AND u.deleted_at IS NULL AND u.status='active'
+ FROM claimed c WHERE $2>0 AND u.id=$1 AND u.partner_site_id=c.site_id AND u.deleted_at IS NULL AND u.status='active'
  RETURNING u.id,u.balance+COALESCE(u.frozen_balance,0) AS funds
  ), moved AS (
- UPDATE partner_wallets w SET balance=w.balance+CASE WHEN $3=0 THEN c.value ELSE -c.value END
- FROM claimed c WHERE w.site_id=c.site_id AND ($3=0 OR (w.balance>=c.value AND EXISTS(SELECT 1 FROM credited)))
+ UPDATE partner_wallets w SET balance=w.balance+CASE WHEN $2=0 THEN c.value ELSE -c.value END
+ FROM claimed c WHERE w.site_id=c.site_id AND ($2=0 OR (w.balance>=c.value AND EXISTS(SELECT 1 FROM credited)))
  RETURNING w.site_id,c.id,c.value,c.used_at,w.balance
  ), booked AS (
  INSERT INTO partner_wallet_entries(site_id,kind,code_id,actor_id,customer_id,amount,balance_after,created_at)
- SELECT site_id,$4,id,$2,CASE WHEN $3>0 THEN $2::bigint END,CASE WHEN $3=0 THEN value ELSE -value END,balance,used_at FROM moved
+ SELECT site_id,$6,id,$1,CASE WHEN $2>0 THEN $1::bigint END,CASE WHEN $2=0 THEN value ELSE -value END,balance,used_at FROM moved
  RETURNING balance_after
  ) SELECT c.used_at,(SELECT balance_after FROM booked),
  CASE WHEN u.funds<c.value AND EXISTS(SELECT 1 FROM booked)
@@ -132,7 +146,7 @@ func (r *redeemCodeRepository) ApplyPartnerCode(ctx context.Context, c *service.
 	var usedAt time.Time
 	var balance sql.NullFloat64
 	var collected float64
-	err := scanSingleRow(ctx, tx.Client(), q, []any{c.ID, userID, siteID, c.Type, c.Value, service.SettingKeyPartnerPolicy}, &usedAt, &balance, &collected)
+	err = scanSingleRow(ctx, client, q, []any{userID, siteID, service.SettingKeyPartnerPolicy, lockedSite, c.ID, c.Type, c.Value}, &usedAt, &balance, &collected)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrRedeemCodeNotFound
 	}

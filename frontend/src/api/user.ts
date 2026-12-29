@@ -36,6 +36,7 @@ export async function getProfile(): Promise<User> {
 export async function updateProfile(profile: {
   username?: string
   avatar_url?: string | null
+  company_notify_enabled?: boolean
   balance_notify_enabled?: boolean
   balance_notify_threshold?: number | null
   balance_notify_extra_emails?: NotifyEmailEntry[]
@@ -102,6 +103,8 @@ export async function sendEmailBindingCode(email: string): Promise<void> {
 }
 
 export async function bindEmailIdentity(payload: {
+  enterprise_token?: string
+  enterprise_code?: string
   email: string
   verify_code: string
   password: string

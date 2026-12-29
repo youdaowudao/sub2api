@@ -343,7 +343,7 @@ func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
 	sub := &panelVideoSubscriptionRepo{}
 	rates := &panelVideoRateRepo{}
 	keyService := &APIKeyService{userSubRepo: sub, userGroupRateRepo: rates}
-	user, err := service.UserVideoCatalog(ctx, keyService, 1, nil, false)
+	user, err := service.UserVideoCatalog(ctx, keyService, &User{ID: 1})
 	require.NoError(t, err)
 	require.Len(t, user, 1)
 	require.Len(t, user[0].Models, 1)
@@ -369,7 +369,7 @@ func TestVideoPanelCatalogSharesCombinationsAndVisibleGroups(t *testing.T) {
 	n, total := 0, 12
 	record := VideoSuccessRecord{Scope: "720p", Kind: "output", Start: now.Add(-time.Hour), End: now, UpdatedAt: now, ExpiresAt: now.Add(time.Hour), RealOnly: true, Successes: &n, Requests: &total}
 	group.VideoPresentation["video-a"] = VideoModelPresentation{Success: &VideoSuccessManual{Supply: supply, Manual: []VideoSuccessRecord{record}}}
-	user, err = service.UserVideoCatalog(ctx, keyService, 1, nil, false)
+	user, err = service.UserVideoCatalog(ctx, keyService, &User{ID: 1})
 	require.NoError(t, err)
 	require.Equal(t, 3, cache.calls)
 	group.VideoRateIndependent = true
@@ -529,7 +529,7 @@ func TestCompositeVideoCatalogIncludesOnlyRuleGroupsAndPreservesSpecs(t *testing
 
 	groups.groups = []Group{group, plainComposite}
 	keyService := &APIKeyService{userSubRepo: &panelVideoSubscriptionRepo{}, userGroupRateRepo: &panelVideoRateRepo{}}
-	user, err := plaza.UserVideoCatalog(ctx, keyService, 1, nil, false)
+	user, err := plaza.UserVideoCatalog(ctx, keyService, &User{ID: 1})
 	require.NoError(t, err)
 	require.Len(t, user, 1)
 	require.Equal(t, group.ID, user[0].ID)

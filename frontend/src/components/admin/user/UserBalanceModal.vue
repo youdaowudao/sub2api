@@ -1,9 +1,25 @@
 <template>
-  <BaseDialog :show="show" :title="operation === 'add' ? t('admin.users.deposit') : t('admin.users.withdraw')" width="narrow" @close="$emit('close')">
-    <form v-if="user" id="balance-form" @submit.prevent="handleBalanceSubmit" class="space-y-5">
+  <BaseDialog :show="show" :title="operation === 'add' ? t('admin.users.deposit') : t('admin.users.withdraw')"
+    :width="isCompanyDeposit ? 'normal' : 'narrow'" @close="!submitting && emit('close')">
+    <div v-if="isCompanyDeposit" class="mb-4 flex gap-1 rounded-xl bg-gray-100 p-1 dark:bg-dark-800">
+      <button v-for="option in ['adjustment', 'bank']" :key="option" type="button" :disabled="submitting"
+        class="flex-1 rounded-lg px-3 py-2 text-sm font-medium"
+        :aria-pressed="method === option"
+        :class="method === option ? 'bg-white text-gray-900 shadow dark:bg-dark-700 dark:text-white' : 'text-gray-500 dark:text-gray-400'"
+        @click="selectMethod(option)">
+        {{ t(option === 'bank' ? 'enterprise.transfer' : 'enterprise.adminDeposit') }}
+      </button>
+    </div>
+    <BankReceipt v-if="show && user && bankOpened" v-show="method === 'bank'" :key="user.id"
+      :user="user" v-model:busy="submitting" @saved="finish" @registered="emit('success')" />
+    <form v-if="user" v-show="method !== 'bank'" id="balance-form" @submit.prevent="handleBalanceSubmit" class="space-y-5">
       <div class="flex items-center gap-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-700">
         <div class="flex h-10 w-10 items-center justify-center rounded-full bg-primary-100"><span class="text-lg font-medium text-primary-700">{{ user.email.charAt(0).toUpperCase() }}</span></div>
-        <div class="flex-1"><p class="font-medium text-gray-900 dark:text-gray-100">{{ user.email }}</p><p class="text-sm text-gray-500 dark:text-gray-400">{{ t('admin.users.currentBalance') }}: ${{ formatBalance(user.balance) }}</p></div>
+        <div class="min-w-0 flex-1 break-words">
+          <p v-if="isCompanyDeposit" class="enterprise-name font-medium">{{ user.enterprise_name }}</p>
+          <p class="font-medium text-gray-900 dark:text-gray-100">{{ user.email }}</p>
+          <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('admin.users.currentBalance') }}: ${{ formatBalance(user.balance) }}</p>
+        </div>
       </div>
       <div>
         <label class="input-label">{{ operation === 'add' ? t('admin.users.depositAmount') : t('admin.users.withdrawAmount') }}</label>
@@ -15,9 +31,9 @@
       <div><label class="input-label">{{ t('admin.users.notes') }}</label><textarea v-model="form.notes" rows="3" class="input"></textarea></div>
       <div v-if="form.amount > 0" class="rounded-xl border border-blue-200 bg-blue-50 p-4 dark:border-blue-800 dark:bg-blue-950"><div class="flex items-center justify-between text-sm"><span class="text-gray-700 dark:text-gray-300">{{ t('admin.users.newBalance') }}:</span><span class="font-bold text-gray-900 dark:text-gray-100">${{ formatBalance(calculateNewBalance()) }}</span></div></div>
     </form>
-    <template #footer>
+    <template v-if="method !== 'bank'" #footer>
       <div class="flex justify-end gap-3">
-        <button @click="$emit('close')" class="btn btn-secondary">{{ t('common.cancel') }}</button>
+        <button :disabled="submitting" @click="emit('close')" class="btn btn-secondary">{{ t('common.cancel') }}</button>
         <button type="submit" form="balance-form" :disabled="submitting || !form.amount" class="btn" :class="operation === 'add' ? 'bg-emerald-600 text-white' : 'btn-danger'">{{ submitting ? t('common.saving') : t('common.confirm') }}</button>
       </div>
     </template>
@@ -25,19 +41,42 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import type { AdminUser } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import BankReceipt from '@/features/enterprise/BankReceipt.vue'
 
 const props = defineProps<{ show: boolean, user: AdminUser | null, operation: 'add' | 'subtract' }>()
 const emit = defineEmits(['close', 'success']); const { t } = useI18n(); const appStore = useAppStore()
 
-const submitting = ref(false); const form = reactive({ amount: 0, notes: '' })
-watch(() => props.show, (v) => { if(v) { form.amount = 0; form.notes = '' } })
+const submitting = ref(false)
+const form = reactive({ amount: 0, notes: '' })
+const isCompanyDeposit = computed(() => props.operation === 'add' && props.user?.enterprise_role === 'owner')
+const method = ref('adjustment')
+const bankOpened = ref(false)
+
+watch([() => props.show, () => props.user?.id, () => props.operation], () => {
+  method.value = 'adjustment'
+  bankOpened.value = false
+  form.amount = 0
+  form.notes = ''
+})
+
+function selectMethod(option: string) {
+  if (submitting.value) return
+  method.value = option
+  // Preserve the draft and request ID until this dialog closes.
+  if (option === 'bank') bankOpened.value = true
+}
+
+function finish() {
+  emit('success')
+  emit('close')
+}
 
 // 格式化余额：显示完整精度，去除尾部多余的0
 const formatBalance = (value: number) => {
@@ -65,7 +104,7 @@ const calculateNewBalance = () => {
   return Math.abs(result) < 1e-10 ? 0 : result
 }
 const handleBalanceSubmit = async () => {
-  if (!props.user) return
+  if (!props.user || method.value === 'bank' || submitting.value) return
   if (!form.amount || form.amount <= 0) {
     appStore.showError(t('admin.users.amountRequired'))
     return
@@ -78,7 +117,8 @@ const handleBalanceSubmit = async () => {
   submitting.value = true
   try {
     await adminAPI.users.updateBalance(props.user.id, form.amount, props.operation, form.notes)
-    appStore.showSuccess(t('common.success')); emit('success'); emit('close')
+    appStore.showSuccess(t('common.success'))
+    finish()
   } catch (e: any) {
     console.error('Failed to update balance:', e)
     appStore.showError(extractApiErrorMessage(e, t('common.error')))

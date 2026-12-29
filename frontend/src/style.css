@@ -757,6 +757,11 @@
 }
 
 @layer utilities {
+  .enterprise-name {
+    @apply text-red-600 dark:text-red-400;
+    overflow-wrap: anywhere;
+  }
+
   /* 文字渐变 */
   .text-gradient {
     @apply bg-gradient-to-r from-primary-500 to-accent-500 bg-clip-text text-transparent;

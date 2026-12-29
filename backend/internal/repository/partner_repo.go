@@ -57,7 +57,8 @@ func (r *partnerRepository) OwnerSnapshot(ctx context.Context, ownerID int64, lo
  COALESCE((to_jsonb(s)-'registration'-'owner_id'-'brand'-'assistant_groups') || jsonb_build_object('wallet_balance',COALESCE((SELECT balance FROM partner_wallets WHERE site_id=s.id),0),'site_brand',s.brand,'host',COALESCE(d.hostname,'')),'null'::jsonb)
  FROM users u LEFT JOIN partner_sites s ON s.owner_id=u.id
  LEFT JOIN partner_domains d ON d.site_id=s.id AND d.platform AND d.active
- WHERE u.id=$1 AND u.partner_site_id IS NULL AND u.deleted_at IS NULL AND u.status='active'`
+ WHERE u.id=$1 AND u.partner_site_id IS NULL AND u.deleted_at IS NULL AND u.status='active'
+ AND (u.enterprise_id IS NULL OR (u.enterprise_id=u.id AND u.enterprise_role='owner'))`
 	var result service.PartnerSnapshot
 	var settings, site []byte
 	err = scanSingleRow(ctx, clientFromContext(ctx, r.client), query+suffix, []any{ownerID, string(filter)}, &result.RegisteredAt, &result.AsOf, &result.UserName, &result.Mailbox, &settings, &site)

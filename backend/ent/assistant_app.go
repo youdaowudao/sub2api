@@ -2,6 +2,7 @@ package ent
 
 import (
 	"context"
+	"fmt"
 
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
@@ -29,7 +30,11 @@ func (c *APIKeyCreate) SaveForAssistant(ctx context.Context, app string) (*APIKe
 			}
 			return nil, err
 		}
-		node.ID = spec.ID.Value.(int64)
+		id, ok := spec.ID.Value.(int64)
+		if !ok {
+			return nil, fmt.Errorf("unexpected assistant key ID type %T", spec.ID.Value)
+		}
+		node.ID = id
 		c.mutation.id = &node.ID
 		c.mutation.done = true
 		return node, nil

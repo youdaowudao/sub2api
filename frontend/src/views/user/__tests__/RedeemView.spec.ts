@@ -3,7 +3,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { authAPI } from '@/api'
 import RedeemView from '../RedeemView.vue'
 
-const { redeem, getHistory, refreshUser, fetchActiveSubscriptions, showError, showWarning, showSuccess } = vi.hoisted(() => ({
+const { redeem, getHistory, refreshUser, fetchActiveSubscriptions, showError, showWarning, showSuccess, account } = vi.hoisted(() => ({
+  account: { balance: 10, concurrency: 2 } as { balance: number; concurrency: number; enterprise_role?: 'admin' | 'owner'; enterprise_id?: number },
   redeem: vi.fn(),
   getHistory: vi.fn(),
   refreshUser: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock('@/api', () => ({
   authAPI: { getPublicSettings: vi.fn().mockResolvedValue({}) },
 }))
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ user: { balance: 10, concurrency: 2 }, refreshUser }),
+  useAuthStore: () => ({ user: account, refreshUser }),
 }))
 vi.mock('@/stores/subscriptions', () => ({
   useSubscriptionStore: () => ({ fetchActiveSubscriptions }),
@@ -71,7 +72,7 @@ describe('RedeemView refresh after redemption', () => {
       await wrapper.get('[aria-pressed]').trigger('click')
       await flushPromises()
       expect(field.element.value).toBe('')
-      async function copy(text: string) {
+      const copy = async (text: string) => {
         board.readText.mockResolvedValue(text)
         board.dispatchEvent(new Event('clipboardchange'))
         await flushPromises()
@@ -202,6 +203,45 @@ describe('RedeemView refresh after redemption', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it.each(['admin', 'owner'] as const)('keeps the shop and the correct company wallet for %s', async role => {
+    account.enterprise_role = role
+    account.enterprise_id = 12
+    vi.mocked(authAPI.getPublicSettings).mockResolvedValueOnce({
+      redeem_shop_url: 'https://example.org/shop'
+    } as Awaited<ReturnType<typeof authAPI.getPublicSettings>>)
+    const wrapper = mount(RedeemView, {
+      global: { stubs: {
+        AppLayout: { template: '<div><slot /></div>' }, Icon: true,
+        RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+      } },
+    })
+    try {
+      await flushPromises()
+      expect(wrapper.get('iframe').attributes('src')).toBe('https://example.org/shop')
+      expect(wrapper.text()).not.toContain('redeem.concurrency')
+      await wrapper.get('#code').setValue('COMPANY-CODE')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(redeem).toHaveBeenCalledWith('COMPANY-CODE')
+      if (role === 'admin') {
+        expect(wrapper.text()).toContain('enterprise.companyRedeem')
+        expect(wrapper.text()).not.toContain('¥10.00')
+        expect(wrapper.get('a[href="/enterprise?tab=finance"]').text()).toContain('enterprise.ledger')
+        expect(getHistory).not.toHaveBeenCalled()
+        expect(wrapper.find('.history').exists()).toBe(false)
+      } else {
+        expect(wrapper.text()).toContain('enterprise.balance')
+        expect(wrapper.text()).toContain('¥10.00')
+        expect(wrapper.find('.history').exists()).toBe(true)
+        expect(getHistory).toHaveBeenCalledTimes(2)
+      }
+    } finally {
+      wrapper.unmount()
+      delete account.enterprise_id
+      delete account.enterprise_role
+    }
   })
 
   it.each(['balance', 'concurrency', 'subscription'])(

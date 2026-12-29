@@ -127,6 +127,14 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyOIDCConnectUserInfoIDPath:                 "",
 		SettingKeyOIDCConnectUserInfoUsernamePath:           "",
 		SettingKeyDefaultConcurrency:                        strconv.Itoa(s.cfg.Default.UserConcurrency),
+		SettingKeyEnterpriseConcurrency:                     "500",
+		SettingKeyEnterpriseMemberConcurrency:               "50",
+		SettingKeyEnterpriseMemberDailyLimit:                "100",
+		SettingKeyEnterpriseMemberTotalLimit:                "3000",
+		SettingKeyEnterpriseTransferPersonalLimit:           "1",
+		SettingKeyEnterpriseTransferCompanyLimit:            "10",
+		SettingKeyEnterpriseBankCreditPercent:               "80",
+		SettingKeyEnterpriseInvoiceFeePercent:               "6",
 		SettingKeyDefaultBalance:                            strconv.FormatFloat(s.cfg.Default.UserBalance, 'f', 8, 64),
 		SettingKeyAffiliateRebateRate:                       strconv.FormatFloat(AffiliateRebateRateDefault, 'f', 8, 64),
 		SettingKeyAffiliateRebateFreezeHours:                strconv.Itoa(AffiliateRebateFreezeHoursDefault),
@@ -446,6 +454,18 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		result.SMTPPort = 587
 	}
 
+	result.EnterpriseConcurrency = 500
+	result.EnterpriseMemberConcurrency = 50
+	result.EnterpriseMemberDailyLimit = parseEnterpriseAmount(settings[SettingKeyEnterpriseMemberDailyLimit], 100)
+	result.EnterpriseMemberTotalLimit = parseEnterpriseAmount(settings[SettingKeyEnterpriseMemberTotalLimit], 3000)
+	result.EnterpriseTransferPersonalLimit, result.EnterpriseTransferCompanyLimit = EnterpriseTransferLimits(settings)
+	result.EnterpriseBilling = parseEnterpriseBillingRates(settings)
+	if v, err := strconv.Atoi(settings[SettingKeyEnterpriseConcurrency]); err == nil && v > 0 {
+		result.EnterpriseConcurrency = v
+	}
+	if v, err := strconv.Atoi(settings[SettingKeyEnterpriseMemberConcurrency]); err == nil && v > 0 {
+		result.EnterpriseMemberConcurrency = v
+	}
 	if concurrency, err := strconv.Atoi(settings[SettingKeyDefaultConcurrency]); err == nil {
 		result.DefaultConcurrency = concurrency
 	} else {

@@ -328,6 +328,10 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		users.GET("", h.Admin.User.List)
 		users.GET("/:id", h.Admin.User.GetByID)
+		users.GET("/:id/enterprise", h.Admin.User.EnterpriseControls)
+		users.PUT("/:id/enterprise", h.Admin.User.EnterpriseControls)
+		users.POST("/:id/enterprise/transfer", h.Auth.EnterpriseTransfer)
+		users.PUT("/:id/enterprise/transfer", h.Auth.EnterpriseTransfer)
 		users.GET("/:id/inviter", h.Admin.User.GetInviter)
 		users.PUT("/:id/inviter", h.Admin.User.SetInviter)
 		users.POST("/:id/auth-identities", h.Admin.User.BindAuthIdentity)

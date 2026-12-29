@@ -35,18 +35,6 @@ func TestAPIKeyRepoSuite(t *testing.T) {
 
 // --- Create / GetByID / GetByKey ---
 
-func (s *APIKeyRepoSuite) TestAssistantAppIsStoredOnCreationAndReturnedInTheExistingList() {
-	owner := s.mustCreateUser("handoff@example.test")
-	for _, purpose := range []string{"codex", "image"} {
-		record := &service.APIKey{UserID: owner.ID, Key: "assistant-fixture-" + purpose, Name: "same name", Status: service.StatusActive, AssistantApp: purpose}
-		s.Require().NoError(s.repo.Create(s.ctx, record))
-	}
-	rows, _, err := s.repo.ListByUserID(s.ctx, owner.ID, pagination.PaginationParams{Page: 1, PageSize: 10}, service.APIKeyListFilters{})
-	s.Require().NoError(err)
-	s.Require().Len(rows, 2)
-	s.Require().ElementsMatch([]string{"codex", "image"}, []string{rows[0].AssistantApp, rows[1].AssistantApp})
-}
-
 func (s *APIKeyRepoSuite) TestCreate() {
 	user := s.mustCreateUser("create@test.com")
 

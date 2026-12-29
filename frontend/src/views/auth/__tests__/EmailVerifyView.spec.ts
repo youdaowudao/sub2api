@@ -135,6 +135,31 @@ describe('EmailVerifyView', () => {
     setTokenMock.mockResolvedValue({})
   })
 
+  it.each([true, false])('keeps the invitation independent of an old OAuth session (back=%s)', async back => {
+    authStoreState.pendingAuthSession = { token: 'pending-fixture', token_field: 'pending_auth_token', provider: 'github' }
+    sessionStorage.setItem('register_data', JSON.stringify({
+      email: 'test@example.com', password: 'example-password', enterprise_invitation: 'fixture', enterprise_name: 'Company'
+    }))
+    registerMock.mockResolvedValueOnce({ id: 7 })
+    const wrapper = mount(EmailVerifyView, { global: { stubs: {
+      AuthLayout: { template: '<div><slot /><footer><slot name="footer" /></footer></div>' },
+      Icon: true, TurnstileWidget: true, transition: false
+    } } })
+    await flushPromises()
+    expect(sendVerifyCodeMock).toHaveBeenCalledOnce()
+    expect(sendPendingOAuthVerifyCodeMock).not.toHaveBeenCalled()
+    if (back) {
+      await wrapper.get('footer button').trigger('click')
+      expect(pushMock).toHaveBeenCalledWith('/register#enterprise=fixture')
+    } else {
+      await wrapper.get('#code').setValue('123456')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+      expect(registerMock).toHaveBeenCalledWith(expect.objectContaining({ enterprise_invitation: 'fixture', verify_code: '123456' }))
+    }
+    wrapper.unmount()
+  })
+
   it.each([true, false])('preserves the helper return when verifying or going back (back=%s)', async back => {
     sessionStorage.setItem('register_data', JSON.stringify({
       email: 'test@example.com', password: 'example-password', pending_redirect: '/auto-connect'

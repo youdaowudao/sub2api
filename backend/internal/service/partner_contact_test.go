@@ -262,7 +262,7 @@ func TestPartnerExistingCustomerPaths(t *testing.T) {
 			h := &PartnerHost{ID: 101, Name: "Store A", Host: name, Enabled: true, ToolProfile: d.ByID["101"]}
 			c := WithPartnerHost(ctx, h)
 			require.Equal(t, "https://"+name, h.ResetOrigin())
-			require.NoError(t, queue.queueReset(c, "test@example.org", "Store A", h.ResetOrigin()+"/reset-password", "zh"))
+			require.NoError(t, queue.queueReset(c, 0, "test@example.org", "Store A", h.ResetOrigin()+"/reset-password", "zh"))
 			msg := <-queue.partnerQueue
 			require.Same(t, h, msg.partner)
 			require.Equal(t, TaskTypePasswordReset, msg.TaskType)

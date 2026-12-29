@@ -120,7 +120,9 @@ const DataTableStub = {
         <slot :name="'header-' + col.key" :column="col" />
       </template>
       <div v-for="row in data" :key="row.id">
+        <div :data-test="'email-' + row.id"><slot name="cell-email" :row="row" :value="row.email" /></div>
         <slot name="cell-last_used_at" :value="row.last_used_at" :row="row" />
+        <slot name="cell-balance" :value="row.balance" :row="row" />
         <div :data-test="'actions-' + row.id"><slot name="cell-actions" :row="row" /></div>
       </div>
     </div>
@@ -148,9 +150,10 @@ const mountBulkDeleteView = () => mount(UsersView, {
     stubs: {
       AppLayout: { template: '<div><slot /></div>' },
       TablePageLayout: {
-        template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
+        template: '<div><slot name="actions" /><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
       },
       DataTable: DataTableStub,
+      RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
       Pagination: PaginationStub,
       ConfirmDialog: {
         props: ['show', 'message'],
@@ -240,16 +243,62 @@ describe('admin UsersView', () => {
     vi.useRealTimers()
   })
 
+  it('links a company search and its members to the same company payments', async () => {
+    const owner = createAdminUser({ enterprise_id: 42, enterprise_role: 'owner', enterprise_name: '星河科技' })
+    const member = createAdminUser({ id: 55, enterprise_id: 42, enterprise_role: 'member', enterprise_name: '星河科技' })
+    listUsers.mockResolvedValue({ items: [owner, member, createAdminUser({ id: 56 })], total: 3, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    const url = '/admin/tickets?tab=finance&company_id=42'
+    expect(wrapper.get('[data-test="email-55"] a').attributes('href')).toBe(url)
+    expect(wrapper.get('[data-test="email-42"] a').attributes('href')).toBe(url)
+    expect(wrapper.find('[data-test="email-56"] a').exists()).toBe(false)
+    listUsers.mockResolvedValueOnce({ items: [owner], total: 1, page: 1, page_size: 20, pages: 1 })
+    await wrapper.findAll('button').find(btn => btn.text() === 'enterprise.companiesView')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="actions-42"] a').attributes('href')).toBe(url)
+    await wrapper.findAll('button').find(btn => btn.text() === 'enterprise.members')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('a[href="' + url + '"]').text()).toContain('enterprise.companyPayments')
+    wrapper.unmount()
+  })
+
+  it('searches by company and opens the selected owner’s recharge dialog', async () => {
+    const owner = createAdminUser({ enterprise_id: 42, enterprise_role: 'owner', enterprise_name: '示例公司' })
+    listUsers.mockResolvedValue({ items: [owner], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    vi.useFakeTimers()
+    await wrapper.get('input[placeholder="admin.users.searchUsersOrCompany"]').setValue('示例公司')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(listUsers).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({
+      search: '示例公司', search_company: true,
+    }), expect.anything())
+    await wrapper.get('button[title="admin.users.deposit"]').trigger('click')
+    const dialog = wrapper.getComponent({ name: 'UserBalanceModal' })
+    expect(dialog.props('user')).toEqual(owner)
+    expect(dialog.props('operation')).toBe('add')
+    expect(dialog.props('show')).toBe(true)
+    wrapper.unmount()
+  })
+
   it('opens inviter management only for the ordinary user selected in More', async () => {
     listUsers.mockResolvedValueOnce({
-      items: [createAdminUser(), createAdminUser({ id: 43, role: 'admin' })],
-      total: 2, page: 1, page_size: 20, pages: 1
+      items: [
+        createAdminUser(), createAdminUser({ id: 43, role: 'admin' }),
+        createAdminUser({ id: 44, enterprise_id: 44, enterprise_role: 'owner' }),
+        createAdminUser({ id: 45, enterprise_id: 44, enterprise_role: 'admin' }),
+        createAdminUser({ id: 46, enterprise_id: 44, enterprise_role: 'member' }),
+      ],
+      total: 5, page: 1, page_size: 20, pages: 1
     })
     const wrapper = mountBulkDeleteView()
     await flushPromises()
     expect(wrapper.find('[data-test="inviter-dialog"]').exists()).toBe(false)
-    await wrapper.get('[data-test="actions-43"] .action-menu-trigger').trigger('click')
-    expect(wrapper.find('[data-test="manage-user-inviter"]').exists()).toBe(false)
+    for (const id of [43, 44, 45, 46]) {
+      await wrapper.get(`[data-test="actions-${id}"] .action-menu-trigger`).trigger('click')
+      expect(wrapper.find('[data-test="manage-user-inviter"]').exists()).toBe(false)
+    }
     await wrapper.get('[data-test="actions-42"] .action-menu-trigger').trigger('click')
     await wrapper.get('[data-test="manage-user-inviter"]').trigger('click')
     expect(wrapper.get('[data-test="inviter-dialog"]').text()).toBe('42')

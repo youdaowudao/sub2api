@@ -17,6 +17,7 @@ const (
 
 // EmailTask 邮件发送任务
 type EmailTask struct {
+	ResetUserID               int64
 	partner                   *PartnerHost
 	bindingUserID             int64
 	Email                     string
@@ -123,7 +124,7 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 			ctx = partnerBindContext(ctx, task.bindingUserID)
 		}
 		if task.TaskType == TaskTypePasswordReset {
-			if err := s.emailService.SendPasswordResetEmailWithCooldown(ctx, task.Email, task.SiteName, task.ResetURL, task.Locale); err != nil {
+			if err := s.emailService.sendPasswordResetEmailWithCooldown(ctx, task.ResetUserID, task.Email, task.SiteName, task.ResetURL, task.Locale); err != nil {
 				logger.LegacyPrintf("service.email_queue", "[EmailQueue] Partner password reset delivery did not complete, site=%d", task.partner.ID)
 			}
 			return
@@ -141,7 +142,7 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent verify code to %s", workerID, task.Email)
 		}
 	case TaskTypePasswordReset:
-		if err := s.emailService.SendPasswordResetEmailWithCooldown(ctx, task.Email, task.SiteName, task.ResetURL, task.Locale); err != nil {
+		if err := s.emailService.sendPasswordResetEmailWithCooldown(ctx, task.ResetUserID, task.Email, task.SiteName, task.ResetURL, task.Locale); err != nil {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send password reset to %s: %v", workerID, task.Email, err)
 		} else {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent password reset to %s", workerID, task.Email)
@@ -175,10 +176,10 @@ func (s *EmailQueueService) enqueueRegistrationVerifyCode(email, siteName string
 }
 
 // EnqueuePasswordReset 将密码重置邮件任务加入队列
-func (s *EmailQueueService) queueReset(ctx context.Context, email, brand, resetURL, locale string) error {
+func (s *EmailQueueService) queueReset(ctx context.Context, userID int64, email, brand, resetURL, locale string) error {
 	site := PartnerFromContext(ctx)
 	if site == nil {
-		return s.EnqueuePasswordReset(email, brand, resetURL, locale)
+		return s.enqueuePasswordReset(userID, email, brand, resetURL, locale)
 	}
 	if site.ID <= 0 || s == nil || s.emailService == nil {
 		return ErrRegistrationVerificationUnavailable
@@ -187,7 +188,7 @@ func (s *EmailQueueService) queueReset(ctx context.Context, email, brand, resetU
 		return err
 	}
 	select {
-	case s.partnerQueue <- EmailTask{partner: site, Email: email, TaskType: TaskTypePasswordReset, SiteName: brand, ResetURL: resetURL, Locale: locale}:
+	case s.partnerQueue <- EmailTask{partner: site, ResetUserID: userID, Email: email, TaskType: TaskTypePasswordReset, SiteName: brand, ResetURL: resetURL, Locale: locale}:
 		return nil
 	default:
 		return ErrServiceUnavailable
@@ -195,12 +196,17 @@ func (s *EmailQueueService) queueReset(ctx context.Context, email, brand, resetU
 }
 
 func (s *EmailQueueService) EnqueuePasswordReset(email, siteName, resetURL string, locale ...string) error {
+	return s.enqueuePasswordReset(0, email, siteName, resetURL, locale...)
+}
+
+func (s *EmailQueueService) enqueuePasswordReset(userID int64, email, siteName, resetURL string, locale ...string) error {
 	task := EmailTask{
-		Email:    email,
-		SiteName: siteName,
-		TaskType: TaskTypePasswordReset,
-		ResetURL: resetURL,
-		Locale:   firstEmailLocale(locale),
+		ResetUserID: userID,
+		Email:       email,
+		SiteName:    siteName,
+		TaskType:    TaskTypePasswordReset,
+		ResetURL:    resetURL,
+		Locale:      firstEmailLocale(locale),
 	}
 
 	select {

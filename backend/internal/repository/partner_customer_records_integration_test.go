@@ -18,26 +18,31 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
+func enablePartnerCustomerRegistration(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	client := testEntClient(t)
+	settings := NewSettingRepository(client)
+	key := service.SettingKeyPartnerPolicy
+	old, err := settings.Get(ctx, key)
+	if err != nil {
+		require.ErrorIs(t, err, service.ErrSettingNotFound)
+	}
+	t.Cleanup(func() {
+		if old != nil {
+			require.NoError(t, settings.Set(ctx, key, old.Value))
+			return
+		}
+		_, err := integrationDB.ExecContext(ctx, "DELETE FROM settings WHERE key=$1", key)
+		require.NoError(t, err)
+	})
+	require.NoError(t, settings.Set(ctx, key, `{"enabled":true}`))
+}
+
 func TestPartnerCustomerBooks(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)
-	{
-		settings := NewSettingRepository(client)
-		key := service.SettingKeyPartnerPolicy
-		old, err := settings.Get(ctx, key)
-		if err != nil {
-			require.ErrorIs(t, err, service.ErrSettingNotFound)
-		}
-		t.Cleanup(func() {
-			if old != nil {
-				require.NoError(t, settings.Set(ctx, key, old.Value))
-				return
-			}
-			_, err := integrationDB.ExecContext(ctx, "DELETE FROM settings WHERE key=$1", key)
-			require.NoError(t, err)
-		})
-		require.NoError(t, settings.Set(ctx, key, `{"enabled":true}`))
-	}
+	enablePartnerCustomerRegistration(t)
 	accounts := newUserRepositoryWithSQL(client, integrationDB)
 	sites := NewPartnerRepository(client, &config.Config{})
 	owner := mustCreateUser(t, client, &service.User{})

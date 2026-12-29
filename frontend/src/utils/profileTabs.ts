@@ -1,5 +1,5 @@
-export type ProfileTab = 'checkin' | 'recharge' | 'account' | 'security' | 'notify'
-export const profileTabs: ProfileTab[] = ['checkin', 'recharge', 'account', 'security', 'notify']
+export type ProfileTab = 'checkin' | 'recharge' | 'account' | 'security' | 'notify' | 'enterprise'
+export const profileTabs: ProfileTab[] = ['checkin', 'recharge', 'account', 'security', 'notify', 'enterprise']
 export function validProfileTab(value: unknown, notify: boolean): value is ProfileTab {
   return typeof value === 'string' && profileTabs.includes(value as ProfileTab) && (value !== 'notify' || notify)
 }

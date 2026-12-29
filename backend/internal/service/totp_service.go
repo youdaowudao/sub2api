@@ -62,6 +62,7 @@ type TotpSetupSession struct {
 
 // TotpLoginSession represents a pending 2FA login session
 type TotpLoginSession struct {
+	Enterprise       *EnterpriseVerification `json:"enterprise,omitempty"`
 	UserID           int64
 	Email            string
 	TokenExpiry      time.Time

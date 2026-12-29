@@ -10,9 +10,9 @@ import { useAuthStore } from '@/stores/auth'
 import { authAPI } from '@/api'
 
 const mocks = vi.hoisted(() => ({ rate: vi.fn(), warning: vi.fn(), refreshBatchImageAccess: vi.fn() }))
-const auth = reactive({ activeUnreadTickets: 0, tickets: { managed: 0, latest_event: 0 }, isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active' } })
+const auth = reactive({ activeUnreadTickets: 0, tickets: { managed: 0, latest_event: 0, finance: 0, latest_invoice: 0 }, isAuthenticated: true, isAdmin: false, isSimpleMode: false, user: { id: 1, role: 'user', status: 'active', enterprise_role: '' } })
 const app = reactive({ sidebarCollapsed: false, mobileOpen: false, sidebarScrollTop: 0, backendModeEnabled: false, publicSettingsLoaded: true,
-  siteName: 'Test', siteLogo: '', siteVersion: '', cachedPublicSettings: { affiliate_enabled: true, redeem_page_enabled: true, custom_menu_items: [] },
+  siteName: 'Test', siteLogo: '', siteVersion: '', cachedPublicSettings: { affiliate_enabled: true, redeem_page_enabled: true, available_channels_enabled: true, custom_menu_items: [] as { id: string; visibility: string; label: string; sort_order: number; icon_svg: string }[] },
   toggleSidebar() { app.sidebarCollapsed = !app.sidebarCollapsed }, setMobileOpen(open: boolean) { app.mobileOpen = open }, showWarning: mocks.warning,
 })
 const admin = { customMenuItems: [], fetch: vi.fn(), paymentEnabled: false }
@@ -28,11 +28,13 @@ enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   setActivePinia(createPinia()); localStorage.clear(); vi.clearAllMocks()
-  auth.isAuthenticated = true; auth.isAdmin = false; auth.isSimpleMode = false; auth.user.id = 1; auth.user.role = 'user'
+  auth.isAuthenticated = true; auth.isAdmin = false; auth.isSimpleMode = false; auth.user.id = 1; auth.user.role = 'user'; auth.user.enterprise_role = ''
   auth.tickets.managed = 0; auth.tickets.latest_event = 0
+  auth.tickets.finance = auth.tickets.latest_invoice = 0
   auth.activeUnreadTickets = 0
   app.sidebarCollapsed = false; app.mobileOpen = false; app.backendModeEnabled = false
   app.cachedPublicSettings.affiliate_enabled = true
+  app.cachedPublicSettings.custom_menu_items = []
   app.cachedPublicSettings.redeem_page_enabled = true
   mocks.rate.mockResolvedValue({ effective_rebate_rate_percent: 10 })
 })
@@ -60,6 +62,22 @@ async function create(initialPath = '/dashboard') {
 }
 
 describe('sidebar referral promotion integration', () => {
+  it.each(['owner', 'admin', 'member'])('keeps own usage and hides personal promotions for %s', async role => {
+    auth.user.enterprise_role = role
+    app.cachedPublicSettings.custom_menu_items = [{ id: 'new-page', visibility: 'user', label: 'New page', sort_order: 0, icon_svg: '' }]
+    const { wrapper } = await create()
+    for (const path of ['/dashboard', '/keys', '/usage', '/my-videos', '/profile', '/available-channels', '/monitor', '/custom/new-page']) {
+      expect(wrapper.find('a[href="' + path + '"]').exists(), path).toBe(true)
+    }
+    expect(wrapper.find('a[href="/enterprise"]').exists()).toBe(role !== 'member')
+    if (role !== 'member') expect(wrapper.get('a[href="/enterprise"]').text()).toBe('企业管理')
+    expect(wrapper.find('a[href="/redeem"]').exists()).toBe(role !== 'member')
+    expect(wrapper.find('a[href="/subscriptions"]').exists()).toBe(false)
+    expect(wrapper.find('a[href="/affiliate"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid=affiliate-promo-card]').exists()).toBe(false)
+    expect(mocks.rate).not.toHaveBeenCalled()
+  })
+
   it('keeps folding separate from navigation and preserves the choice through remount', async () => {
     const { wrapper, router } = await create()
     expect(wrapper.get('[data-testid=affiliate-promo-card]').text()).toContain('10%')
@@ -213,6 +231,12 @@ describe('personal home navigation', () => {
     const { wrapper } = await create('/admin/tickets')
     expect(wrapper.findAll('.ticket-count')).toHaveLength(2)
     expect(wrapper.findAll('.ticket-flash')).toHaveLength(0)
+    auth.tickets.finance = 2
+    auth.tickets.latest_invoice = 4
+    await flushPromises()
+    expect(wrapper.get('a[href="/admin/tickets?tab=finance"]').classes()).toContain('ticket-flash')
+    expect(wrapper.get('a[href="/admin/tickets"] .ticket-count').classes()).not.toContain('ticket-flash')
+    auth.tickets.finance = 0
     auth.tickets.latest_event = 8
     await flushPromises()
     expect(wrapper.findAll('.ticket-flash')).toHaveLength(0)

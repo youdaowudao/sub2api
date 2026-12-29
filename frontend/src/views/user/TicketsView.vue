@@ -3,15 +3,21 @@
     <div class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <nav class="flex gap-2" :aria-label="t(admin ? 'tickets.management' : 'tickets.personal')">
-          <button v-for="tab in ['open', 'archive']" :key="tab" type="button" class="btn"
+          <button v-for="tab in props.admin ? ['open', 'archive', 'finance'] : ['open', 'archive']" :key="tab" type="button" class="btn"
             :class="section === tab ? 'btn-primary' : 'btn-secondary'" :aria-pressed="section === tab"
-            :disabled="busy" @click="switchSection(tab)">{{ t('tickets.' + tab) }}</button>
+            :disabled="busy" @click="switchSection(tab)">
+            {{ t(tab === 'finance' ? 'enterprise.financeTickets' : 'tickets.' + tab) }}
+            <span v-if="tab === 'finance' && auth.tickets?.finance" class="tabular-nums">{{ auth.tickets.finance }}</span>
+          </button>
         </nav>
         <button v-if="!admin" type="button" class="btn btn-primary" :disabled="busy" @click="creating = true">
           <Icon name="plus" size="sm" /> {{ t('tickets.create') }}
         </button>
       </div>
 
+      <FinanceTickets v-if="section === 'finance'" :key="auth.user?.id + ':' + financeCompanyId" :company-id="financeCompanyId"
+        @close-company="router.replace({ query: { tab: 'finance' } })" />
+      <template v-else>
       <form class="card flex flex-wrap items-center gap-3 p-4" @submit.prevent="loadList(1)">
         <input v-model="search" type="search" class="input min-w-40 flex-1"
           :aria-label="t('common.search')" :placeholder="t(admin ? 'tickets.adminSearch' : 'tickets.search')" />
@@ -67,6 +73,7 @@
         <button class="btn btn-secondary" :disabled="busy || page === 1" @click="loadList(page - 1)">{{ t('tickets.previous') }}</button>
         <button class="btn btn-secondary" :disabled="busy || !more" @click="loadList(page + 1)">{{ t('tickets.next') }}</button>
       </div>
+      </template>
     </div>
 
     <BaseDialog :show="creating" :title="t('tickets.create')" width="wide" @close="closeCreate">
@@ -175,6 +182,7 @@ import { ticketsAPI, type TicketCommand, type TicketDetail, type TicketItem, typ
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
+import FinanceTickets from '@/features/enterprise/FinanceTickets.vue'
 import TicketComposer from '@/components/user/TicketComposer.vue'
 import TicketPhoto from '@/components/user/TicketPhoto.vue'
 import { extractApiErrorMessage } from '@/utils/apiError'
@@ -190,6 +198,10 @@ const router = useRouter()
 const { t } = useI18n()
 const items = ref<TicketItem[]>([])
 const section = ref('open')
+const financeCompanyId = computed(() => {
+  const id = Number(route.query.company_id)
+  return props.admin && Number.isSafeInteger(id) && id > 0 ? id : undefined
+})
 const filter = ref('')
 const siteFilter = ref('')
 const search = ref('')
@@ -270,12 +282,23 @@ function closeDetail() {
 
 function switchSection(tab: string) {
   if (section.value === tab) return
+  if (props.admin && (tab === 'finance' || section.value === 'finance')) {
+    void router.replace({ query: { ...route.query, tab: tab === 'finance' ? 'finance' : undefined, company_id: undefined } })
+  }
   section.value = tab
   filter.value = ''
   undo.value = undefined
   items.value = []
-  void loadList(1)
+  if (tab !== 'finance') void loadList(1)
 }
+
+watch(() => route.query.tab, tab => {
+  if (!props.admin) return
+  if (tab === 'finance' && section.value !== 'finance') {
+    resetPage(true)
+    section.value = 'finance'
+  } else if (tab !== 'finance' && section.value === 'finance') switchSection('open')
+})
 
 async function loadList(next: number) {
   if (!checkSession()) return
@@ -561,7 +584,8 @@ function checkSession() {
 watch([admin, () => auth.user?.id, () => auth.logoutVersion], (_, previous) => {
   resetPage(!!previous?.length || admin.value)
   identity = captureCanvasIdentity(auth)
-  if (auth.user?.id) void loadList(1)
+  if (props.admin && route.query.tab === 'finance') section.value = 'finance'
+  else if (auth.user?.id) void loadList(1)
 }, { immediate: true, flush: 'sync' })
 
 onMounted(() => window.addEventListener('storage', checkSession))

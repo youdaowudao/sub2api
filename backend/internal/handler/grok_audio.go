@@ -36,6 +36,10 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	if !h.ensureResponsesDependencies(c, nil) {
 		return
 	}
+	if apiKey.User.HasNoEnterpriseSlots() {
+		h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", service.ErrEnterpriseNoConcurrency.Message)
+		return
+	}
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		status, code, message, retryAfter := billingErrorDetails(err)
@@ -45,6 +49,13 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		h.errorResponse(c, status, code, message)
 		return
 	}
+
+	userRelease, err := h.concurrencyHelper.acquireEnterpriseUserSlot(c.Request.Context(), apiKey.User)
+	if err != nil {
+		h.handleConcurrencyError(c, err, "user", false)
+		return
+	}
+	defer userRelease()
 
 	reqLog := requestLogger(c, "handler.openai_gateway.grok_realtime")
 	model := c.Query("model")
@@ -161,7 +172,14 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	sessionID := uuid.NewString()
 	evidence := &service.SessionEventEvidence{}
 	started := time.Now()
-	audioObserved, proxyErr := h.gatewayService.ProxyGrokRealtimeConn(service.WithSessionEvidence(c.Request.Context(), evidence), c, conn, upstream)
+	callCtx, cancelCall := context.WithCancelCause(service.WithSessionEvidence(c.Request.Context(), evidence))
+	defer cancelCall(nil)
+	unwatch := h.apiKeyService.WatchEnterpriseRealtime(callCtx, apiKey, cancelCall)
+	defer unwatch()
+	audioObserved, proxyErr := h.gatewayService.ProxyGrokRealtimeConn(callCtx, c, conn, upstream)
+	if errors.Is(context.Cause(callCtx), service.ErrEnterpriseAPIRestricted) {
+		proxyErr = nil
+	}
 	elapsed := time.Since(started)
 	if h.opsService != nil {
 		reporter := ProvideAsyncTaskErrorRecorder(h.opsService)
@@ -241,6 +259,10 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 	if !h.ensureResponsesDependencies(c, nil) {
 		return
 	}
+	if c.Request.Method == http.MethodPost && apiKey.User.HasNoEnterpriseSlots() {
+		h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", service.ErrEnterpriseNoConcurrency.Message)
+		return
+	}
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		status, code, message, retryAfter := billingErrorDetails(err)
@@ -282,6 +304,14 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			h.openAISecurityAuditError(c, decision)
 			return
 		}
+	}
+	if c.Request.Method == http.MethodPost {
+		userRelease, err := h.concurrencyHelper.acquireEnterpriseUserSlot(c.Request.Context(), apiKey.User)
+		if err != nil {
+			h.handleConcurrencyError(c, err, "user", false)
+			return
+		}
+		defer userRelease()
 	}
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, grokVoiceInflightEstimate(endpoint, body))

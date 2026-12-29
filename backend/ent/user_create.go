@@ -382,6 +382,34 @@ func (_c *UserCreate) SetNillableRpmLimit(v *int) *UserCreate {
 	return _c
 }
 
+// SetEnterpriseID sets the "enterprise_id" field.
+func (_c *UserCreate) SetEnterpriseID(v int64) *UserCreate {
+	_c.mutation.SetEnterpriseID(v)
+	return _c
+}
+
+// SetNillableEnterpriseID sets the "enterprise_id" field if the given value is not nil.
+func (_c *UserCreate) SetNillableEnterpriseID(v *int64) *UserCreate {
+	if v != nil {
+		_c.SetEnterpriseID(*v)
+	}
+	return _c
+}
+
+// SetEnterpriseRole sets the "enterprise_role" field.
+func (_c *UserCreate) SetEnterpriseRole(v string) *UserCreate {
+	_c.mutation.SetEnterpriseRole(v)
+	return _c
+}
+
+// SetNillableEnterpriseRole sets the "enterprise_role" field if the given value is not nil.
+func (_c *UserCreate) SetNillableEnterpriseRole(v *string) *UserCreate {
+	if v != nil {
+		_c.SetEnterpriseRole(*v)
+	}
+	return _c
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by IDs.
 func (_c *UserCreate) AddAPIKeyIDs(ids ...int64) *UserCreate {
 	_c.mutation.AddAPIKeyIDs(ids...)
@@ -917,6 +945,14 @@ func (_c *UserCreate) createSpec() (*User, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.RpmLimit(); ok {
 		_spec.SetField(user.FieldRpmLimit, field.TypeInt, value)
 		_node.RpmLimit = value
+	}
+	if value, ok := _c.mutation.EnterpriseID(); ok {
+		_spec.SetField(user.FieldEnterpriseID, field.TypeInt64, value)
+		_node.EnterpriseID = &value
+	}
+	if value, ok := _c.mutation.EnterpriseRole(); ok {
+		_spec.SetField(user.FieldEnterpriseRole, field.TypeString, value)
+		_node.EnterpriseRole = &value
 	}
 	if nodes := _c.mutation.APIKeysIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -1560,6 +1596,48 @@ func (u *UserUpsert) AddRpmLimit(v int) *UserUpsert {
 	return u
 }
 
+// SetEnterpriseID sets the "enterprise_id" field.
+func (u *UserUpsert) SetEnterpriseID(v int64) *UserUpsert {
+	u.Set(user.FieldEnterpriseID, v)
+	return u
+}
+
+// UpdateEnterpriseID sets the "enterprise_id" field to the value that was provided on create.
+func (u *UserUpsert) UpdateEnterpriseID() *UserUpsert {
+	u.SetExcluded(user.FieldEnterpriseID)
+	return u
+}
+
+// AddEnterpriseID adds v to the "enterprise_id" field.
+func (u *UserUpsert) AddEnterpriseID(v int64) *UserUpsert {
+	u.Add(user.FieldEnterpriseID, v)
+	return u
+}
+
+// ClearEnterpriseID clears the value of the "enterprise_id" field.
+func (u *UserUpsert) ClearEnterpriseID() *UserUpsert {
+	u.SetNull(user.FieldEnterpriseID)
+	return u
+}
+
+// SetEnterpriseRole sets the "enterprise_role" field.
+func (u *UserUpsert) SetEnterpriseRole(v string) *UserUpsert {
+	u.Set(user.FieldEnterpriseRole, v)
+	return u
+}
+
+// UpdateEnterpriseRole sets the "enterprise_role" field to the value that was provided on create.
+func (u *UserUpsert) UpdateEnterpriseRole() *UserUpsert {
+	u.SetExcluded(user.FieldEnterpriseRole)
+	return u
+}
+
+// ClearEnterpriseRole clears the value of the "enterprise_role" field.
+func (u *UserUpsert) ClearEnterpriseRole() *UserUpsert {
+	u.SetNull(user.FieldEnterpriseRole)
+	return u
+}
+
 // UpdateNewValues updates the mutable fields using the new values that were set on create.
 // Using this option is equivalent to using:
 //
@@ -2043,6 +2121,55 @@ func (u *UserUpsertOne) AddRpmLimit(v int) *UserUpsertOne {
 func (u *UserUpsertOne) UpdateRpmLimit() *UserUpsertOne {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateRpmLimit()
+	})
+}
+
+// SetEnterpriseID sets the "enterprise_id" field.
+func (u *UserUpsertOne) SetEnterpriseID(v int64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetEnterpriseID(v)
+	})
+}
+
+// AddEnterpriseID adds v to the "enterprise_id" field.
+func (u *UserUpsertOne) AddEnterpriseID(v int64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.AddEnterpriseID(v)
+	})
+}
+
+// UpdateEnterpriseID sets the "enterprise_id" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateEnterpriseID() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateEnterpriseID()
+	})
+}
+
+// ClearEnterpriseID clears the value of the "enterprise_id" field.
+func (u *UserUpsertOne) ClearEnterpriseID() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearEnterpriseID()
+	})
+}
+
+// SetEnterpriseRole sets the "enterprise_role" field.
+func (u *UserUpsertOne) SetEnterpriseRole(v string) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetEnterpriseRole(v)
+	})
+}
+
+// UpdateEnterpriseRole sets the "enterprise_role" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateEnterpriseRole() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateEnterpriseRole()
+	})
+}
+
+// ClearEnterpriseRole clears the value of the "enterprise_role" field.
+func (u *UserUpsertOne) ClearEnterpriseRole() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearEnterpriseRole()
 	})
 }
 
@@ -2695,6 +2822,55 @@ func (u *UserUpsertBulk) AddRpmLimit(v int) *UserUpsertBulk {
 func (u *UserUpsertBulk) UpdateRpmLimit() *UserUpsertBulk {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateRpmLimit()
+	})
+}
+
+// SetEnterpriseID sets the "enterprise_id" field.
+func (u *UserUpsertBulk) SetEnterpriseID(v int64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetEnterpriseID(v)
+	})
+}
+
+// AddEnterpriseID adds v to the "enterprise_id" field.
+func (u *UserUpsertBulk) AddEnterpriseID(v int64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.AddEnterpriseID(v)
+	})
+}
+
+// UpdateEnterpriseID sets the "enterprise_id" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateEnterpriseID() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateEnterpriseID()
+	})
+}
+
+// ClearEnterpriseID clears the value of the "enterprise_id" field.
+func (u *UserUpsertBulk) ClearEnterpriseID() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearEnterpriseID()
+	})
+}
+
+// SetEnterpriseRole sets the "enterprise_role" field.
+func (u *UserUpsertBulk) SetEnterpriseRole(v string) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetEnterpriseRole(v)
+	})
+}
+
+// UpdateEnterpriseRole sets the "enterprise_role" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateEnterpriseRole() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateEnterpriseRole()
+	})
+}
+
+// ClearEnterpriseRole clears the value of the "enterprise_role" field.
+func (u *UserUpsertBulk) ClearEnterpriseRole() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearEnterpriseRole()
 	})
 }
 

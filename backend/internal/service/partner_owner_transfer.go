@@ -8,7 +8,7 @@ import (
 
 var (
 	ErrPartnerOwnerAmount = infraerrors.BadRequest("PARTNER_OWNER_AMOUNT", "请输入正数转入金额，最多保留 8 位小数")
-	ErrPartnerOwnerLimit  = infraerrors.Conflict("PARTNER_OWNER_LIMIT", "请重新核对可转金额，个人余额或退款申请可能已变动")
+	ErrPartnerOwnerLimit  = infraerrors.Conflict("PARTNER_OWNER_LIMIT", "请重新核对可转金额，账户余额或退款申请可能已变动")
 	ErrPartnerOwnerPaused = infraerrors.Conflict("PARTNER_OWNER_PAUSED", "当前站点状态无法办理转入")
 )
 

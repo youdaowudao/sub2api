@@ -105,7 +105,7 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	return outcomes, nil
 }
 
-// validateUsageBillingBatch 规范化命令并校验：非空、request_id 非空、同一用户、(request_id, api_key_id) 互不相同。
+// validateUsageBillingBatch 校验同一付款人及互不相同的 (request_id, api_key_id)。
 func validateUsageBillingBatch(cmds []*service.UsageBillingCommand) (int64, error) {
 	var userID int64
 	seen := make(map[usageBillingRequestKey]struct{}, len(cmds))
@@ -123,8 +123,8 @@ func validateUsageBillingBatch(cmds []*service.UsageBillingCommand) (int64, erro
 			}
 		}
 		if i == 0 {
-			userID = cmd.UserID
-		} else if cmd.UserID != userID {
+			userID = cmd.BalancePayerID()
+		} else if cmd.BalancePayerID() != userID {
 			return 0, errUsageBillingBatchMixedUsers
 		}
 		if (cmd.Partner == nil) != (cmds[0].Partner == nil) || (cmd.Partner != nil && cmd.Partner.SiteID != cmds[0].Partner.SiteID) {
@@ -360,13 +360,40 @@ func applyUsageBillingBatchBalance(ctx context.Context, tx *sql.Tx, userID int64
 	}
 
 	var newBalance decimal.Decimal
-	err := tx.QueryRowContext(ctx, `
+	var err error
+	enterprise := false
+	for _, index := range group.indexes {
+		if cmds[index].PayerID > 0 {
+			enterprise = true
+			break
+		}
+	}
+	if enterprise {
+		members, _ := groupUsageBillingAmounts(cmds, applied, func(cmd *service.UsageBillingCommand) (int64, float64, bool) {
+			return cmd.UserID, cmd.BalanceCost, cmd.UserID != userID
+		})
+		var exhausted []int64
+		var alert *service.EnterpriseChargeAlert
+		newBalance, exhausted, alert, err = deductEnterpriseBalance(ctx, tx, userID, group.sum, members, false)
+		if err != nil {
+			return err
+		}
+		outcomes[group.indexes[len(group.indexes)-1]].Result.EnterpriseAlert = alert
+		for _, id := range exhausted {
+			// One invalidation per affected member, even if several keys
+			// contributed to the charge in this batch.
+			indexes := members[id].indexes
+			outcomes[indexes[len(indexes)-1]].Result.EnterpriseQuotaExhausted = true
+		}
+	} else {
+		err = tx.QueryRowContext(ctx, `
 		UPDATE users
 		SET balance = balance - $1,
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
 		RETURNING balance
 	`, group.sum, userID).Scan(&newBalance)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrUserNotFound
 	}

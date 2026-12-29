@@ -41,6 +41,7 @@ type AccountQuotaReader interface {
 
 // BalanceNotifyService handles balance and quota threshold notifications.
 type BalanceNotifyService struct {
+	enterpriseReader         enterpriseAlertReader
 	partnerSites             *PartnerService
 	emailService             *EmailService
 	settingRepo              SettingRepository

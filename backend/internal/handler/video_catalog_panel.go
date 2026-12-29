@@ -18,7 +18,8 @@ func (h *ModelPlazaHandler) GetUserVideoCatalog(c *gin.Context) {
 		response.Unauthorized(c, "无法确认用户分组权限")
 		return
 	}
-	groups, err := h.plazaService.UserVideoCatalog(c.Request.Context(), h.apiKeyService, subject.UserID, viewer.AllowedGroups, viewer.RestrictPublicGroups)
+	user := &service.User{ID: subject.UserID, EnterpriseID: subject.EnterpriseID, AllowedGroups: viewer.AllowedGroups, RestrictPublicGroups: viewer.RestrictPublicGroups}
+	groups, err := h.plazaService.UserVideoCatalog(c.Request.Context(), h.apiKeyService, user)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

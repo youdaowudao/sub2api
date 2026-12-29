@@ -26,6 +26,9 @@ func (s *adminServiceImpl) ListUsers(ctx context.Context, page, pageSize int, fi
 	if err != nil {
 		return nil, 0, err
 	}
+	if filters.CompanyList {
+		return users, result.Total, nil
+	}
 	if len(users) > 0 {
 		userIDs := make([]int64, 0, len(users))
 		for i := range users {
@@ -245,6 +248,9 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	if user.Role == "admin" && input.Status == "disabled" {
 		return nil, infraerrors.BadRequest("ADMIN_DISABLE_FORBIDDEN", "cannot disable admin user; change the role to user first")
 	}
+	if user.EnterpriseRole == EnterpriseOwner && input.Status == StatusDisabled {
+		return nil, ErrEnterpriseOwnerProtected
+	}
 
 	oldEmail := user.Email
 	oldConcurrency := user.Concurrency
@@ -398,6 +404,9 @@ func (s *adminServiceImpl) DeleteUser(ctx context.Context, id int64) error {
 	if user.Role == "admin" {
 		return infraerrors.BadRequest("ADMIN_DELETE_FORBIDDEN", "cannot delete admin user; change the role to user first")
 	}
+	if user.EnterpriseRole == EnterpriseOwner {
+		return ErrEnterpriseOwnerProtected
+	}
 
 	apiKeys, err := s.listUserAPIKeysForDeletion(ctx, id)
 	if err != nil {
@@ -474,7 +483,7 @@ func protectOwnerFunds(ctx context.Context, db *dbent.Client, id int64) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		return rows.Err()
 	}
@@ -495,7 +504,7 @@ func protectOwnerFunds(ctx context.Context, db *dbent.Client, id int64) error {
 		if e != nil {
 			return e
 		}
-		defer pending.Close()
+		defer func() { _ = pending.Close() }()
 		if !pending.Next() {
 			if e = pending.Err(); e != nil {
 				return e

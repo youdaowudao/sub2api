@@ -85,12 +85,20 @@ export interface User {
   oidc_bound?: boolean
   wechat_bound?: boolean
   role: 'admin' | 'user' // User role for authorization
+  enterprise_id?: number
+  enterprise_name?: string
+  enterprise_short_name?: string
+  enterprise_daily?: { daily_limit: number | null; daily_used: number; held: number }
+  company_disabled?: boolean
+  owner_api_disabled?: boolean
+  enterprise_role?: 'owner' | 'admin' | 'member'
   balance: number // User balance for API usage
   frozen_balance?: number // Balance currently held by async batch jobs
   concurrency: number // Allowed concurrent requests
   rpm_limit?: number // User-level RPM cap (0 = unlimited); effective as fallback when group has no rpm_limit
   status: 'active' | 'disabled' // Account status
   allowed_groups: number[] | null // Allowed group IDs (null = all non-exclusive groups)
+  company_notify_enabled?: boolean
   balance_notify_enabled: boolean
   balance_notify_threshold: number | null
   balance_notify_extra_emails: NotifyEmailEntry[]
@@ -102,6 +110,8 @@ export interface User {
 }
 
 export interface AdminUser extends User {
+  company_info?: { members: number; disabled: boolean; owner_api_disabled: boolean }
+  enterprise_group_access?: { member_groups: number[] | null; company_groups?: number[]; restricted?: boolean }
   // 管理员备注（普通用户接口不返回）
   notes: string
   last_used_at?: string | null
@@ -134,6 +144,7 @@ export interface ActionCaptchaRequestProof extends Partial<TencentCaptchaRequest
 }
 
 export interface RegisterRequest {
+  enterprise_invitation?: string
   email: string
   password: string
   verify_code?: string
@@ -190,6 +201,8 @@ export interface SendVerifyCodeResponse {
 }
 
 export interface CustomMenuItem {
+  show_for_enterprise?: boolean
+  show_for_partner?: boolean
   id: string
   label: string
   icon_svg: string
@@ -2744,6 +2757,8 @@ export interface TotpVerificationMethod {
 
 export interface TotpLoginResponse {
   requires_2fa: boolean
+  email_code?: boolean
+  login_required?: boolean
   temp_token?: string
   user_email_masked?: string
 }

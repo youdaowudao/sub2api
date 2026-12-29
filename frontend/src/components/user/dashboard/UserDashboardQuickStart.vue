@@ -48,17 +48,34 @@
 
     <!-- 三个步骤做成独立小卡片：已完成 / 当前 / 未开始三种状态一眼区分 -->
     <ol class="quick-start-steps qs-steps">
-      <!-- ① 充值 -->
-      <li class="step" :class="stepClass(1, hasBalance)" data-testid="quick-start-step-1">
+      <!-- 员工使用公司额度，第一步直接管理自己的密钥。 -->
+      <li v-if="employee" class="step" :class="stepClass(1, hasKeys)" data-testid="quick-start-step-1">
+        <div class="step-inner">
+          <StepHead :index="1" :done="hasKeys" :active="guideStep === 1" :title="t('dashboard.quickStart.step1')" />
+          <div class="step-body">
+            <p class="step-label">{{ t('dashboard.apiKeys') }}</p>
+            <p class="step-value tabular-nums">{{ totalApiKeys }}</p>
+          </div>
+          <div class="step-foot flex-wrap gap-2">
+            <router-link to="/keys" class="btn" :class="hasKeys ? 'btn-secondary' : 'btn-primary'">
+              {{ t(hasKeys ? 'dashboard.quickStart.step1Manage' : 'dashboard.quickStart.step1Action') }}
+            </router-link>
+            <router-link v-if="rechargePath" :to="rechargePath" class="btn btn-secondary" data-testid="quick-start-recharge">
+              {{ t('dashboard.quickStart.step2Action') }}
+            </router-link>
+          </div>
+        </div>
+      </li>
+      <li v-else class="step" :class="stepClass(1, hasBalance)" data-testid="quick-start-step-1">
         <div class="step-inner step2-inner">
           <StepHead :index="1" :done="hasBalance" :active="guideStep === 1" :title="t('dashboard.quickStart.step2')" />
           <div class="step-body">
-            <p class="step-label">{{ t('dashboard.quickStart.step2Label') }}</p>
+            <p class="step-label">{{ t(companyOwner ? 'enterprise.balance' : 'dashboard.quickStart.step2Label') }}</p>
             <p class="step-value tabular-nums" :class="hasBalance ? 'text-emerald-600 dark:text-emerald-400' : ''" data-testid="quick-start-balance">¥{{ balance.toFixed(2) }}</p>
           </div>
-          <div class="step-foot flex-wrap gap-x-3 gap-y-2" :class="{ '!pt-14 step2-foot-guided': guideStep === 1 }">
+          <div class="step-foot flex-wrap gap-x-3 gap-y-2" :class="{ '!pt-14 step2-foot-guided': guideStep === 1 && !companyOwner }">
             <router-link v-if="rechargePath" :to="rechargePath" class="btn" :class="guideStep === 1 ? 'btn-primary' : 'btn-secondary'" data-testid="quick-start-recharge">{{ t('dashboard.quickStart.step2Action') }}</router-link>
-            <span v-if="contact?.reward" class="relative inline-flex">
+            <span v-if="!companyOwner && contact?.reward" class="relative inline-flex">
               <button type="button" class="inline-flex items-center gap-1.5 text-[15px] font-medium text-primary-600 hover:underline dark:text-primary-400" data-testid="quick-start-reward" @click="openContact">
                 {{ contact.reward }}
               </button>
@@ -190,7 +207,7 @@
           </button>
           <button v-if="contact.qr" type="button" class="btn btn-primary" data-testid="quick-start-qq-scan" @click="showQr = true">{{ contact.scanText }}</button>
           <a v-if="contact.link" :href="contact.link" target="_blank" rel="noopener noreferrer" class="btn btn-secondary hidden sm:inline-flex">{{ t('community.openLink') }}</a>
-          <span v-if="contact.reward" class="text-sm">{{ contact.reward }}</span>
+          <span v-if="!companyOwner && !employee && contact.reward" class="text-sm">{{ contact.reward }}</span>
           <button v-if="contact.help" type="button" class="support-link inline-flex lg:!hidden" data-testid="quick-start-qq-help" @click="openContact">{{ contact.help }}</button>
         </div>
       </template>
@@ -215,6 +232,8 @@ import GuideBubble from '@/features/brand/components/GuideBubble.vue'
 import { hasUsedQuickImportKey, useQuickImportUsage } from '@/features/brand/useQuickImportUsage'
 import { keysAPI } from '@/api/keys'
 import { useAppStore } from '@/stores/app'
+import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
+import { canRechargeBalance } from '@/utils/balanceRecharge'
 import { useClipboard } from '@/composables/useClipboard'
 import type { ApiKey } from '@/types'
 import chooseAppsImage from '@/assets/quick-start/choose-apps.png'
@@ -227,6 +246,9 @@ const props = defineProps<{
   totalApiKeys: number
   totalRequests: number
   balance: number
+  employee?: boolean
+  companyOwner?: boolean
+  isSimple?: boolean
 }>()
 
 const { t } = useI18n()
@@ -242,13 +264,14 @@ const helperCommand = computed(() => appStore.cachedPublicSettings?.partner_prev
 const tip = computed(() => {
   const tips = appStore.cachedPublicSettings?.partner_customer
     ? quickStartTips.filter(item => !('to' in item))
-    : quickStartTips
+    : props.employee || props.companyOwner ? quickStartTips.filter(item => item.id !== 'invite') : quickStartTips
   const visible = tips.filter(item => !('qr' in item) || contact.value)
-  return visible[currentTipIndex(Date.now(), visible.length)]
+  return visible[currentTipIndex(Date.now(), visible.length)]!
 })
 const tipText = computed(() => ('qr' in tip.value && contact.value?.help) || t('dashboard.quickStart.tips.' + tip.value.id))
 
 const hasBalance = computed(() => props.balance > 0)
+const hasKeys = computed(() => props.totalApiKeys > 0)
 const accountId = computed(() => props.accountId)
 const hasUsage = useQuickImportUsage(accountId, computed(() => (
   (props.statsAccountId === props.accountId && props.totalRequests > 0) || hasUsedQuickImportKey(keys.value, accountId.value)
@@ -286,7 +309,7 @@ watch([showConnectPictures, quickStartPanel], ([open, panel], _, onCleanup) => {
 
 // 沿用已有密钥使用时间作为辅助证据；当前统计或已用标记足够时可跳过列表请求。
 onMounted(async () => {
-  if (hasUsage.value || props.totalApiKeys <= 0) return
+  if (props.employee || hasUsage.value || props.totalApiKeys <= 0) return
   const id = accountId.value
   try {
     const res = await keysAPI.list(1, 100)
@@ -309,6 +332,11 @@ const connectPictures = computed(() => [
 const rechargePath = computed(() => {
   const settings = appStore.cachedPublicSettings
   if (settings?.partner_customer) return null
+  if (props.employee || props.companyOwner) {
+    if (props.isSimple) return null
+    if (canRechargeBalance(settings)) return '/purchase'
+    return props.companyOwner && resolveFeatureFlag(settings, FeatureFlags.redeemPage) ? '/redeem' : null
+  }
   if (settings?.payment_enabled !== false) return '/purchase'
   return '/redeem'
 })
@@ -327,7 +355,11 @@ function stepClass(index: number, done: boolean) {
   return { 'step-done': done, 'step-guide': guideStep.value === index, 'step-todo': !done && guideStep.value !== index }
 }
 
-const guideStep = computed<1 | 2 | null>(() => !hasBalance.value ? 1 : !hasUsage.value ? 2 : null)
+const guideStep = computed<1 | 2 | null>(() => {
+  const ready = props.employee ? hasKeys.value : hasBalance.value
+  return !ready ? 1 : !hasUsage.value ? 2 : null
+})
+
 function openContact() {
   if (contact.value?.qr) showQr.value = true
   else if (contact.value?.link) window.open(contact.value.link, '_blank', 'noopener,noreferrer')

@@ -3,6 +3,8 @@
  * Defines all application routes with lazy loading and navigation guards
  */
 
+import { visibleCustomMenuItems } from '@/utils/customMenuVisibility'
+import { enterprisePermissions } from '@/features/enterprise/permissions'
 import { createRouter, createWebHistory, START_LOCATION, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
@@ -223,6 +225,18 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/user/AutoConnectView.vue'),
     props: route => ({ launch: route.meta.launch }),
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Auto Connect', titleKey: 'dashboard.autoConnect.title' }
+  },
+  {
+    path: '/enterprise',
+    name: 'Enterprise',
+    component: () => import('@/features/enterprise/EnterpriseView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Enterprise management', titleKey: 'enterprise.management' }
+  },
+  {
+    path: '/enterprise/join',
+    name: 'EnterpriseJoin',
+    component: () => import('@/features/enterprise/EnterpriseJoin.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Join a company', titleKey: 'enterprise.transferTitle' }
   },
   {
     path: '/keys',
@@ -820,8 +834,7 @@ const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiresAdmin: true,
       title: 'Order Management',
-      titleKey: 'nav.orderManagement',
-      requiresPayment: true
+      titleKey: 'nav.orderManagement'
     }
   },
   {
@@ -965,10 +978,10 @@ router.beforeEach(async (to, _from, next) => {
   }
   const adminSettingsStore = useAdminSettingsStore()
   const customMenuItems = [
-    ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
-    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
+    ...(visibleCustomMenuItems(appStore.cachedPublicSettings?.custom_menu_items, authStore.user)),
+    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin') : []),
   ]
-  document.title = resolveRouteDocumentTitle(to, appStore.siteName, customMenuItems)
+  document.title = resolveRouteDocumentTitle(to, appStore.siteName, customMenuItems, { billingMode: authStore.user?.enterprise_id ? 'recharge_only' : undefined })
 
   // Check if route requires authentication
   const requiresAuth = to.meta.requiresAuth !== false // Default to true
@@ -990,6 +1003,10 @@ router.beforeEach(async (to, _from, next) => {
   if (!requiresAuth) {
     // If already authenticated and trying to access login/register, redirect to appropriate dashboard
     if (authStore.isAuthenticated && (to.path === '/login' || to.path === '/register')) {
+      if (to.path === '/register' && new URLSearchParams(to.hash.slice(1)).has('enterprise')) {
+        next({ path: '/enterprise/join', hash: to.hash, replace: true })
+        return
+      }
       // In backend mode, non-admin users should NOT be redirected away from login
       // (they are blocked from all protected routes, so redirecting would cause a loop)
       if (appStore.backendModeEnabled && !authStore.isAdmin) {
@@ -1052,12 +1069,30 @@ router.beforeEach(async (to, _from, next) => {
     // Not authenticated, redirect to login
     next({
       path: '/login',
-      query: { redirect: to.fullPath } // Save intended destination
+      query: { redirect: to.name === 'EnterpriseJoin' ? to.path : to.fullPath }
     })
     return
   }
 
   // Check admin requirement
+  const companyRole = authStore.user?.enterprise_role
+  const permissions = enterprisePermissions(companyRole)
+  if (to.name === 'Enterprise' && !permissions.manageCompany) {
+    next('/profile')
+    return
+  }
+  if (companyRole && companyRole !== 'owner' && (to.path === '/partner' || to.path.startsWith('/partner/'))) {
+    next('/dashboard')
+    return
+  }
+  if (companyRole && (to.name === 'Affiliate' || to.name === 'Subscriptions')) {
+    next('/dashboard')
+    return
+  }
+  if (companyRole && !permissions.manageCompany && to.name === 'Redeem') {
+    next('/dashboard')
+    return
+  }
   if (requiresAdmin && !authStore.isAdmin) {
     // User is authenticated but not admin, redirect to user dashboard
     next('/dashboard')

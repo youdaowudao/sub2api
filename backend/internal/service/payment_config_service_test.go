@@ -386,7 +386,7 @@ func newPaymentConfigServiceTestClient(t *testing.T) *dbent.Client {
 	t.Helper()
 
 	dbName := fmt.Sprintf(
-		"file:%s?mode=memory&cache=shared",
+		"file:%s?mode=memory&cache=shared&_time_format=sqlite",
 		strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()),
 	)
 	db, err := sql.Open("sqlite", dbName)
@@ -402,6 +402,15 @@ func newPaymentConfigServiceTestClient(t *testing.T) *dbent.Client {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	// The production schema gets these nullable columns via migrations 288 and 290.
+	for _, table := range []string{"payment_orders", "redeem_codes"} {
+		if _, err := db.Exec("ALTER TABLE " + table + " ADD COLUMN operator_id INTEGER"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("ALTER TABLE " + table + " ADD COLUMN invoice_id INTEGER"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return client
 }
 

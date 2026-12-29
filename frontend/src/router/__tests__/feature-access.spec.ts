@@ -8,11 +8,12 @@ type NavigationGuard = (
 
 const routerHarness = vi.hoisted(() => ({
   guard: null as NavigationGuard | null,
-  routes: [] as Array<{ path: string; redirect?: string; meta?: Record<string, unknown> }>,
+  routes: [] as Array<{ path: string; name?: string; redirect?: string; meta?: Record<string, unknown> }>,
 }))
 
 const authStore = vi.hoisted(() => ({
   checkAuth: vi.fn(),
+  user: { enterprise_role: '' },
   isAuthenticated: true,
   isAdmin: false,
   isSimpleMode: false,
@@ -25,6 +26,7 @@ const appStore = vi.hoisted(() => ({
   publicSettingsLoaded: false,
   cachedPublicSettings: null as null | {
     payment_enabled?: boolean
+    payment_balance_disabled?: boolean
     risk_control_enabled?: boolean
     subscription_enabled?: boolean
     redeem_page_enabled?: boolean
@@ -36,6 +38,7 @@ const appStore = vi.hoisted(() => ({
 }))
 
 vi.mock('vue-router', () => ({
+  START_LOCATION: {},
   createWebHistory: vi.fn(() => ({})),
   createRouter: vi.fn((options: { routes: typeof routerHarness.routes }) => {
     routerHarness.routes = options.routes
@@ -95,7 +98,7 @@ function runGuard(meta: Record<string, unknown>, path: string) {
     {
       path,
       fullPath: path,
-      name: 'FeatureRoute',
+      name: routerHarness.routes.find(route => route.path === path.replace(/\/$/, '').toLowerCase())?.name ?? 'FeatureRoute',
       params: {},
       meta: { requiresAuth: true, ...meta },
     },
@@ -111,12 +114,44 @@ describe('feature route guard', () => {
   })
 
   beforeEach(() => {
+    authStore.user.enterprise_role = ''
     authStore.isAuthenticated = true
     authStore.isAdmin = false
     authStore.isSimpleMode = false
     appStore.publicSettingsLoaded = false
     appStore.cachedPublicSettings = null
     appStore.fetchPublicSettings.mockReset()
+  })
+
+  it.each([
+    ['member', '/enterprise/', '/profile'],
+    ['member', '/partner', '/dashboard'],
+    ['admin', '/partner', '/dashboard'],
+    ['', '/Enterprise', '/profile'],
+    ['member', '/affiliate/', '/dashboard'],
+    ['member', '/redeem/', '/dashboard'],
+    ['admin', '/affiliate/', '/dashboard'],
+    ['owner', '/affiliate/', '/dashboard'],
+    ['owner', '/subscriptions/', '/dashboard'],
+    ['admin', '/subscriptions/', '/dashboard'],
+    ['member', '/subscriptions/', '/dashboard'],
+  ])('redirects %s from %s by matched route', async (role, path, redirect) => {
+    authStore.user.enterprise_role = role
+    const { navigation, next } = runGuard({}, path)
+    await navigation
+    expect(next).toHaveBeenCalledWith(redirect)
+  })
+
+  it.each([
+    ['member', '/purchase/'], ['member', '/orders/'],
+    ['admin', '/purchase/'], ['admin', '/orders/'], ['admin', '/redeem/'],
+  ])('allows %s to use %s', async (role, path) => {
+    authStore.user.enterprise_role = role
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { payment_enabled: true, redeem_page_enabled: true }
+    const { navigation, next } = runGuard({}, path)
+    await navigation
+    expect(next).toHaveBeenCalledWith()
   })
 
   it('resolves the customer root and rejected guest links to a reachable home page', async () => {
@@ -151,6 +186,18 @@ describe('feature route guard', () => {
     const { navigation, next } = runGuard(route!.meta!, '/redeem')
     await navigation
     expect(next).toHaveBeenCalledWith()
+  })
+
+  it.each(['owner', 'admin', 'member'])('keeps %s orders and pending payment recovery accessible when new balance purchases are disabled', async role => {
+    authStore.user.enterprise_role = role
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { payment_enabled: true, payment_balance_disabled: true, subscription_enabled: true }
+    const purchase = runGuard({ requiresPayment: true }, '/purchase')
+    await purchase.navigation
+    expect(purchase.next).toHaveBeenCalledWith()
+    const orders = runGuard({ requiresPayment: true }, '/orders')
+    await orders.navigation
+    expect(orders.next).toHaveBeenCalledWith()
   })
 
   it('keeps the owner ledger reachable from the main site while sites are paused', async () => {

@@ -32,7 +32,7 @@ func (r *captureModerationRepo) CreateLog(ctx context.Context, log *service.Cont
 	defer r.mu.Unlock()
 	if log != nil {
 		log.ID = int64(len(r.logs) + 1)
-		r.siteIDs = append(r.siteIDs, service.PartnerSiteID(ctx))
+		r.siteIDs = append(r.siteIDs, testModerationSiteID(ctx))
 		r.logs = append(r.logs, *log)
 	}
 	return nil

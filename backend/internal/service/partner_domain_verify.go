@@ -40,7 +40,7 @@ func checkPartnerHTTPS(ctx context.Context, host, want string) error {
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(res.Body, int64(len(want)+1)))
 	if err != nil || res.StatusCode != http.StatusOK || string(data) != want {
 		return errors.New("wrong routing confirmation")

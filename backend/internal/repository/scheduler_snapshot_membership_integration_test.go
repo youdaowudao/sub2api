@@ -19,6 +19,10 @@ func TestSchedulerSnapshotConfiguredMembership(t *testing.T) {
 			ctx := context.Background()
 			tx := testEntTx(t)
 			client := tx.Client()
+			// Earlier integration tests can leave eligible accounts in the shared
+			// test container. Their state is restored with this transaction.
+			_, err := tx.ExecContext(ctx, "UPDATE accounts SET schedulable=false WHERE schedulable")
+			require.NoError(t, err)
 			repo := newAccountRepositoryWithSQL(client, tx, nil)
 			group := mustCreateGroup(t, client, &service.Group{Name: "snapshot-pool", Platform: platform})
 			other := mustCreateGroup(t, client, &service.Group{Name: "snapshot-other", Platform: platform})
