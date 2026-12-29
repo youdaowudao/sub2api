@@ -712,6 +712,7 @@ describe('custom page open button', () => {
     const wrapper = mountPage()
     expect(wrapper.find('.custom-open-fab').exists()).toBe(hidden !== true)
     expect(wrapper.get('iframe').attributes('src')).toBe('https://example.com/docs')
+    expect(wrapper.get('iframe').attributes('referrerpolicy')).toBe('no-referrer')
   })
 
   it('uses only the public shop URL in both the frame and the new tab for an admin menu', () => {
@@ -730,6 +731,7 @@ describe('custom page open button', () => {
     appStore.cachedPublicSettings.custom_menu_items[0].url = 'https://docs.usegoodai.com/guide'
     const { wrapper, button } = mountEmbed()
     expect(button.href).toBe(wrapper.get('iframe').attributes('src'))
+    expect(wrapper.get('iframe').attributes('referrerpolicy')).toBeUndefined()
     expect(button.href).toContain('user_id=7')
     expect(button.href).toContain('token=test-token')
     expect(button.target).toBe('_blank')

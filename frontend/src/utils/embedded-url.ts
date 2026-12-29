@@ -19,14 +19,14 @@ function sharesMainDomain(target: URL): boolean {
   return 'domain' in source && source.listed && !!source.domain && source.domain === get(target.hostname)
 }
 
-export function buildEmbeddedUrl(
+export function buildEmbeddedTarget(
   baseUrl: string,
   userId?: number,
   authToken?: string | null,
   theme: 'light' | 'dark' = 'light',
   lang?: string,
-): string {
-  if (!baseUrl) return baseUrl
+): { url: string; referrerPolicy?: 'no-referrer' } {
+  if (!baseUrl) return { url: baseUrl }
   try {
     const url = new URL(baseUrl)
     if (!sharesMainDomain(url)) {
@@ -35,7 +35,7 @@ export function buildEmbeddedUrl(
         EMBEDDED_SRC_HOST_QUERY_KEY, EMBEDDED_SRC_QUERY_KEY]) {
         if (url.searchParams.has(key)) url.searchParams.delete(key)
       }
-      return url.toString()
+      return { url: url.toString(), referrerPolicy: 'no-referrer' }
     }
 
     if (userId) {
@@ -51,10 +51,14 @@ export function buildEmbeddedUrl(
     url.searchParams.set(EMBEDDED_UI_MODE_QUERY_KEY, EMBEDDED_UI_MODE_VALUE)
     url.searchParams.set(EMBEDDED_SRC_HOST_QUERY_KEY, window.location.origin)
     url.searchParams.set(EMBEDDED_SRC_QUERY_KEY, window.location.href)
-    return url.toString()
+    return { url: url.toString() }
   } catch {
-    return baseUrl
+    return { url: baseUrl, referrerPolicy: 'no-referrer' }
   }
+}
+
+export function buildEmbeddedUrl(...args: Parameters<typeof buildEmbeddedTarget>): string {
+  return buildEmbeddedTarget(...args).url
 }
 
 export function detectTheme(): 'light' | 'dark' {

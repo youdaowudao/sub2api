@@ -120,7 +120,7 @@
         </div>
 
         <!-- URL not configured -->
-        <div v-else-if="!isValidUrl" class="flex h-full items-center justify-center p-10 text-center">
+        <div v-else-if="!embeddedTarget" class="flex h-full items-center justify-center p-10 text-center">
           <div class="max-w-md">
             <div
               class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-gray-100 dark:bg-dark-700"
@@ -141,7 +141,7 @@
           <a
             v-if="!menuItem?.hide_open_button"
             ref="openButton"
-            :href="embeddedUrl"
+            :href="embeddedTarget.url"
             target="_blank"
             rel="noopener noreferrer"
             class="btn btn-secondary btn-sm custom-open-fab"
@@ -158,9 +158,9 @@
             {{ t('customPage.openInNewTab') }}
           </a>
           <iframe
-            :src="embeddedUrl"
+            :referrerpolicy="embeddedTarget.referrerPolicy"
+            :src="embeddedTarget.url"
             class="custom-embed-frame"
-            referrerpolicy="no-referrer"
             allowfullscreen
           ></iframe>
         </div>
@@ -186,7 +186,7 @@ import { useAdminSettingsStore } from '@/stores/adminSettings'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { buildApiUrl } from '@/api/client'
-import { buildEmbeddedUrl, detectTheme } from '@/utils/embedded-url'
+import { buildEmbeddedTarget, detectTheme } from '@/utils/embedded-url'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 
@@ -406,21 +406,16 @@ const markdownSlug = computed(() => {
 
 const isMarkdownMode = computed(() => !!markdownSlug.value)
 
-const embeddedUrl = computed(() => {
-  if (isBuiltinQuickStart.value || !menuItem.value || isMarkdownMode.value || canvasMode.value) return ''
-  return buildEmbeddedUrl(
+const embeddedTarget = computed(() => {
+  if (isBuiltinQuickStart.value || !menuItem.value || isMarkdownMode.value || canvasMode.value) return null
+  const target = buildEmbeddedTarget(
     menuItem.value.url,
     authStore.user?.id,
     authStore.token,
     pageTheme.value,
     locale.value,
   )
-})
-
-const isValidUrl = computed(() => {
-  if (isMarkdownMode.value) return false
-  const url = embeddedUrl.value
-  return url.startsWith('http://') || url.startsWith('https://')
+  return target.url.startsWith('http://') || target.url.startsWith('https://') ? target : null
 })
 
 function generateHeadingId(text: string, index: number): string {
