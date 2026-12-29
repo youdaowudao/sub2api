@@ -4,6 +4,8 @@ import { createI18n } from 'vue-i18n'
 import zh from '@/i18n/locales/zh/enterprise'
 import InvoiceApplication from '../InvoiceApplication.vue'
 import InvoiceHistory from '../InvoiceHistory.vue'
+import FinancePanel from '../FinancePanel.vue'
+import { enterprise } from '../api'
 import FinanceTickets from '../FinanceTickets.vue'
 import FinancePayments from '../FinancePayments.vue'
 import BankReceipt from '../BankReceipt.vue'
@@ -11,10 +13,18 @@ import { invoices, invoiceFee, bankCredit, type InvoiceSource } from '../invoice
 import { apiClient } from '@/api/client'
 import type { AdminUser } from '@/types'
 
+vi.mock('vue-router', async importOriginal => ({
+  ...await importOriginal<typeof import('vue-router')>(),
+  useRoute: () => ({ query: {} }), useRouter: () => ({ replace: vi.fn() }),
+}))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: vi.fn() }) }))
+const ticketStore = vi.hoisted(() => ({
+  tickets: { finance: 1 },
+  updateFinance: vi.fn((count: number) => { ticketStore.tickets.finance = count }),
+}))
 vi.mock('@/stores', () => ({
   useAppStore: () => ({ showSuccess: vi.fn() }),
-  useAuthStore: () => ({ user: { email: 'company@example.test' }, updateFinance: vi.fn(), tickets: { finance: 1 } }),
+  useAuthStore: () => ({ user: { email: 'company@example.test' }, ...ticketStore }),
 }))
 
 const preview = {
@@ -225,16 +235,16 @@ describe('Invoice application', () => {
     expect(invoices.payments).toHaveBeenLastCalledWith(expect.objectContaining({ search: '#42', select_all: 'order' }))
     expect(view.text()).toContain('已选 1 笔')
     await view.findAll('button').find(button => button.text() === zh.batchInvoice)!.trigger('click')
-    const form = view.get('form:has(input[type=checkbox])')
-    if (issued) {
-      await form.get('input[type=checkbox]').setValue(true)
-      const input = form.get('input:not([type=checkbox])')
-      expect(input.attributes('required')).toBeUndefined()
-      if (number) await input.setValue(number)
-      expect(form.get('button[type=submit]').attributes('disabled')).toBeUndefined()
-    }
-    await form.trigger('submit')
-    expect(form.get('input[type=checkbox]').attributes('disabled')).toBeDefined()
+    const input = view.get('input[type=text]')
+    expect(input.attributes('required')).toBeUndefined()
+    if (number) await input.setValue(number)
+    const btn = (label: string) => view.findAll('button').find(button => button.text() === label)!
+    expect(btn(zh.queueInvoice).attributes('disabled') !== undefined).toBe(!!number)
+    expect(view.text()).toContain('提交时从公司余额扣 ¥6.00')
+    await btn(issued ? zh.directInvoice : zh.queueInvoice).trigger('click')
+    expect(input.attributes('disabled')).toBeDefined()
+    expect(btn(zh.directInvoice).attributes('disabled')).toBeDefined()
+    expect(btn(zh.queueInvoice).attributes('disabled')).toBeDefined()
     expect(invoices.applyForCompany).toHaveBeenCalledWith(expect.objectContaining({ ids: [42], fee: 6, invoice_status: issued ? 'issued' : 'pending', number }))
     finish({ id: 46 })
     await flushPromises()
@@ -262,7 +272,7 @@ describe('Invoice application', () => {
     expect(view.text()).toContain('已选 12 笔')
     expect(view.text()).toContain('¥72.00')
     await view.findAll('button').find(button => button.text() === zh.batchInvoice)!.trigger('click')
-    await view.get('form:has(input[type=checkbox])').trigger('submit')
+    await view.findAll('button').find(button => button.text() === zh.queueInvoice)!.trigger('click')
     await flushPromises()
     expect(invoices.applyForCompany).toHaveBeenCalledWith({
       company_id: 3, source: 'order', ids: matches.map(item => item.id), amount: 1200, fee_percent: '6', fee: 72,
@@ -309,7 +319,7 @@ describe('Invoice application', () => {
     await flushPromises()
     expect(list).toHaveBeenCalledWith(true, 1, 'pending', '#5')
     expect(payments).toHaveBeenLastCalledWith(expect.objectContaining({ invoice_id: 10, company_id: 1 }))
-    expect(view.text()).toContain(zh.completeInvoice)
+    expect(view.text()).toContain('完成全部开票')
     await view.findAll('button').find(btn => btn.text() === zh.companyPayments)!.trigger('click')
     await flushPromises()
     expect(payments).toHaveBeenLastCalledWith(expect.objectContaining({ invoice_id: undefined, company_id: 1 }))
@@ -342,11 +352,12 @@ describe('Invoice application', () => {
     await flushPromises()
     await click(zh.workStatus.issued)
     await click(zh.details)
+    await click(zh.companyPayments)
     await click(zh.handleInvoice)
     expect(view.get('[role=alert]').text()).toContain(zh.invoiceChanged)
     await click(zh.handleInvoice)
     expect(view.find('[role=alert]').exists()).toBe(false)
-    await view.get('form:has(input[type=text])').trigger('submit')
+    await click('完成全部开票')
     await flushPromises()
     expect(invoices.issue).toHaveBeenCalledWith(10, '')
     await click(zh.backToList)
@@ -370,41 +381,192 @@ describe('Invoice application', () => {
     try {
       await view.findAll('button').find(button => button.text().includes('办理'))!.trigger('click')
       await flushPromises()
-      const tables = view.findAll('table')
-      await tables[1].get('tbody button').trigger('click')
-      expect(document.activeElement).toBe(view.get('form:has(input[type=text])').element)
+      expect(view.get('table input[aria-label="#5"]').element).toHaveProperty('checked', true)
+      const click = async (label: string) => {
+        await view.findAll('button').find(btn => btn.text() === label)!.trigger('click')
+        await flushPromises()
+      }
+      await click(zh.companyPayments)
+      await view.get('tbody button').trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(view.get('section[tabindex="-1"]').element)
       expect(invoices.list).toHaveBeenCalledTimes(1)
-      expect(tables[0].find('input[type=checkbox]').exists()).toBe(false)
-      expect(tables[1].find('input[aria-label="#5"]').exists()).toBe(false)
-      for (const id of [8, 7, 6]) await tables[1].get('input[aria-label="#' + id + '"]').setValue(true)
-      expect(tables[1].get('input[aria-label="#9"]').attributes('disabled')).toBeDefined()
+      await click(zh.companyPayments)
+      const table = view.get('table')
+      expect(table.find('input[aria-label="#5"]').exists()).toBe(false)
+      for (const id of [8, 7, 6]) await table.get('input[aria-label="#' + id + '"]').setValue(true)
+      expect(table.get('input[aria-label="#9"]').attributes('disabled')).toBeDefined()
       expect(view.text()).toContain('已选 3 笔')
       expect(view.text()).toContain('¥700.00')
       expect(view.text()).toContain('¥42.00')
-      await view.findAll('button').find(button => button.text() === '批量开票')!.trigger('click')
-      const form = view.get('form:has(input[type=checkbox])')
-      await form.get('input[type=checkbox]').setValue(true)
-      await form.get('input:not([type=checkbox])').setValue('other-invoice')
-      await form.findAll('button').find(btn => btn.text() === zh.cancel)!.trigger('click')
+      await click(zh.batchInvoice)
+      await view.get('input[type=text]').setValue('other-invoice')
+      await click(zh.cancel)
       expect(apply).not.toHaveBeenCalled()
-      await view.findAll('button').find(btn => btn.text() === zh.batchInvoice)!.trigger('click')
-      const reopened = view.get('form:has(input[type=checkbox])')
-      expect(reopened.get('input[type=checkbox]').element).toHaveProperty('checked', false)
-      await reopened.get('input[type=checkbox]').setValue(true)
-      await reopened.trigger('submit')
-      await flushPromises()
+      await click(zh.batchInvoice)
+      expect(view.get('input[type=text]').element).toHaveProperty('value', '')
+      await click(zh.directInvoice)
       expect(apply).toHaveBeenCalledTimes(1)
       expect(apply).toHaveBeenCalledWith({ company_id: 1, source: 'order', ids: [8, 7, 6], amount: 700,
         fee_percent: '6', fee: 42, profile_id: 5, revision: 1, invoice_status: 'issued', number: '' })
       expect(issue).not.toHaveBeenCalled()
       expect(payments).toHaveBeenCalledTimes(2)
-      expect(view.findAll('table')[0].text()).toContain('待开票')
-      expect(view.findAll('table')[1].text()).toContain('已开票')
-      expect(view.findAll('table')[1].findAll('input[type=checkbox]')).toHaveLength(1)
+      expect(view.get('table').text()).toContain('已开票')
+      expect(view.get('table').findAll('input[type=checkbox]')).toHaveLength(1)
+      await click(zh.requestPayments)
+      expect(view.get('table').text()).toContain('待开票')
       expect(view.text()).not.toContain('已选 3 笔')
     } finally {
       view.unmount()
     }
+  })
+
+  it('shows the actual wallet precision and application number for both invoice ledger entries', async () => {
+    vi.spyOn(enterprise, 'finance').mockResolvedValue({
+      name: '星河科技', balance: 10, frozen: 0, cost: 0, income: 0, refunds: 0, unknown: 0,
+      cutoff: pendingPayment.created_at, total: 2,
+      items: [['invoiceCharge', -0.976], ['invoiceReturn', 0.488]].map(([kind, amount]) => ({
+        id: 6, time: pendingPayment.created_at, kind, amount, paid: null, bonus: null, fee: null, currency: 'CNY', operator: null,
+      })),
+    } as Awaited<ReturnType<typeof enterprise.finance>>)
+    const view = mount(FinancePanel, { props: { period: 'month' }, global: {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
+      stubs: { RouterLink: true, DataTable: { props: ['data', 'columns'], template: '<div v-for="row in data"><slot name="cell-kind" :row="row" />{{ columns[4].formatter(row.amount, row) }}</div>' } },
+    } })
+    await flushPromises()
+    expect(view.text()).toContain('开票扣费 · 申请 #6-¥0.976')
+    expect(view.text()).toContain('开票退费 · 申请 #6¥0.488')
+    view.unmount()
+  })
+
+  it.each(['issue', 'reject', 'issue-offline', 'reject-offline', 'reject-zero', 'return-to-list', 'parallel', 'filtered', 'new-application', 'filtered-parallel'])('keeps one request when issuing selected payments, then handles the remainder (%s)', async action => {
+    const invoice = {
+      id: 6, company_id: 1, company: '星河科技', source: 'order' as const, ids: [4, 6, 7, 8], purchase_ref: '',
+      title: '星河科技有限公司', tax_id: 'TEST123', email: 'company@example.test', amount: '900',
+      fee: '54', fee_percent: '6', status: 'pending' as const, number: '', note: '', created_at: '2026-12-27T00:00:00Z',
+    }
+    const original = invoice.ids.map((id, i) => ({ ...pendingPayment, id, invoice_id: 6, net: [200, 500, 80, 120][i] }))
+    const payment = { ...preview, progress: { status: 'pending' as const, number: '', note: '', remaining_ids: invoice.ids,
+      issued_amount: '0', refundable_fee: '54', refunded_fee: '0', batches: [] }, company: '星河科技', email: 'company@example.test', company_id: 1,
+      active: true, balance: 100, selected: original, items: original, total: 4 }
+    const batch = { ids: [4, 6], number: 'B1', amount: '700', time: invoice.created_at }
+    const progress = { status: 'pending' as const, number: '', note: '', remaining_ids: [7, 8],
+      issued_amount: '700', refundable_fee: '12', refunded_fee: '0', batches: [batch] }
+    const issued = original.map(row => batch.ids.includes(row.id) ? { ...row, invoice_status: 'issued' as const, number: 'B1' } : row)
+    const rejected = action.startsWith('reject')
+    const offline = action.endsWith('offline')
+    const returned = action === 'reject-zero' ? '0' : '12'
+    progress.refundable_fee = returned
+    const end = rejected ? { ...progress, status: 'issued' as const, refunded_fee: returned, note: '取消' } :
+      { ...progress, status: 'issued' as const, remaining_ids: [], issued_amount: '900',
+        batches: [batch, { ...batch, amount: '200', number: '', ids: [7, 8] }] }
+    const last = issued.map(row => batch.ids.includes(row.id) ? row : { ...row, invoice_status: rejected ? 'rejected' as const : 'issued' as const })
+    const concurrent = action === 'parallel' || action === 'filtered-parallel'
+    const filtered = action.startsWith('filtered')
+    const items = concurrent || filtered ? [invoice, { ...invoice, id: 9 }] : [invoice]
+    const listing = vi.spyOn(invoices, 'list').mockResolvedValue({ items, total: items.length, page: 1, page_size: 10, pages: 1 })
+    if (filtered) listing.mockResolvedValueOnce({ items, total: 2, page: 1, page_size: 10, pages: 1 })
+      .mockResolvedValueOnce({ items: [invoice], total: 1, page: 1, page_size: 10, pages: 1 })
+    vi.spyOn(invoices, 'payments').mockResolvedValueOnce(payment)
+      .mockResolvedValueOnce(concurrent ? { ...payment, selected: last, items: last, progress: end } : { ...payment, selected: issued, items: issued, progress })
+      .mockResolvedValue({ ...payment, selected: last, items: last, progress: end })
+    if (offline) vi.mocked(invoices.payments).mockRejectedValueOnce(new Error('网络中断'))
+    const issue = vi.spyOn(invoices, 'issue').mockResolvedValue()
+    const reject = vi.spyOn(invoices, 'reject').mockResolvedValue()
+    const view = mount(FinanceTickets, { global: {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
+    } })
+    const click = async (label: string) => {
+      await view.findAll('button').find(btn => btn.text().includes(label))!.trigger('click')
+      await flushPromises()
+    }
+    await flushPromises()
+    expect(view.text()).toContain('开票费已从公司余额扣除 ¥54.00')
+    if (filtered) {
+      await view.get('input[type=search]').setValue('#6')
+      await view.get('form').trigger('submit')
+      await flushPromises()
+      await view.get('input[type=search]').setValue('')
+    }
+    await click(zh.handleInvoice)
+    expect(view.findAll('input:checked')).toHaveLength(0)
+    const columns = view.get('table').findAll('th').map(th => th.text())
+    const firstRow = view.get('table tbody tr').findAll('td').map(td => td.text())
+    expect(firstRow[columns.indexOf(zh.paid)]).toContain('¥100.00')
+    expect(firstRow[columns.indexOf(zh.credit)]).toContain('¥100.00')
+    expect(firstRow[columns.indexOf(zh.refunded)]).toContain('¥0.00')
+    expect(firstRow[columns.indexOf(zh.paymentTime)]).toContain('2026')
+    await view.get('input[aria-label="#4"]').setValue(true)
+    await view.get('input[aria-label="#6"]').setValue(true)
+    await view.get('input[type=text]').setValue('B1')
+    expect(view.text()).toContain('本次再扣 ¥0')
+    expect(view.text()).toContain('剩余 2 笔 · ¥200.00')
+    await click(zh.companyPayments)
+    expect(view.findAll('table')).toHaveLength(1)
+    await click(zh.requestPayments)
+    expect(view.get('input[type=text]').element).toHaveProperty('value', 'B1')
+    if (concurrent) ticketStore.tickets.finance = 1
+    if (action === 'new-application') ticketStore.tickets.finance = 2
+    await click('标记 2 笔已开票 · ¥700.00')
+    expect(issue).toHaveBeenCalledWith(6, 'B1', [4, 6], [4, 6, 7, 8])
+    if (concurrent) {
+      expect(view.text()).toContain('第 2 批')
+      await click(zh.backToList)
+      expect(invoices.list).toHaveBeenCalledTimes(filtered ? 2 : 1)
+      expect(view.text()).not.toContain('申请 #6')
+      if (!filtered) expect(view.text()).toContain('申请 #9')
+      expect(ticketStore.tickets.finance).toBe(1)
+      view.unmount()
+      return
+    }
+    expect(view.text()).toContain('部分开票')
+    expect(view.text()).toContain('待开 2 笔 · ¥200.00')
+    expect(view.findAll('input:checked')).toHaveLength(0)
+    expect(view.findAll('input[type=checkbox]')).toHaveLength(2)
+    expect(view.get('input[type=text]').element).toHaveProperty('value', '')
+    if (action === 'return-to-list') {
+      await click(zh.backToList)
+      expect(invoices.list).toHaveBeenCalledTimes(1)
+      expect(view.text()).toContain('待开 2 笔 · ¥200.00')
+      expect(view.text()).toContain('开票费已从公司余额扣除 ¥54.00')
+      view.unmount()
+      return
+    }
+    await view.get('input[aria-label="#7"]').setValue(true)
+    if (rejected) {
+      await click('驳回全部余单')
+      expect(view.text()).toContain('#7, #8')
+      expect(view.text()).toContain('退回公司余额 ¥' + returned + '.00')
+      expect(view.get('input[aria-label="#7"]').attributes('disabled')).toBeDefined()
+      await view.get('input[type=text]').setValue('取消')
+      await click('确认驳回这 2 笔')
+      expect(reject).toHaveBeenCalledWith(6, '取消', [7, 8])
+      if (!offline) expect(view.text()).not.toContain('可重新申请')
+      if (!offline && returned !== '0') expect(view.text()).toContain('实收开票费 ¥42.00 · 已退 ¥12.00')
+      if (!offline && returned === '0') {
+        expect(view.text()).not.toContain('已退费')
+        expect(view.text()).toContain('退费 ¥0.00')
+      }
+    } else {
+      await click('全选待开')
+      await click('完成全部开票 · 2 笔 · ¥200.00')
+      expect(issue).toHaveBeenLastCalledWith(6, '', [7, 8], [7, 8])
+      if (!offline) expect(view.text()).toContain('第 2 批')
+    }
+    expect(view.findAll('input[type=checkbox]')).toHaveLength(0)
+    if (offline) {
+      expect(view.text()).toContain('网络中断')
+      expect(view.text()).not.toContain('部分已开，余单已驳回')
+      expect(view.text()).not.toContain('已退 ¥0.00')
+      await click(zh.refresh)
+      expect(view.text()).toContain(rejected ? '实收开票费 ¥42.00 · 已退 ¥12.00' : '第 2 批')
+    }
+    expect(view.text()).toContain('第 1 批')
+    await click(zh.backToList)
+    expect(invoices.list).toHaveBeenCalledTimes(filtered ? 2 : 1)
+    if (filtered || action === 'new-application') expect(ticketStore.tickets.finance).toBe(1)
+    expect(view.text()).not.toContain('申请 #6')
+    view.unmount()
   })
 
   it.each(['', '123'])('completes a finance ticket with optional invoice number "%s"', async number => {
@@ -428,20 +590,18 @@ describe('Invoice application', () => {
       await flushPromises()
       expect(view.text()).toContain('本次申请的付款')
       expect(view.text()).toContain('公司付款记录')
-      expect(view.text()).toContain('未开票')
-      expect(view.findAll('table')[0].find('input[type=checkbox]').exists()).toBe(false)
-      expect(view.findAll('table')[1].get('input[aria-label="#7"]').exists()).toBe(true)
-      expect(view.text().indexOf(zh.completeInvoice)).toBeLessThan(view.text().indexOf(zh.companyPayments))
+      expect(view.get('table input[aria-label="#6"]').element).toHaveProperty('checked', true)
+      expect(view.text()).toContain('免开票费')
       expect(view.find('input[type=file]').exists()).toBe(false)
       expect(view.text()).not.toContain('PDF')
-      const form = view.get('form:has(input[type=text])')
-      expect(form.get('input').attributes('required')).toBeUndefined()
-      expect(form.get('button[type=submit]').attributes('disabled')).toBeUndefined()
-      if (number) await form.get('input').setValue(number)
-      await form.trigger('submit')
+      const input = view.get('input[type=text]')
+      expect(input.attributes('required')).toBeUndefined()
+      if (number) await input.setValue(number)
+      const issue = view.findAll('button').find(btn => btn.text().includes('完成全部开票'))!
+      expect(issue.attributes('disabled')).toBeUndefined()
+      await issue.trigger('click')
       await flushPromises()
-      const next = view.get('nav[aria-label="Pagination"] button:last-child')
-      await next.trigger('click')
+      expect(view.findAll('button').find(btn => btn.text() === zh.companyPayments)!.attributes('disabled')).toBeDefined()
       expect(fetchPayments).toHaveBeenCalledTimes(1)
       finish()
       await flushPromises()
@@ -451,7 +611,9 @@ describe('Invoice application', () => {
       expect(config.headers.get('Content-Type')).toContain('application/json')
       expect(JSON.parse(config.data)).toEqual({ number })
       expect(view.text()).toContain('已开票')
+      await view.findAll('button').find(btn => btn.text() === zh.companyPayments)!.trigger('click')
       expect(view.text()).toContain('未开票')
+      expect(view.get('table input[aria-label="#7"]').exists()).toBe(true)
       if (number) expect(view.text()).toContain(number)
       else expect(view.text()).not.toContain(zh.invoiceNumber)
     } finally {

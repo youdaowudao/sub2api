@@ -26,7 +26,20 @@ export interface InvoicePreview {
   items: InvoiceSource[]
 }
 
+export interface InvoiceProgress {
+  status: 'pending' | 'issued' | 'rejected'
+  number: string
+  note: string
+  reviewed_at?: string
+  remaining_ids: number[]
+  issued_amount: string
+  refundable_fee: string
+  refunded_fee: string
+  batches: { ids: number[]; amount: string; number: string; time: string }[]
+}
+
 export interface Invoice {
+  progress?: InvoiceProgress
   has_deductions?: boolean
   id: number
   company: string
@@ -61,12 +74,14 @@ export interface FinancePayment {
   credit: number
   refund: number
   net: number
+  reviewed_at?: string
   invoice_status: InvoiceStatus
   number: string
   invoice_id: number
 }
 
 export interface FinancePayments extends Omit<InvoicePreview, 'items' | 'balance'> {
+  progress?: InvoiceProgress
   company_id: number
   company: string
   email: string
@@ -76,6 +91,23 @@ export interface FinancePayments extends Omit<InvoicePreview, 'items' | 'balance
   items: FinancePayment[]
   selected: FinancePayment[]
   matches?: Pick<FinancePayment, 'id' | 'net' | 'method'>[]
+}
+
+export function invoiceSummary(item: Invoice) {
+  const progress = item.progress
+  const remaining = progress?.remaining_ids ?? (item.status === 'issued' ? [] : item.ids)
+  const partial = !!progress?.batches.length
+  const issued = item.ids.length - remaining.length
+  const issuedAmount = Number(progress?.issued_amount ?? (item.status === 'issued' ? item.amount : 0))
+  const left = (Math.round(Number(item.amount) * 100) - Math.round(issuedAmount * 100)) / 100
+  const refunded = Number(progress?.refunded_fee ?? (item.status === 'rejected' ? item.fee : 0))
+  const fee = Number(item.fee)
+  return {
+    remaining, issued, issuedAmount, left, refunded, partial,
+    refundable: Number(progress?.refundable_fee ?? item.fee),
+    retained: Number((fee - refunded).toFixed(8)),
+    status: partial && remaining.length ? (item.status === 'pending' ? 'partial' : 'partialRejected') : item.status,
+  }
 }
 
 const path = '/payment/enterprise/invoices'
@@ -114,11 +146,11 @@ export const invoices = {
   }) {
     return (await apiClient.post<{ id: number }>(adminPath, input)).data
   },
-  async reject(id: number, note: string) {
-    await apiClient.post(`${adminPath}/${id}/reject`, { note })
+  async reject(id: number, note: string, remaining_ids?: number[]) {
+    await apiClient.post(`${adminPath}/${id}/reject`, { note, remaining_ids })
   },
-  async issue(id: number, number: string) {
-    await apiClient.post(`${adminPath}/${id}/issue`, { number })
+  async issue(id: number, number: string, ids?: number[], remaining_ids?: number[]) {
+    await apiClient.post(`${adminPath}/${id}/issue`, { number, ids, remaining_ids })
   },
   async register(input: {
     company_id: number; paid: number; credit: number
@@ -141,6 +173,10 @@ export function invoiceFee(amount: number, preview: Pick<InvoicePreview, 'fee_pe
   const cents = Math.round(amount * 100)
   const feeCents = Math.ceil(Number((cents * Number(preview.fee_percent) / 100).toPrecision(15)))
   return Number((feeCents / 100 * Number(preview.multiplier)).toFixed(8))
+}
+
+export function selectedAmount(rows: Pick<FinancePayment, 'net'>[]) {
+  return rows.reduce((sum, row) => sum + Math.round(row.net * 100), 0) / 100
 }
 
 export const invoiceItem = '*生产生活服务*信息系统服务'

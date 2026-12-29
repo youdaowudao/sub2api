@@ -6,6 +6,7 @@ import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import { formatPaymentAmount } from '@/components/payment/currency'
 import { useAppStore, useAuthStore } from '@/stores'
+import { formatQuotaAmount } from './quota'
 import { formatBalance } from '@/utils/dashboardMetrics'
 import { canRechargeBalance } from '@/utils/balanceRecharge'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
@@ -42,7 +43,9 @@ const columns = computed(() => [
   { key: 'kind', label: t('enterprise.source') },
   { key: 'email', label: t('enterprise.operator') },
   { key: 'paid', label: t('enterprise.paid') },
-  { key: 'amount', label: t('enterprise.walletChange'), formatter: money },
+  { key: 'amount', label: t('enterprise.walletChange'), formatter: (value: number | null, row: Finance['items'][number]) =>
+    value != null && (row.kind === 'invoiceCharge' || row.kind === 'invoiceReturn')
+      ? (value < 0 ? '-' : '') + formatQuotaAmount(Math.abs(value)) : money(value) },
 ])
 async function load(next = 1, refresh = false) {
   const current = ++request
@@ -104,7 +107,8 @@ watch(() => props.period, () => {
       <DataTable :columns="columns" :data="report.items" :loading="loading" row-key="rowKey">
         <template #empty>{{ t('enterprise.emptyLedger') }}</template>
         <template #cell-kind="{ row }">
-          <div>{{ t('enterprise.' + row.kind) }}<span v-if="row.order_id"> #{{ row.order_id }}</span></div>
+          <div>{{ t('enterprise.' + row.kind) }}<span v-if="row.order_id"> #{{ row.order_id }}</span>
+            <span v-else-if="row.kind === 'invoiceCharge' || row.kind === 'invoiceReturn'"> · {{ t('enterprise.applicationId') }} #{{ row.id }}</span></div>
           <p v-if="row.status && row.order_id" class="ent-sub">{{ t('payment.status.' + row.status.toLowerCase()) }}</p>
         </template>
         <template #cell-email="{ row }"><span class="whitespace-normal [overflow-wrap:anywhere]">{{ row.email || (row.operator == null ? '—' : '#' + row.operator) }}</span></template>

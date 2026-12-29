@@ -500,4 +500,176 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		require.Equal(t, before.Finance, summary.Finance)
 		balance(20208)
 	})
+
+	newRequest := func(t *testing.T, name string, amounts []float64, fee float64) (int64, []int64) {
+		t.Helper()
+		ids := make([]int64, 0, len(amounts))
+		total := decimal.Zero
+		for i, paid := range amounts {
+			ref := fmt.Sprintf("%s-%s-%d", tag, name, i)
+			o, err := client.PaymentOrder.Create().SetUserID(account.ID).SetUserEmail(account.Email).SetUserName("test").
+				SetOrderType(payment.OrderTypeBalance).SetPaymentType(payment.TypeAlipay).SetPaymentTradeNo("").SetStatus(service.OrderStatusCompleted).
+				SetAmount(paid).SetPayAmount(paid).SetPaidAt(time.Now()).SetCompletedAt(time.Now()).SetExpiresAt(now).
+				SetOutTradeNo(ref).SetRechargeCode("PAY-" + ref).SetClientIP("").SetSrcHost("").Save(ctx)
+			require.NoError(t, err)
+			ids = append(ids, o.ID)
+			total = total.Add(decimal.NewFromFloat(paid))
+		}
+		id, err := billing.SubmitEnterpriseInvoice(ctx, owner, service.EnterpriseInvoiceRequest{
+			ProfileID: profile.ID, Revision: profile.Revision, Source: "order", IDs: ids, Amount: total,
+			FeePercent: decimal.NewFromInt(6), Fee: decimal.NewFromFloat(fee),
+		})
+		require.NoError(t, err)
+		return id, ids
+	}
+	type paymentRow struct {
+		ID        int64
+		Number    string
+		Status    string `json:"invoice_status"`
+		InvoiceID int64  `json:"invoice_id"`
+	}
+	getPayments := func(t *testing.T, id int64) ([]paymentRow, []paymentRow) {
+		t.Helper()
+		data, err := billing.FinancePayments(ctx, admin.ID, service.FinancePaymentQuery{InvoiceID: id, Page: 1, Size: 100})
+		require.NoError(t, err)
+		var result struct{ Selected, Items []paymentRow }
+		require.NoError(t, json.Unmarshal(data, &result))
+		return result.Selected, result.Items
+	}
+	t.Run("split_review_and_refund_only_remaining", func(t *testing.T) {
+		id, ids := newRequest(t, "split", []float64{200, 500, 80, 120}, 54)
+		balance(20154)
+		issue := func(number string, chosen []int64) error {
+			return billing.IssueEnterpriseInvoiceBatch(ctx, admin.ID, id, number, chosen, ids)
+		}
+		require.ErrorIs(t, issue("", []int64{ids[0], ids[0]}), service.ErrInvoiceChanged)
+		require.ErrorIs(t, issue("", []int64{ids[0], order.ID}), service.ErrInvoiceChanged)
+		require.ErrorIs(t, issue(tag, ids[:2]), service.ErrInvoiceDuplicate)
+		results := make(chan error, 2)
+		for i := 0; i < 2; i++ {
+			go func() { results <- issue(tag+"-split", ids[:2]) }()
+		}
+		first, second := <-results, <-results
+		if first != nil {
+			first, second = second, first
+		}
+		require.NoError(t, first)
+		require.ErrorIs(t, second, service.ErrInvoiceChanged)
+		require.ErrorIs(t, billing.IssueEnterpriseInvoice(ctx, admin.ID, id, ""), service.ErrInvoiceChanged)
+		require.ErrorIs(t, billing.RejectEnterpriseInvoiceRemainder(ctx, admin.ID, id, "stale", ids), service.ErrInvoiceChanged)
+		balance(20154)
+		summary, err := ticketRepo.Summary(ctx, ticket.Actor{ID: admin.ID, Admin: true})
+		require.NoError(t, err)
+		require.Equal(t, before.Finance+1, summary.Finance)
+		require.Equal(t, id, summary.LatestInvoice)
+		hist, n, err := billing.InvoiceList(ctx, owner, false, 1, 10, "pending", tag+"-split")
+		require.NoError(t, err)
+		require.Equal(t, int64(1), n)
+		require.Equal(t, ids, hist[0].IDs)
+		require.Equal(t, "54", hist[0].Fee.String())
+		var progress struct {
+			Remaining []int64         `json:"remaining_ids"`
+			Issued    decimal.Decimal `json:"issued_amount"`
+			Refund    decimal.Decimal `json:"refundable_fee"`
+			Batches   []struct {
+				IDs    []int64
+				Number string
+			}
+		}
+		require.NoError(t, json.Unmarshal(hist[0].Progress, &progress))
+		require.Equal(t, ids[2:], progress.Remaining)
+		require.Equal(t, "700", progress.Issued.String())
+		require.Equal(t, "12", progress.Refund.String())
+		require.Len(t, progress.Batches, 1)
+		require.Equal(t, ids[:2], progress.Batches[0].IDs)
+		require.Equal(t, tag+"-split", progress.Batches[0].Number)
+		selected, items := getPayments(t, id)
+		require.Len(t, selected, 4)
+		require.Equal(t, "issued", selected[0].Status)
+		require.Equal(t, "pending", selected[3].Status)
+		require.Equal(t, tag+"-split", selected[0].Number)
+		require.Equal(t, "issued", items[3].Status)
+		require.Equal(t, "pending", items[0].Status)
+		require.NoError(t, billing.RejectEnterpriseInvoiceRemainder(ctx, admin.ID, id, "取消", ids[2:]))
+		require.ErrorIs(t, billing.RejectEnterpriseInvoiceRemainder(ctx, admin.ID, id, "重复", ids[2:]), service.ErrInvoiceChanged)
+		balance(20166)
+		summary, err = ticketRepo.Summary(ctx, ticket.Actor{ID: admin.ID, Admin: true})
+		require.NoError(t, err)
+		require.Equal(t, before.Finance, summary.Finance)
+		data, err := repo.EnterpriseFinance(ctx, owner, service.EnterpriseReportFilter{Start: now.Add(-time.Hour), Cutoff: time.Now().Add(time.Hour), Page: 1, Size: 100})
+		require.NoError(t, err)
+		var ledger struct {
+			Items []struct {
+				ID     int64
+				Kind   string
+				Amount float64
+			}
+		}
+		require.NoError(t, json.Unmarshal(data, &ledger))
+		var changes []float64
+		for _, row := range ledger.Items {
+			if row.ID == id && (row.Kind == "invoiceCharge" || row.Kind == "invoiceReturn") {
+				changes = append(changes, row.Amount)
+			}
+		}
+		require.ElementsMatch(t, []float64{-54, 12}, changes)
+		request := service.EnterpriseInvoiceRequest{ProfileID: profile.ID, Revision: profile.Revision, Source: "order", IDs: ids[2:],
+			Amount: decimal.NewFromInt(200), FeePercent: decimal.NewFromInt(6), Fee: decimal.NewFromInt(12)}
+		newID, err := billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, request, "issued", "")
+		require.NoError(t, err)
+		selected, items = getPayments(t, id)
+		require.Equal(t, id, selected[2].InvoiceID)
+		require.Equal(t, "rejected", selected[2].Status)
+		require.Equal(t, newID, items[0].InvoiceID)
+		require.Equal(t, "issued", items[0].Status)
+		require.Equal(t, id, items[3].InvoiceID)
+		balance(20154)
+	})
+	t.Run("last_batch_and_rounding", func(t *testing.T) {
+		id, ids := newRequest(t, "finish", []float64{80, 120}, 12)
+		require.NoError(t, billing.IssueEnterpriseInvoiceBatch(ctx, admin.ID, id, "", ids[:1], ids))
+		require.ErrorIs(t, billing.IssueEnterpriseInvoiceBatch(ctx, admin.ID, id, tag+"-split", ids[1:], ids[1:]), service.ErrInvoiceDuplicate)
+		require.NoError(t, billing.IssueEnterpriseInvoiceBatch(ctx, admin.ID, id, tag+"-finish", ids[1:], ids[1:]))
+		selected, _ := getPayments(t, id)
+		require.Len(t, selected, 2)
+		require.Equal(t, "issued", selected[0].Status)
+		require.Empty(t, selected[0].Number)
+		require.Equal(t, tag+"-finish", selected[1].Number)
+		balance(20142)
+		id, ids = newRequest(t, "cents", []float64{0.01, 0.01}, 0.01)
+		require.NoError(t, billing.IssueEnterpriseInvoiceBatch(ctx, admin.ID, id, "", ids[:1], ids))
+		require.NoError(t, billing.RejectEnterpriseInvoiceRemainder(ctx, admin.ID, id, "取消", ids[1:]))
+		balance(20141.99)
+	})
+	t.Run("refund_at_wallet_precision", func(t *testing.T) {
+		settings := NewSettingRepository(client)
+		key := service.SettingBalanceRechargeMult
+		original, settingErr := settings.GetValue(ctx, key)
+		if settingErr != nil {
+			require.ErrorIs(t, settingErr, service.ErrSettingNotFound)
+		}
+		t.Cleanup(func() {
+			if settingErr == nil {
+				require.NoError(t, settings.Set(ctx, key, original))
+			} else {
+				require.NoError(t, settings.Delete(ctx, key))
+			}
+		})
+		require.NoError(t, settings.Set(ctx, key, "1.200001"))
+		id, ids := newRequest(t, "precision", []float64{155583.69, 4416.32}, 11520.02160001)
+		require.NoError(t, billing.IssueEnterpriseInvoiceBatch(ctx, admin.ID, id, "", ids[:1], ids))
+		history, _, err := billing.InvoiceList(ctx, owner, false, 1, 10, "pending", fmt.Sprint(id))
+		require.NoError(t, err)
+		require.Len(t, history, 1)
+		var progress struct {
+			Refund decimal.Decimal `json:"refundable_fee"`
+		}
+		require.NoError(t, json.Unmarshal(history[0].Progress, &progress))
+		require.Equal(t, "317.97561632", progress.Refund.String())
+		require.NoError(t, billing.RejectEnterpriseInvoiceRemainder(ctx, admin.ID, id, "取消", ids[1:]))
+		var refund decimal.Decimal
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT refunded_fee FROM enterprise_invoices WHERE id=$1", id).Scan(&refund))
+		require.Equal(t, progress.Refund.String(), refund.String())
+		balance(8939.94401631)
+	})
 }

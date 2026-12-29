@@ -66,8 +66,10 @@ func (s *PaymentService) RegisterEnterpriseBankReceipt(ctx context.Context, admi
 		}
 		replay = true
 		rows, err := s.entClient.QueryContext(ctx, `SELECT o.id,o.status,
- o.payment_type='enterprise_bank' AND o.user_id=$2 AND o.amount=$3 AND o.pay_amount=$4,COALESCE(i.status,'unissued'),COALESCE(i.invoice_number,'')
+ o.payment_type='enterprise_bank' AND o.user_id=$2 AND o.amount=$3 AND o.pay_amount=$4,CASE WHEN batch.id IS NOT NULL THEN 'issued' ELSE COALESCE(i.status,'unissued') END,
+ COALESCE(batch.invoice_number,i.invoice_number,'')
  FROM payment_orders o LEFT JOIN enterprise_invoices i ON i.id=o.invoice_id
+ LEFT JOIN enterprise_invoices batch ON i.remaining_ids IS NOT NULL AND batch.parent_id=i.id AND o.id=ANY(batch.source_ids)
  WHERE o.out_trade_no=$1`, orderNo, input.CompanyID, input.Credit, input.Paid)
 		if err != nil {
 			return result, err

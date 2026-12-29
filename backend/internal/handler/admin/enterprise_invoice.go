@@ -77,13 +77,15 @@ func (h *PaymentHandler) IssueEnterpriseInvoice(c *gin.Context) {
 	}
 	subject, _ := middleware.GetAuthSubjectFromContext(c)
 	var input struct {
-		Number string `json:"number"`
+		Number    string  `json:"number"`
+		IDs       []int64 `json:"ids"`
+		Remaining []int64 `json:"remaining_ids"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
 		response.ErrorFrom(c, service.ErrInvoiceInput)
 		return
 	}
-	if err := h.paymentService.IssueEnterpriseInvoice(c.Request.Context(), subject.UserID, id, input.Number); err != nil {
+	if err := h.paymentService.IssueEnterpriseInvoiceBatch(c.Request.Context(), subject.UserID, id, input.Number, input.IDs, input.Remaining); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -97,13 +99,14 @@ func (h *PaymentHandler) RejectEnterpriseInvoice(c *gin.Context) {
 	}
 	subject, _ := middleware.GetAuthSubjectFromContext(c)
 	var input struct {
-		Note string `json:"note"`
+		Note      string  `json:"note"`
+		Remaining []int64 `json:"remaining_ids"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
 		response.ErrorFrom(c, service.ErrInvoiceInput)
 		return
 	}
-	if err := h.paymentService.RejectEnterpriseInvoice(c.Request.Context(), subject.UserID, id, input.Note); err != nil {
+	if err := h.paymentService.RejectEnterpriseInvoiceRemainder(c.Request.Context(), subject.UserID, id, input.Note, input.Remaining); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}

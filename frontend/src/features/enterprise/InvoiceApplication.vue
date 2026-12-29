@@ -190,7 +190,7 @@ async function submit() {
       <div class="w-full space-y-3">
         <div v-if="ids.length" class="grid gap-1 text-sm tabular-nums sm:grid-cols-3">
           <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t('enterprise.invoiceAmount') }}</span><b>{{ money(amount) }}</b></div>
-          <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t('enterprise.fee') }} · {{ source === 'bank' ? 0 : preview.fee_percent }}%</span><b>{{ money(fee) }}</b></div>
+          <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t(source === 'bank' ? 'enterprise.feeFree' : 'enterprise.feeOnSubmit') }}<template v-if="source !== 'bank'"> · {{ preview.fee_percent }}%</template></span><b>{{ money(fee) }}</b></div>
           <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t('enterprise.balance') }}</span><b>{{ money(Number(preview.balance)) }}</b></div>
         </div>
         <p v-if="issue" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ issue }}</p>

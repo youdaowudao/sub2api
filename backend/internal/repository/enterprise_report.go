@@ -139,9 +139,9 @@ const enterpriseFinance = `, movements AS (
  FROM company c JOIN enterprise_invoices i ON i.company_id=c.owner_id AND i.created_at>=c.starts AND i.created_at<c.cutoff
  WHERE i.fee>0
  UNION ALL
- SELECT i.id,i.reviewed_at,'invoiceReturn',i.fee,NULL,'CNY',NULL,NULL,i.applicant_id,NULL,i.status
+ SELECT i.id,i.reviewed_at,'invoiceReturn',COALESCE(i.refunded_fee,i.fee),NULL,'CNY',NULL,NULL,i.applicant_id,NULL,i.status
  FROM company c JOIN enterprise_invoices i ON i.company_id=c.owner_id AND i.reviewed_at>=c.starts AND i.reviewed_at<c.cutoff
- WHERE i.status='rejected' AND i.fee>0
+ WHERE (i.status='rejected' OR i.refunded_fee>0) AND COALESCE(i.refunded_fee,i.fee)>0
 ), page AS (
  SELECT m.*,p.email FROM movements m LEFT JOIN people p ON p.id=m.operator
  ORDER BY time DESC,kind,id DESC LIMIT $5 OFFSET $6

@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore, useAuthStore } from '@/stores'
 import { list as listUsers } from '@/api/admin/users'
 import type { AdminUser } from '@/types'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import { formatDateTimeToMinute } from '@/utils/format'
 import { errorText } from './api'
-import { invoiceItem, invoices, type FinancePayment, type Invoice } from './invoice'
+import { invoiceItem, invoices, invoiceSummary, selectedAmount, type FinancePayment, type Invoice, type InvoiceProgress } from './invoice'
 import { formatQuotaAmount as money } from './quota'
 import InvoiceDetails from './InvoiceDetails.vue'
 import FinancePayments from './FinancePayments.vue'
@@ -23,6 +24,7 @@ const auth = useAuthStore()
 const app = useAppStore()
 const status = ref<Invoice['status']>('pending')
 const search = ref('')
+let appliedSearch = ''
 const page = ref(1)
 const total = ref(0)
 const items = ref<Invoice[]>([])
@@ -32,27 +34,32 @@ const companyId = ref(props.companyId)
 let needsRefresh = false
 const selected = ref<Invoice>()
 const loadingRequest = ref(false)
-const reviewForm = ref<HTMLFormElement>()
+const reviewForm = ref<HTMLElement>()
+const payments = ref<InstanceType<typeof FinancePayments>>()
+const leave = ref<(() => void)>()
+const summary = computed(() => selected.value && invoiceSummary(selected.value))
 const number = ref('')
 const note = ref('')
 const reject = ref(false)
 const busy = ref(false)
 const error = ref('')
-const paymentsReady = ref(false)
 const reload = ref(0)
+const refreshing = ref(false)
 
 async function load(next = 1) {
   if (busy.value) return
   busy.value = true
   error.value = ''
+  const query = search.value
   try {
     const result = finding.value
-      ? await listUsers(next, 10, { search: search.value, company_list: true, search_company: true, include_subscriptions: false })
-      : await invoices.list(true, next, status.value, search.value)
+      ? await listUsers(next, 10, { search: query, company_list: true, search_company: true, include_subscriptions: false })
+      : await invoices.list(true, next, status.value, query)
     if (finding.value) companies.value = result.items as AdminUser[]
     else {
       items.value = result.items as Invoice[]
-      if (status.value === 'pending' && !search.value && (next === 1 || result.total)) auth.updateFinance(result.total)
+      appliedSearch = query
+      if (status.value === 'pending' && !appliedSearch && (next === 1 || result.total)) auth.updateFinance(result.total)
     }
     page.value = next
     total.value = result.total
@@ -80,13 +87,17 @@ function changeList(lookup: boolean, state: Invoice['status'] = 'pending') {
 function open(item?: Invoice) {
   selected.value = item
   number.value = note.value = error.value = ''
-  reject.value = paymentsReady.value = false
+  reject.value = false
+  reload.value = 0
+  refreshing.value = false
 }
 
 async function openPayment(row: FinancePayment) {
   const company = selected.value?.company_id ?? companyId.value
   if (busy.value || loadingRequest.value) return
   if (selected.value?.id === row.invoice_id) {
+    payments.value?.showRequest()
+    await nextTick()
     reviewForm.value?.focus()
     return
   }
@@ -101,12 +112,17 @@ async function openPayment(row: FinancePayment) {
       error.value = t('enterprise.invoiceChanged')
       return
     }
-    open(item)
+    confirmLeave(() => open(item))
   } catch (err) {
     error.value = errorText(err, t('enterprise.failed'))
   } finally {
     loadingRequest.value = false
   }
+}
+
+function confirmLeave(action: () => void) {
+  if (payments.value?.dirty || number.value || note.value) leave.value = action
+  else action()
 }
 
 function close() {
@@ -118,36 +134,83 @@ function close() {
     emit('closeCompany')
     return
   }
+  const retryList = needsRefresh || refreshing.value
   open()
   companyId.value = undefined
   if (!finding.value && page.value > 1 && !items.value.length) void load(page.value - 1)
-  else if (needsRefresh) void load(page.value)
+  else if (retryList) void load(page.value)
   needsRefresh = false
 }
 
-async function save() {
+function removePending(id: number) {
+  items.value = items.value.filter(row => row.id !== id)
+  total.value = Math.max(0, total.value - 1)
+}
+
+function updateProgress(progress: InvoiceProgress) {
   const item = selected.value
-  if (!item || busy.value || loadingRequest.value || !paymentsReady.value || item.status !== 'pending') return
-  if (reject.value && !note.value.trim()) return
+  if (!item) return
+  if (item.status === 'pending' && progress.status !== 'pending' && items.value.some(row => row.id === item.id)) {
+    // A concurrent reviewer may already have been counted by the regular
+    // summary refresh. Only reconcile a matching, unfiltered list.
+    const sameCount = !appliedSearch && status.value === 'pending' && total.value === auth.tickets?.finance
+    removePending(item.id)
+    if (sameCount) auth.updateFinance(total.value)
+  }
+  refreshing.value = false
+  Object.assign(item, { progress, status: progress.status, number: progress.number, note: progress.note })
+  const index = items.value.findIndex(row => row.id === item.id)
+  if (index >= 0) items.value[index] = item
+}
+
+function reviewAmount(rows: FinancePayment[]) {
+  return selected.value?.source === 'redeem' ? Number(selected.value.amount) : selectedAmount(rows)
+}
+
+async function save(rows: FinancePayment[]) {
+  const item = selected.value
+  const state = summary.value
+  if (!item || !state || busy.value || loadingRequest.value || item.status !== 'pending') return
+  if (reject.value ? !note.value.trim() : !rows.length && item.source !== 'redeem') return
+  const complete = reject.value || item.source === 'redeem' || rows.length === state.remaining.length
+  const amount = reviewAmount(rows)
   busy.value = true
   error.value = ''
   try {
-    if (reject.value) await invoices.reject(item.id, note.value)
-    else await invoices.issue(item.id, number.value)
-    item.status = reject.value ? 'rejected' : 'issued'
-    item.note = reject.value ? note.value : ''
-    item.number = reject.value ? '' : number.value
-    if (items.value.some(row => row.id === item.id)) {
-      items.value = items.value.filter(row => row.id !== item.id)
-      total.value = Math.max(0, total.value - 1)
-    } else if (!finding.value && !companyId.value && (status.value === 'pending' || status.value === item.status)) {
-      needsRefresh = true
+    if (reject.value) await invoices.reject(item.id, note.value, state.remaining)
+    else if (item.ids.length === 1 || item.source === 'redeem') await invoices.issue(item.id, number.value)
+    else await invoices.issue(item.id, number.value, rows.map(row => row.id), state.remaining)
+    // Keep the last confirmed snapshot intact until the payments query
+    // returns the new batches and refund together.
+    refreshing.value = !!item.progress
+    if (complete) {
+      const result = reject.value && !state.partial ? 'rejected' : 'issued'
+      if (!item.progress) {
+        item.status = result
+        item.note = reject.value ? note.value : ''
+        item.number = reject.value ? '' : number.value
+      }
+      if (items.value.some(row => row.id === item.id)) {
+        removePending(item.id)
+      } else {
+        if (!finding.value && !companyId.value && (status.value === 'pending' || status.value === result)) needsRefresh = true
+      }
+      auth.updateFinance(Math.max(0, (auth.tickets?.finance ?? 1) - 1))
+      app.showSuccess(t('enterprise.saved'))
+    } else {
+      app.showSuccess(t('enterprise.partialSaved', { count: rows.length, amount: money(amount), left: state.remaining.length - rows.length, balance: money(Number((state.left - amount).toFixed(2))) }))
     }
-    auth.updateFinance(Math.max(0, (auth.tickets?.finance ?? 1) - 1))
-    app.showSuccess(t('enterprise.saved'))
+    number.value = note.value = ''
+    reject.value = false
     reload.value++
   } catch (err) {
-    error.value = errorText(err, t('enterprise.failed'))
+    const code = (err as { reason?: string }).reason
+    error.value = code === 'ENTERPRISE_INVOICE_DUPLICATE' ? t('enterprise.numberUsed') : errorText(err, t('enterprise.failed'))
+    if (code === 'ENTERPRISE_INVOICE_CHANGED') {
+      needsRefresh = true
+      refreshing.value = true
+      reload.value++
+    }
   } finally {
     busy.value = false
   }
@@ -165,36 +228,53 @@ function submitted(issued: boolean) {
     <template v-if="selected || companyId">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <UButton variant="outline" color="neutral" :label="t(selected && companyId ? 'enterprise.companyPayments' : 'enterprise.backToList')"
-          :disabled="busy || loadingRequest" @click="close" />
+          :disabled="busy || loadingRequest" @click="confirmLeave(close)" />
         <span class="ent-sub">{{ t('enterprise.invoiceItem') }} {{ invoiceItem }}</span>
       </div>
-      <InvoiceDetails v-if="selected" :item="selected" admin />
-      <UAlert v-if="error && selected?.status !== 'pending'" role="alert" color="error" :description="error">
+      <p v-if="refreshing" class="ent-sub" role="status">{{ t('enterprise.refreshingInvoice') }}</p>
+      <InvoiceDetails v-else-if="selected" :item="selected" admin />
+      <UAlert v-if="error" role="alert" color="error" :description="error">
         <template #actions>
           <UButton size="sm" color="neutral" :label="t('enterprise.refresh')" @click="error = ''; reload++" />
         </template>
       </UAlert>
-      <FinancePayments :key="selected?.id ?? 'company'" :invoice="selected" :company-id="companyId" :reload="reload" :saving="busy || loadingRequest"
-        @ready="paymentsReady = $event" @submitted="submitted" @open-payment="openPayment">
-        <template #review>
-          <form v-if="selected?.status === 'pending'" ref="reviewForm" tabindex="-1" class="space-y-3 rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-dark-600 dark:bg-dark-700" @submit.prevent="save">
-            <fieldset :disabled="busy || loadingRequest" class="space-y-3">
-              <template v-if="reject">
-                <p>{{ t(selected.source === 'bank' ? 'enterprise.releaseBank' : 'enterprise.rejectHint', { amount: money(Number(selected.fee)) }) }}</p>
-                <UFormField :label="t('enterprise.rejectReason')" required><UInput v-model.trim="note" required class="w-full" /></UFormField>
-              </template>
-              <template v-else>
-                <p>{{ t('enterprise.issueHint') }}</p>
-                <UFormField class="max-w-sm" :label="t('enterprise.invoiceNumberOptional')"><UInput v-model.trim="number" class="w-full" /></UFormField>
-              </template>
-            </fieldset>
-            <UAlert v-if="error" role="alert" color="error" :description="error" />
+      <FinancePayments ref="payments" :key="selected?.id ?? 'company'" :invoice="selected" :company-id="companyId" :reload="reload"
+        :saving="busy || loadingRequest" :rejecting="reject" @progress="updateProgress" @submitted="submitted" @open-payment="openPayment">
+        <template #review="{ chosen, ready }">
+          <section v-if="!refreshing && selected?.status === 'pending' && summary" ref="reviewForm" tabindex="-1"
+            class="md:sticky md:bottom-0 md:z-10 space-y-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-dark-600 dark:bg-dark-800">
+            <template v-if="reject">
+              <p class="font-medium text-red-700 dark:text-red-300">{{ t('enterprise.rejectScope', { count: summary.remaining.length,
+                ids: '#' + summary.remaining.join(', #'), amount: money(summary.left) }) }}</p>
+              <p v-if="selected.source !== 'bank'">{{ t('enterprise.rejectHint', { amount: money(summary.refundable) }) }}</p>
+              <p v-else>{{ t('enterprise.releaseBank') }}</p>
+              <p v-if="summary.partial">{{ t(selected.source === 'bank' ? 'enterprise.keepBankIssued' : 'enterprise.keepIssued', { count: summary.issued, amount: money(Number((Number(selected.fee) - summary.refundable).toFixed(8))) }) }}</p>
+              <UFormField :label="t('enterprise.rejectReason')" required><UInput v-model.trim="note" :disabled="busy" class="w-full" /></UFormField>
+            </template>
+            <template v-else>
+              <p class="ent-sub">{{ t('enterprise.issueHint') }}</p>
+              <div class="flex flex-wrap items-end justify-between gap-3">
+                <UFormField class="min-w-0 flex-1" :label="t(selected.source === 'redeem' ? 'enterprise.invoiceNumberOptional' : 'enterprise.batchNumber')"><UInput v-model.trim="number" :disabled="busy" class="w-full" /></UFormField>
+                <div class="tabular-nums" aria-live="polite">
+                  <p class="font-medium">{{ t('enterprise.fee') }} · {{ t(selected.source === 'bank' ? 'enterprise.feeFree' : 'enterprise.alreadyPaid', { amount: money(Number(selected.fee)) }) }}</p>
+                  <p v-if="chosen.length && chosen.length < summary.remaining.length" class="ent-sub">
+                    {{ t('enterprise.leavePending', { count: summary.remaining.length - chosen.length, amount: money(Number((summary.left - reviewAmount(chosen)).toFixed(2))) }) }}
+                  </p>
+                </div>
+              </div>
+            </template>
             <div class="flex flex-wrap justify-end gap-2">
-              <UButton :disabled="busy || loadingRequest" color="neutral" variant="outline" :label="t(reject ? 'common.cancel' : 'enterprise.rejectInvoice')" @click="reject = !reject; error = ''" />
-              <UButton :loading="busy" type="submit" :disabled="loadingRequest || !paymentsReady || (reject && !note.trim())"
-                :color="reject ? 'error' : 'primary'" :label="t(reject ? 'enterprise.rejectInvoice' : 'enterprise.completeInvoice')" />
+              <UButton :disabled="busy || loadingRequest || (!reject && !ready)" color="neutral" variant="outline"
+                :label="reject ? t('common.cancel') : t(summary.partial ? 'enterprise.rejectRest' : 'enterprise.rejectAll', { count: summary.remaining.length })"
+                @click="reject = !reject; error = ''" />
+              <UButton :loading="busy" :disabled="!ready || (reject ? !note.trim() : selected.source !== 'redeem' && !chosen.length)"
+                :color="reject ? 'error' : 'primary'" @click="save(chosen)"
+                :label="reject ? t('enterprise.confirmReject', { count: summary.remaining.length }) :
+                  !chosen.length && selected.source !== 'redeem' ? t('enterprise.pickFirst') :
+                  t(chosen.length && chosen.length < summary.remaining.length ? 'enterprise.issueSelected' : 'enterprise.issueAll',
+                  { count: chosen.length || summary.remaining.length, amount: money(reviewAmount(chosen)) })" />
             </div>
-          </form>
+          </section>
         </template>
       </FinancePayments>
     </template>
@@ -233,11 +313,23 @@ function submitted(issued: boolean) {
             <span class="ent-sub block">{{ t('enterprise.applicationId') }} #{{ item.id }} · {{ t('enterprise.invoiceSource.' + item.source) }} · {{ t('enterprise.invoiceCount', { count: item.ids.length }) }}</span>
             <span class="ent-sub block tabular-nums">{{ formatDateTimeToMinute(item.created_at) }}</span>
           </span>
-          <b class="tabular-nums">{{ money(Number(item.amount)) }}</b>
+          <span class="space-y-1 tabular-nums">
+            <b class="block">{{ money(Number(item.amount)) }}</b>
+            <span v-if="invoiceSummary(item).partial" class="block text-sm">
+              {{ t('enterprise.invoiceStatus.' + invoiceSummary(item).status) }} ·
+              {{ t('enterprise.issuedSummary', { count: invoiceSummary(item).issued, amount: money(invoiceSummary(item).issuedAmount) }) }}
+              <template v-if="item.status === 'pending'"> · {{ t('enterprise.pendingSummary', { count: invoiceSummary(item).remaining.length, amount: money(invoiceSummary(item).left) }) }}</template>
+            </span>
+            <span class="ent-sub block">{{ t(item.source === 'bank' ? 'enterprise.feeFree' : item.status === 'rejected' ? 'enterprise.returnedFee' :
+              invoiceSummary(item).status === 'partialRejected' ? 'enterprise.netFee' : 'enterprise.chargedFee',
+              { amount: money(invoiceSummary(item).retained), refunded: money(invoiceSummary(item).refunded), rate: item.fee_percent }) }}</span>
+          </span>
           <span class="ent-link">{{ t(status === 'pending' ? 'enterprise.handleInvoice' : 'enterprise.details') }} →</span>
         </button>
       </template>
       <Pagination v-if="total > 10" :page="page" :page-size="10" :total="total" :persist-page-size="false" :show-page-size-selector="false" @update:page="load" />
     </template>
+    <ConfirmDialog :show="!!leave" :title="t('enterprise.discardChanges')" :message="t('enterprise.discardHint')"
+      @cancel="leave = undefined" @confirm="leave?.(); leave = undefined" />
   </section>
 </template>
