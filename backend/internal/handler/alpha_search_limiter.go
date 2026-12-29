@@ -13,6 +13,7 @@ import (
 // Each gateway process has its own queue.
 type alphaSearchLimiter struct {
 	limit int
+	total int
 	wait  time.Duration
 	mu    sync.Mutex
 	users map[int64]*alphaSearchSlots
@@ -27,7 +28,12 @@ func newAlphaSearchLimiter(cfg config.AlphaSearchConfig) *alphaSearchLimiter {
 	if cfg.MaxConcurrentPerUser <= 0 {
 		return nil
 	}
+	total := cfg.MaxInflightPerUser
+	if total == 0 {
+		total = 3 * cfg.MaxConcurrentPerUser
+	}
 	return &alphaSearchLimiter{
+		total: total,
 		limit: cfg.MaxConcurrentPerUser,
 		wait:  time.Duration(cfg.WaitTimeoutSeconds) * time.Second,
 		users: make(map[int64]*alphaSearchSlots),
@@ -42,8 +48,8 @@ func (l *alphaSearchLimiter) acquire(ctx context.Context, userID int64) func() {
 		slots = &alphaSearchSlots{sem: semaphore.NewWeighted(int64(l.limit))}
 		l.users[userID] = slots
 	}
-	// Bound retained request bodies to one active and two waiting batches.
-	if slots.refs >= 3*l.limit {
+	// Bound retained request bodies independently of the execution limit.
+	if slots.refs >= l.total {
 		l.mu.Unlock()
 		return nil
 	}

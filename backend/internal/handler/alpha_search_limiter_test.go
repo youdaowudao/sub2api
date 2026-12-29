@@ -43,6 +43,32 @@ func TestAlphaSearchLimiterPerUser(t *testing.T) {
 	})
 }
 
+// A full burst can drain in waves without dropping the last 14 searches
+// just because the old 3*12 boundary was crossed.
+func TestAlphaSearchLimiterSeparateCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newAlphaSearchLimiter(config.AlphaSearchConfig{
+			MaxConcurrentPerUser: 12, MaxInflightPerUser: 50, WaitTimeoutSeconds: 15,
+		})
+		ctx := t.Context()
+		done := make(chan func(), 50)
+		for range 50 {
+			go func() { done <- l.acquire(ctx, 1) }()
+		}
+		synctest.Wait()
+		require.Len(t, done, 12)
+		require.Nil(t, l.acquire(ctx, 1))
+		for remaining := 50; remaining > 0; remaining-- {
+			release := <-done
+			require.NotNil(t, release)
+			release()
+			synctest.Wait()
+			require.Len(t, done, min(remaining-1, 12))
+		}
+		require.Empty(t, l.users)
+	})
+}
+
 func TestAlphaSearchLimiterBoundsAndCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newAlphaSearchLimiter(config.AlphaSearchConfig{MaxConcurrentPerUser: 1, WaitTimeoutSeconds: 15})

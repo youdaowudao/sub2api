@@ -412,8 +412,11 @@ gateway:
   # 仅限制独立 /alpha/search 请求；同一用户的所有 API Key 在单个进程内共享。
   # 排队期间不占用用户或账号的通用并发额度；队列满或等待超时返回 429。
   alpha_search:
-    # 0 关闭；最多额外排队两倍于此值的请求。
-    max_concurrent_per_user: 3
+    # 每用户同时放行数。0 关闭本地搜索限制，放行后仍检查通用并发。
+    max_concurrent_per_user: 12
+    # 执行与排队合计，50 表示 12 条放行、38 条等待。正值不能小于放行数。
+    # 两项均未配置时默认 12/50。显式只配放行数或总数设为 0 时，沿用放行数的 3 倍。
+    max_inflight_per_user: 50
     wait_timeout_seconds: 15
   # OpenAI Responses WebSocket 配置（默认开启，可按需回滚到 HTTP）
   openai_ws:
