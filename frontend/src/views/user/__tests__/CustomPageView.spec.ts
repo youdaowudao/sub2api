@@ -711,10 +711,23 @@ describe('custom page open button', () => {
     Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { hide_open_button: hidden })
     const wrapper = mountPage()
     expect(wrapper.find('.custom-open-fab').exists()).toBe(hidden !== true)
-    expect(wrapper.get('iframe').attributes('src')).toContain('https://example.com/docs')
+    expect(wrapper.get('iframe').attributes('src')).toBe('https://example.com/docs')
+  })
+
+  it('uses only the public shop URL in both the frame and the new tab for an admin menu', () => {
+    auth.isAdmin = true
+    appStore.cachedPublicSettings.custom_menu_items = []
+    const url = 'https://shop.example.com/store?shop=7&item=red%20book#order'
+    adminSettings.customMenuItems = [{ id: 'docs', url, visibility: 'admin' }]
+    const { wrapper, button } = mountEmbed()
+    const frame = wrapper.get('iframe')
+    expect(frame.attributes('src')).toBe(url)
+    expect(button.href).toBe(url)
+    expect(frame.attributes('referrerpolicy')).toBe('no-referrer')
   })
 
   it('preserves the embedded URL, secure link attributes, and normal clicks with small pointer movements', async () => {
+    appStore.cachedPublicSettings.custom_menu_items[0].url = 'https://docs.usegoodai.com/guide'
     const { wrapper, button } = mountEmbed()
     expect(button.href).toBe(wrapper.get('iframe').attributes('src'))
     expect(button.href).toContain('user_id=7')

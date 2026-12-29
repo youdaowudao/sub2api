@@ -160,6 +160,7 @@
           <iframe
             :src="embeddedUrl"
             class="custom-embed-frame"
+            referrerpolicy="no-referrer"
             allowfullscreen
           ></iframe>
         </div>

@@ -158,6 +158,11 @@ export default defineConfig(({ mode }) => {
               return 'vendor-stripe'
             }
 
+            // PSL 只用于自定义页面，随该页面分包，避免把域名表放进全站公共包。
+            if (id.includes('/psl/')) {
+              return
+            }
+
             // 其他小型第三方库合并
             return 'vendor-misc'
           }
