@@ -102,11 +102,13 @@ export function invoiceSummary(item: Invoice) {
   const left = (Math.round(Number(item.amount) * 100) - Math.round(issuedAmount * 100)) / 100
   const refunded = Number(progress?.refunded_fee ?? (item.status === 'rejected' ? item.fee : 0))
   const fee = Number(item.fee)
+  const status: Invoice['status'] | 'partial' | 'partialRejected' =
+    partial && remaining.length ? (item.status === 'pending' ? 'partial' : 'partialRejected') : item.status
   return {
     remaining, issued, issuedAmount, left, refunded, partial,
     refundable: Number(progress?.refundable_fee ?? item.fee),
     retained: Number((fee - refunded).toFixed(8)),
-    status: partial && remaining.length ? (item.status === 'pending' ? 'partial' : 'partialRejected') : item.status,
+    status,
   }
 }
 
