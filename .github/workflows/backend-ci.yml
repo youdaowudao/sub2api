@@ -1,9 +1,10 @@
 name: CI
 
 on:
-  # dev 推送必须触发完整 CI，手动运行的结果无法满足主线的必需检查。
-  push:
-    branches: [dev]
+  # 普通推送按需验证，主线 PR 的新提交必须重新检查。
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -14,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
@@ -60,6 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
@@ -77,8 +81,12 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
@@ -210,7 +218,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: admin-list-layout-${{ github.sha }}
+          name: admin-list-layout-${{ env.CANDIDATE_SHA }}
           path: .local/admin-list-layout-*/artifacts/
           include-hidden-files: true
           if-no-files-found: warn
@@ -222,7 +230,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: user-account-block-${{ github.sha }}
+          name: user-account-block-${{ env.CANDIDATE_SHA }}
           path: .local/user-account-block-browser/artifacts/
           include-hidden-files: true
           if-no-files-found: warn
@@ -231,7 +239,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: group-picker-layout-${{ github.sha }}
+          name: group-picker-layout-${{ env.CANDIDATE_SHA }}
           path: .local/group-picker-browser/artifacts/
           include-hidden-files: true
           if-no-files-found: warn
@@ -249,6 +257,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod

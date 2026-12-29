@@ -120,7 +120,7 @@ const wsDashboardStats={
 }
 let dashboardLayoutEnabled=false,dashboardGroupCount=12,dashboardSnapshotFailure=false
 const dashboardReads=[]
-const dashboardEvidence={candidate:process.env.GITHUB_SHA??null,passed:false,checks:[],requests:dashboardReads}
+const dashboardEvidence={candidate:process.env.CANDIDATE_SHA??process.env.GITHUB_SHA??null,passed:false,checks:[],requests:dashboardReads}
 const dashboardEvidenceDir=mode ? join(root,'.local/account-avoidance',mode) : join(root,'.local/dashboard-cache-layout')
 const accountCheck=mode && accountFixture({account,group,settings,mode,evidence:dashboardEvidence})
 await mkdir(dashboardEvidenceDir,{recursive:true})
