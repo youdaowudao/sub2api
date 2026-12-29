@@ -703,6 +703,170 @@ describe('Invoice application', () => {
     view.unmount()
   })
 
+  it.each(['partial', 'last', 'whole', 'direct', 'bank', 'rejected', 'filtered', 'reopen', 'reissue', 'early-return'])('undoes only the confirmed issue and updates both payment views (%s)', async kind => {
+    ticketStore.tickets.finance = 1
+    const direct = kind === 'direct' || kind === 'bank' || kind === 'filtered'
+    const split = ['partial', 'last', 'rejected'].includes(kind)
+    const partial = kind === 'partial'
+    const rejected = kind === 'rejected'
+    const bank = kind === 'bank'
+    const time = '2026-12-29T18:05:45.123456Z'
+    const ids = split ? [4, 6, 7, 8] : [4]
+    const amount = split ? '900' : '200'
+    const fee = bank ? '0' : split ? '54' : '12'
+    const first = { id: 20, ids: [4], amount: '200', time, number: 'A' }
+    const second = { id: 21, ids: partial || rejected ? [6] : [6, 7, 8], amount: partial || rejected ? '500' : '700', time, number: 'B' }
+    const progress = {
+      status: partial ? 'pending' as const : 'issued' as const, number: split ? '' : 'A', note: rejected ? '退回' : '',
+      remaining_ids: partial || rejected ? [7, 8] : [], issued_amount: partial || rejected ? '700' : amount,
+      refundable_fee: partial ? '12' : '0', refunded_fee: rejected ? '12' : '0', batches: split ? [first, second] : [],
+      reviewed_at: partial ? null : time, direct, can_undo: !rejected,
+    }
+    const invoice = { id: 6, company_id: 1, company: '星河科技', source: bank ? 'bank' as const : 'order' as const, ids,
+      purchase_ref: '', title: '星河科技有限公司', tax_id: 'TEST123', email: 'company@example.test', amount, fee,
+      fee_percent: bank ? '0' : '6', status: progress.status, number: progress.number, note: progress.note, created_at: time, progress }
+    const rows = ids.map((id, i) => {
+      const paid = [200, 500, 80, 120][i]
+      const pending = progress.remaining_ids.includes(id)
+      return { ...pendingPayment, invoice_id: 6, id, paid, credit: bank ? 160 : paid, net: paid,
+        method: bank ? 'enterprise_bank' : 'alipay', number: pending ? '' : i ? 'B' : 'A',
+        invoice_status: pending ? (rejected ? 'rejected' as const : 'pending' as const) : 'issued' as const }
+    })
+    const pendingProgress = { ...progress, status: 'pending' as const, number: '', can_undo: false, reviewed_at: null,
+      remaining_ids: ids, issued_amount: '0', refundable_fee: fee }
+    const pendingInvoice = { ...invoice, status: 'pending' as const, number: '', progress: pendingProgress }
+    const reissue = kind === 'reissue' || kind === 'early-return'
+    const inQueue = partial || kind === 'reopen' || reissue
+    const listing = { items: [inQueue && !partial ? pendingInvoice : invoice], total: 1, page: 1, page_size: 10, pages: 1 }
+    const list = vi.spyOn(invoices, 'list').mockResolvedValue(listing)
+    if (reissue) {
+      const firstPage = { ...listing, items: Array.from({ length: 10 }, (_, i) => ({ ...pendingInvoice, id: i + 7 })), total: 11, pages: 2 }
+      list.mockImplementation(async (admin, page) => {
+        if (!admin) return listing
+        const afterReissue = list.mock.calls.length >= 3
+        if (page === 1) return { ...firstPage, total: afterReissue ? 10 : 11 }
+        if (afterReissue) return { ...listing, items: [], total: 0 }
+        return { ...listing, total: 11, page: 2, pages: 2 }
+      })
+    }
+    const payments = vi.spyOn(invoices, 'payments').mockImplementation(async () => ({
+      ...preview, company: invoice.company, email: invoice.email, company_id: 1, active: true, balance: 100,
+      selected: rows.map(row => ({ ...row })), items: rows.map(row => ({ ...row })), total: rows.length, progress: { ...progress },
+    }))
+    if (kind === 'reopen' || reissue) {
+      payments.mockResolvedValueOnce({ ...preview, company: invoice.company, email: invoice.email, company_id: 1, active: true,
+        balance: 100, selected: [{ ...rows[0], invoice_status: 'pending', number: '' }], items: [], total: 1, progress: pendingProgress })
+      vi.spyOn(invoices, 'issue').mockResolvedValue()
+    }
+    const undo = vi.spyOn(invoices, 'undo').mockResolvedValue({
+      progress: { ...progress, status: direct ? 'rejected' : 'pending', reviewed_at: direct ? time : null,
+        can_undo: split, direct: false, cancelled: direct, number: '', note: direct ? '管理员撤销直接开票' : '',
+        remaining_ids: split ? [6, 7, 8] : ids, issued_amount: split ? '200' : '0',
+        refundable_fee: direct ? '0' : split ? '42' : fee, refunded_fee: direct ? fee : '0', batches: split ? [first] : [] },
+      balance: direct && !bank ? 112 : undefined,
+    })
+    const global = {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh, common: { cancel: '取消' } } } })],
+      stubs: { BaseDialog: { props: ['show', 'title'], template: '<div v-if="show" role="dialog">{{ title }}<slot /><slot name="footer" /></div>' } },
+    }
+    const history = mount(InvoiceHistory, { global })
+    await flushPromises()
+    expect(history.text()).not.toContain('撤销第')
+    expect(history.text()).not.toContain(zh.undoIssue)
+    expect(history.text()).not.toContain(zh.undoDirect)
+    history.unmount()
+    list.mockClear()
+    const view = mount(FinanceTickets, { global })
+    const click = async (label: string) => {
+      const button = view.findAll('button').find(btn => btn.text() === label)
+      expect(button, label).toBeDefined()
+      await button!.trigger('click')
+      await flushPromises()
+    }
+    await flushPromises()
+    if (reissue) await click('2')
+    if (!inQueue) await click(zh.workStatus.issued)
+    await view.findAll('button').find(btn => btn.text().includes(inQueue ? zh.handleInvoice : zh.viewInvoice))!.trigger('click')
+    await flushPromises()
+    if (kind === 'reopen' || reissue) {
+      await view.get('input[type=text]').setValue('A')
+      await click('完成全部开票 · 1 笔 · ¥200.00')
+      expect(invoices.issue).toHaveBeenCalledWith(6, 'A')
+      expect(ticketStore.tickets.finance).toBe(reissue ? 10 : 0)
+    }
+    if (kind === 'filtered') {
+      await click(zh.companyPayments)
+      let finish!: () => void
+      const same = await payments.mock.results[0].value
+      payments.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(same) }))
+      await view.get('select').setValue('issued')
+      expect(view.text()).not.toContain(zh.undoDirect)
+      finish()
+      await flushPromises()
+      payments.mockResolvedValueOnce({ ...same, items: [], total: 0, progress: { ...progress, status: 'rejected',
+        cancelled: true, direct: false, can_undo: false, number: '', refunded_fee: fee, remaining_ids: ids, issued_amount: '0' } })
+    }
+    if (rejected) {
+      expect(view.text()).not.toContain('撤销第')
+      view.unmount()
+      return
+    }
+    const label = split ? '撤销第 2 批' : direct ? zh.undoDirect : zh.undoIssue
+    expect(view.text()).not.toContain('撤销第 1 批')
+    await click(label)
+    const dialog = view.get('[role=dialog]')
+    expect(dialog.text()).toContain(split ? '#6' : '#4')
+    expect(dialog.text()).toContain(split ? 'B' : 'A')
+    expect(dialog.text()).toContain(direct ? (bank ? '已到账的充值保留' : '退回公司余额') : '原开票费保留')
+    await click('取消')
+    expect(undo).not.toHaveBeenCalled()
+    await click(label)
+    await click(direct && !bank ? '确认撤销并退费 ¥12.00' : '确认撤销')
+    expect(undo).toHaveBeenCalledTimes(1)
+    expect(undo).toHaveBeenCalledWith(6, split ? { batch_id: 21, remaining_ids: progress.remaining_ids, direct: false }
+      : { reviewed_at: time, direct })
+    expect(payments).toHaveBeenCalledTimes(reissue || kind === 'reopen' || kind === 'filtered' ? 2 : 1)
+    expect(ticketStore.tickets.finance).toBe(reissue ? 11 : inQueue || direct ? 1 : 2)
+    expect(view.findAll('table tbody input[type=checkbox]')).toHaveLength(direct ? 0 : split ? 3 : 1)
+    expect(view.findAll('table tbody input:checked')).toHaveLength(kind === 'whole' || kind === 'reopen' || reissue ? 1 : 0)
+    if (kind === 'whole' || kind === 'reopen') expect(view.text()).toContain('完成全部开票 · 1 笔 · ¥200.00')
+    if (split) {
+      expect(view.text()).toContain('已开对应 ¥12.00 · 余单可退 ¥42.00')
+      expect(view.text()).toContain('撤销第 1 批')
+      expect(view.text()).not.toContain('撤销第 2 批')
+    }
+    if (direct) {
+      expect(view.text()).toContain('已撤销')
+      await click(zh.companyPayments)
+      if (kind === 'filtered') {
+        expect(payments).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'issued' }))
+        expect(view.findAll('table tbody tr')).toHaveLength(0)
+      } else {
+        expect(view.get('table tbody tr').text()).toContain('未开票')
+        expect(view.get('table tbody tr input[type=checkbox]').exists()).toBe(true)
+      }
+    }
+    if (reissue) {
+      if (kind === 'early-return') payments.mockImplementationOnce(() => new Promise(() => {}))
+      await view.get('input[type=text]').setValue('A')
+      await click('完成全部开票 · 1 笔 · ¥200.00')
+      expect(invoices.issue).toHaveBeenCalledTimes(2)
+      expect(view.text()).toContain(kind === 'early-return' ? zh.refreshingInvoice : '已开票')
+      await click(zh.backToList)
+      expect(list).toHaveBeenLastCalledWith(true, 1, 'pending', '')
+      expect(view.text()).toContain('申请 #7')
+      expect(view.text()).not.toContain('申请 #6')
+      expect(ticketStore.tickets.finance).toBe(10)
+      view.unmount()
+      return
+    }
+    await click(zh.backToList)
+    expect(list).toHaveBeenCalledTimes(inQueue ? 1 : 2)
+    if (inQueue) expect(view.text()).toContain('申请 #6')
+    else expect(view.text()).not.toContain('申请 #6')
+    view.unmount()
+  })
+
   it.each(['', '123'])('completes a finance ticket with optional invoice number "%s"', async number => {
     let finish!: () => void
     const send = vi.fn().mockImplementation(() => new Promise(resolve => {

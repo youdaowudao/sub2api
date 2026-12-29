@@ -92,6 +92,25 @@ func (h *PaymentHandler) IssueEnterpriseInvoice(c *gin.Context) {
 	response.Success(c, nil)
 }
 
+func (h *PaymentHandler) UndoEnterpriseInvoice(c *gin.Context) {
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	subject, _ := middleware.GetAuthSubjectFromContext(c)
+	var input service.InvoiceUndo
+	if c.ShouldBindJSON(&input) != nil {
+		response.ErrorFrom(c, service.ErrInvoiceInput)
+		return
+	}
+	result, err := h.paymentService.UndoEnterpriseInvoice(c.Request.Context(), subject.UserID, id, input)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
 func (h *PaymentHandler) RejectEnterpriseInvoice(c *gin.Context) {
 	id, ok := parseIDParam(c, "id")
 	if !ok {

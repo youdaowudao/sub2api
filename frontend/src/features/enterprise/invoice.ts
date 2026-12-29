@@ -30,12 +30,27 @@ export interface InvoiceProgress {
   status: 'pending' | 'issued' | 'rejected'
   number: string
   note: string
-  reviewed_at?: string
+  reviewed_at?: string | null
+  can_undo?: boolean
+  direct?: boolean
+  cancelled?: boolean
   remaining_ids: number[]
   issued_amount: string
   refundable_fee: string
   refunded_fee: string
-  batches: { ids: number[]; amount: string; number: string; time: string }[]
+  batches: { id?: number; ids: number[]; amount: string; number: string; time: string }[]
+}
+
+export interface InvoiceUndo {
+  batch_id?: number
+  remaining_ids?: number[]
+  reviewed_at?: string
+  direct: boolean
+}
+
+export interface InvoiceUndoResult {
+  progress: InvoiceProgress
+  balance?: number
 }
 
 export interface Invoice {
@@ -118,7 +133,7 @@ export function invoiceSummary(item: Invoice) {
   const fee = Number(item.fee)
   const refundable = Number(progress?.refundable_fee ?? (item.status === 'pending' ? item.fee : 0))
   const issuedFee = Number((fee - refunded - refundable).toFixed(8))
-  const status: Invoice['status'] | 'partial' | 'partialRejected' =
+  const status: Invoice['status'] | 'partial' | 'partialRejected' | 'cancelled' = progress?.cancelled ? 'cancelled' :
     partial && remaining.length ? (item.status === 'pending' ? 'partial' : 'partialRejected') : item.status
   return {
     remaining, issued, issuedAmount, left, refunded, partial,
@@ -195,6 +210,9 @@ export const invoices = {
     fee_percent: string; fee: number; profile_id: number; revision: number; invoice_status: 'pending' | 'issued'; number: string
   }) {
     return (await apiClient.post<{ id: number }>(adminPath, input)).data
+  },
+  async undo(id: number, input: InvoiceUndo) {
+    return (await apiClient.post<InvoiceUndoResult>(`${adminPath}/${id}/undo`, input)).data
   },
   async reject(id: number, note: string, remaining_ids?: number[]) {
     await apiClient.post(`${adminPath}/${id}/reject`, { note, remaining_ids })
