@@ -88,6 +88,9 @@ async function register() {
       <label>{{ t('enterprise.payment') }}<input v-model.number="paid" class="input mt-1" required type="number" min="0.01" step="0.01" /></label>
       <label>{{ t('enterprise.credit') }}<input v-model.number="credit" class="input mt-1" required type="number" min="0.01" step="0.01" :max="paid" /></label>
       <div class="sm:col-span-2 space-y-2 border-t pt-3 dark:border-dark-600">
+        <p v-if="paid && paid > 0 && credit && credit > 0" class="text-sm font-medium">
+          {{ t('enterprise.bankAmounts', { paid: Number(paid).toFixed(2), credit: Number(credit).toFixed(2) }) }} · {{ t('enterprise.feeFree') }}
+        </p>
         <div class="flex flex-wrap gap-3 text-sm">
           <label class="flex items-center gap-1.5"><input v-model="mode" type="radio" value="unissued" />{{ t('enterprise.deferInvoice') }}</label>
           <label class="flex items-center gap-1.5"><input v-model="mode" type="radio" value="pending" />{{ t('enterprise.queueInvoice') }}</label>
@@ -105,7 +108,7 @@ async function register() {
             <p class="break-all text-sm">{{ t('enterprise.invoiceEmail') }} {{ profile.email }}</p>
             <label v-if="mode === 'issued'" class="block">{{ t('enterprise.invoiceNumberOptional') }}<input v-model.trim="number" class="input mt-1" @keydown.enter.prevent /></label>
             <p class="ent-sub">{{ t('enterprise.invoiceItem') }} {{ invoiceItem }}</p>
-            <p v-if="paid && paid > 0" class="text-sm font-medium">{{ t('enterprise.invoiceAmount') }} ¥{{ Number(paid).toFixed(2) }} · {{ t('enterprise.feeFree') }}</p>
+            <p v-if="paid && paid > 0" class="text-sm font-medium">{{ t('enterprise.invoiceAmount') }} ¥{{ Number(paid).toFixed(2) }}</p>
           </template>
         </template>
       </div>

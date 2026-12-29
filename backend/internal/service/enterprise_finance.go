@@ -47,6 +47,8 @@ func (s *PaymentService) FinancePayments(ctx context.Context, admin int64, q Fin
         WHEN ` + invoiceEligibleOrder + ` AND o.invoice_id IS NULL THEN 'unissued' ELSE 'na' END AS invoice_status,
         COALESCE(batch.invoice_number,i.invoice_number,'') AS number,COALESCE(i.id,0) AS invoice_id,
         COALESCE(batch.reviewed_at,i.reviewed_at) AS reviewed_at,
+        CASE WHEN i.id IS NOT NULL THEN jsonb_build_object('fee',i.fee::text,'rate',i.fee_percent::text,
+           'count',cardinality(i.source_ids),'refunded',COALESCE(i.refunded_fee,0)::text) END AS charge,
         COALESCE(o.id=ANY(c.ids),false) AS selected,
         (o.created_at>=c.created_at AND NOT c.personal_periods @> o.created_at AND
          (o.paid_at IS NULL OR (o.paid_at>=c.created_at AND NOT c.personal_periods @> o.paid_at))) AS company_payment
@@ -66,7 +68,7 @@ func (s *PaymentService) FinancePayments(ctx context.Context, admin int64, q Fin
  'balance',c.balance,'fee_percent',c.fee_percent,'multiplier',c.multiplier,'profiles',c.profiles,'progress',c.progress,
  'total',(SELECT count(*) FROM filtered),'items',COALESCE((SELECT jsonb_agg(page ORDER BY id DESC) FROM page),'[]'::jsonb),
  'selected',COALESCE((SELECT jsonb_agg(to_jsonb(p) || jsonb_build_object(
-    'invoice_id',c.invoice_id,
+    'invoice_id',c.invoice_id, 'charge',NULL,
     'invoice_status',CASE WHEN batch.id IS NOT NULL THEN 'issued'
          WHEN c.progress->>'status'='issued' AND jsonb_array_length(c.progress->'remaining_ids')>0 THEN 'rejected' ELSE c.progress->>'status' END,
     'number',COALESCE(batch.invoice_number,c.progress->>'number'),

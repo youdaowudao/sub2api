@@ -99,6 +99,7 @@ watch(() => props.period, () => {
         <div class="space-y-2">
           <div class="ent-row"><span>{{ t('enterprise.income') }}</span><b>{{ money(report.income) }}</b></div>
           <div class="ent-row"><span>{{ t('enterprise.refunds') }}</span><b>{{ money(report.refunds) }}</b></div>
+          <div class="ent-row"><span>{{ t('enterprise.netInvoiceFees') }}</span><b>{{ report.invoice_fees < 0 ? '-' + formatQuotaAmount(-report.invoice_fees) : formatQuotaAmount(report.invoice_fees ?? 0) }}</b></div>
           <div class="ent-row"><router-link class="ent-link" :to="{ query: { tab: 'usage', period } }">{{ t('enterprise.recordedUsage') }}</router-link><b>{{ money(report.cost) }}</b></div>
         </div>
       </div>
@@ -111,7 +112,7 @@ watch(() => props.period, () => {
             <span v-else-if="row.kind === 'invoiceCharge' || row.kind === 'invoiceReturn'"> · {{ t('enterprise.applicationId') }} #{{ row.id }}</span></div>
           <p v-if="row.status && row.order_id" class="ent-sub">{{ t('payment.status.' + row.status.toLowerCase()) }}</p>
         </template>
-        <template #cell-email="{ row }"><span class="whitespace-normal [overflow-wrap:anywhere]">{{ row.email || (row.operator == null ? '—' : '#' + row.operator) }}</span></template>
+        <template #cell-email="{ row }"><span class="whitespace-normal [overflow-wrap:anywhere]">{{ row.email || (row.operator == null ? '—' : row.kind === 'invoiceCharge' || row.kind === 'invoiceReturn' ? t('enterprise.siteFinance') : '#' + row.operator) }}</span></template>
         <template #cell-paid="{ row }">
           <span>{{ row.paid == null ? '—' : formatPaymentAmount(row.paid, row.currency) }}</span>
           <p v-if="row.bonus" class="ent-sub">{{ t('enterprise.bonus') }} {{ money(row.bonus) }}</p>

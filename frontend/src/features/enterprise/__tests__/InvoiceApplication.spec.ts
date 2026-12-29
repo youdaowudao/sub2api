@@ -9,7 +9,7 @@ import { enterprise } from '../api'
 import FinanceTickets from '../FinanceTickets.vue'
 import FinancePayments from '../FinancePayments.vue'
 import BankReceipt from '../BankReceipt.vue'
-import { invoices, invoiceFee, bankCredit, type InvoiceSource } from '../invoice'
+import { invoices, invoiceFee, bankCredit, feeShare, type InvoiceSource } from '../invoice'
 import { apiClient } from '@/api/client'
 import type { AdminUser } from '@/types'
 
@@ -89,6 +89,10 @@ describe('Invoice application', () => {
   })
 
   it('does not round exact fee cents up due to floating point noise', () => {
+    expect(feeShare('0.01', '0.02', 1)).toBe(0.01)
+    expect(feeShare('0.19', '3.03', 101)).toBe(0.07)
+    expect(feeShare('0.19', '3.03', 202)).toBe(0.13)
+    expect(feeShare('11520.02160001', '160000.01', 15558369)).toBe(11202.04598369)
     expect(invoiceFee(100, { ...preview, fee_percent: '7' })).toBe(7)
     expect(invoiceFee(1.01, preview)).toBe(0.07)
     expect(invoiceFee(1000, { ...preview, multiplier: '0.8' })).toBe(48)
@@ -144,6 +148,7 @@ describe('Invoice application', () => {
       source: 'bank', ids: [42], amount: 12500, fee: 0, fee_percent: '0', profile_id: 5,
     }))
     expect(view.text()).not.toContain('还差')
+    expect(view.text()).toContain('免开票费 ¥0.00')
     view.unmount()
   })
 
@@ -159,6 +164,7 @@ describe('Invoice application', () => {
     try {
       await flushPromises()
       await view.get('input[type=number]').setValue('12500')
+      expect(view.text()).toContain('实收 ¥12500.00 · 到账 ¥10000.00 · 免开票费 ¥0.00')
       await view.get('input[value=issued]').setValue(true)
       expect(view.get('select').text()).toContain('星河科技')
       expect(view.text()).toContain('TEST123')
@@ -304,6 +310,34 @@ describe('Invoice application', () => {
     view.unmount()
   })
 
+  it('finds an issued payment from the default finance search and keeps the query when filtering by status', async () => {
+    const item = { id: 6, company_id: 1, company: '星河科技', source: 'order' as const, ids: [4, 6, 7, 8], purchase_ref: '',
+      title: '星河科技有限公司', tax_id: 'TEST123', email: 'company@example.test', amount: '900',
+      fee: '54', fee_percent: '6', status: 'issued' as const, number: 'INV-6', note: '', created_at: '2026-12-27T00:00:00Z' }
+    const result = { items: [item], total: 1, page: 1, page_size: 10, pages: 1 }
+    const list = vi.spyOn(invoices, 'list').mockResolvedValueOnce({ ...result, items: [], total: 0 }).mockResolvedValue(result)
+    const view = mount(FinanceTickets, { global: {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
+    } })
+    await flushPromises()
+    await view.get('input[type=search]').setValue('#4')
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(true, 1, 'all', '#4')
+    expect(view.text()).toContain('已开票')
+    expect(view.text()).toContain('查看详情')
+    expect(view.text()).toContain('#4')
+    await view.findAll('button').find(button => button.text() === zh.workStatus.issued)!.trigger('click')
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(true, 1, 'issued', '#4')
+    expect(view.get('input[type=search]').element).toHaveProperty('value', '#4')
+    await view.get('input[type=search]').setValue('INV-6')
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(true, 1, 'issued', 'INV-6')
+    view.unmount()
+  })
+
   it('opens the matching pending request from company payments and returns to the same company', async () => {
     const invoice = { id: 10, company_id: 1, company: '星河科技', source: 'order' as const, ids: [5], purchase_ref: '',
       title: '星河科技有限公司', tax_id: 'TEST123', email: 'company@example.test', amount: '100',
@@ -315,19 +349,62 @@ describe('Invoice application', () => {
       plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
     } })
     await flushPromises()
+    await view.get('input[type=search]').setValue('#5')
+    await view.get('select').setValue('pending')
+    await flushPromises()
     await view.get('table tbody button').trigger('click')
     await flushPromises()
-    expect(list).toHaveBeenCalledWith(true, 1, 'pending', '#5')
+    expect(list).toHaveBeenCalledWith(true, 1, 'all', '申请 #10')
     expect(payments).toHaveBeenLastCalledWith(expect.objectContaining({ invoice_id: 10, company_id: 1 }))
     expect(view.text()).toContain('完成全部开票')
     expect(view.findAll('button').filter(btn => btn.text() === zh.companyPayments)).toHaveLength(1)
     await view.findAll('button').find(btn => btn.text() === zh.companyPayments)!.trigger('click')
     expect(view.text()).toContain('申请 #10')
-    expect(payments).toHaveBeenCalledTimes(2)
+    expect(payments).toHaveBeenCalledTimes(3)
     await view.findAll('button').find(btn => btn.text() === zh.backToPayments)!.trigger('click')
     await flushPromises()
-    expect(payments).toHaveBeenLastCalledWith(expect.objectContaining({ invoice_id: undefined, company_id: 1 }))
+    expect(payments).toHaveBeenLastCalledWith(expect.objectContaining({ invoice_id: undefined, company_id: 1, status: 'pending', search: '#5' }))
+    expect(view.get('input[type=search]').element).toHaveProperty('value', '#5')
     expect(view.emitted('closeCompany')).toBeUndefined()
+    view.unmount()
+  })
+
+  it('can still find the remaining payments after processing the only pending payment on the last page', async () => {
+    const other = Array.from({ length: 10 }, (_, index) => ({ ...pendingPayment, id: index + 11, invoice_id: index + 20 }))
+    const result = { ...preview, company: '星河科技', email: 'company@example.test',
+      company_id: 1, active: true, balance: 100, selected: [pendingPayment], items: other, total: 11 }
+    const payments = vi.spyOn(invoices, 'payments')
+      .mockResolvedValue(result)
+      .mockResolvedValueOnce(result).mockResolvedValueOnce(result)
+      .mockResolvedValueOnce({ ...result, items: [pendingPayment] })
+      .mockResolvedValueOnce({ ...result, items: [pendingPayment] })
+      .mockResolvedValueOnce({ ...result, selected: [{ ...pendingPayment, invoice_status: 'issued' }], total: 10 })
+      .mockResolvedValueOnce({ ...result, items: [], total: 10 })
+      .mockResolvedValueOnce({ ...result, total: 10 })
+    vi.spyOn(invoices, 'list').mockResolvedValue({ items: [{ id: 10, company_id: 1, company: result.company, source: 'order', ids: [5],
+      purchase_ref: '', title: '星河科技有限公司', tax_id: 'TEST123', email: result.email, amount: '100', fee: '6', fee_percent: '6',
+      status: 'pending', number: '', note: '', created_at: pendingPayment.created_at }], total: 1, page: 1, page_size: 10, pages: 1 })
+    vi.spyOn(invoices, 'issue').mockResolvedValue()
+    const view = mount(FinanceTickets, { props: { companyId: 1 }, global: {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
+    } })
+    const click = async (label: string) => {
+      await view.findAll('button').find(btn => btn.text().includes(label))!.trigger('click')
+      await flushPromises()
+    }
+    await flushPromises()
+    await view.get('select').setValue('pending')
+    await flushPromises()
+    await click('2')
+    expect(payments).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, status: 'pending' }))
+    await click(zh.handleInvoice)
+    await click('完成全部开票')
+    await click(zh.backToPayments)
+    expect(view.text()).not.toContain(zh.noMatchingPayments)
+    expect(view.text()).toContain('仍有 10 笔匹配的付款')
+    await click('返回第一页')
+    expect(payments).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, status: 'pending' }))
+    expect(view.findAll('table tbody tr')).toHaveLength(10)
     view.unmount()
   })
 
@@ -341,7 +418,8 @@ describe('Invoice application', () => {
       .mockResolvedValueOnce(result).mockResolvedValueOnce({ ...result, items: [], total: 0 })
       .mockResolvedValueOnce({ ...result, items: [pending] })
       .mockResolvedValueOnce({ ...result, items: [issued, { ...pending, status: 'issued' }], total: 2 })
-    const previous = { ...pendingPayment, id: 7, invoice_id: 12, invoice_status: 'issued' as const }
+    const previous = { ...pendingPayment, id: 7, invoice_id: 12, invoice_status: 'issued' as const,
+      charge: { fee: '6', rate: '6', count: 1, refunded: '0' } }
     const payments = { ...preview, company: '星河科技', email: 'company@example.test',
       company_id: 1, active: true, balance: 100, selected: [previous], items: [pendingPayment, previous], total: 2 }
     vi.spyOn(invoices, 'payments').mockResolvedValueOnce(payments).mockResolvedValue({ ...payments, selected: [pendingPayment] })
@@ -355,8 +433,10 @@ describe('Invoice application', () => {
     }
     await flushPromises()
     await click(zh.workStatus.issued)
-    await click(zh.details)
+    await click(zh.viewInvoice)
     await click(zh.companyPayments)
+    expect(view.text()).toContain('开票费已扣 ¥6.00（6%）')
+    expect(view.text()).toContain('已开票 · 查看详情')
     await click(zh.handleInvoice)
     expect(view.get('[role=alert]').text()).toContain(zh.invoiceChanged)
     await click(zh.handleInvoice)
@@ -417,7 +497,7 @@ describe('Invoice application', () => {
       expect(payments).toHaveBeenCalledTimes(2)
       expect(view.get('table').text()).toContain('已开票')
       expect(view.get('table').findAll('input[type=checkbox]')).toHaveLength(1)
-      await click(zh.requestPayments)
+      await click(zh.requestPayments + ' · 待开 1 笔')
       expect(view.get('table').text()).toContain('待开票')
       expect(view.text()).not.toContain('已选 3 笔')
     } finally {
@@ -427,7 +507,7 @@ describe('Invoice application', () => {
 
   it('shows the actual wallet precision and application number for both invoice ledger entries', async () => {
     vi.spyOn(enterprise, 'finance').mockResolvedValue({
-      name: '星河科技', balance: 10, frozen: 0, cost: 0, income: 0, refunds: 0, unknown: 0,
+      name: '星河科技', balance: 10, frozen: 0, cost: 0, income: 0, refunds: 0, invoice_fees: 0.488, unknown: 0,
       cutoff: pendingPayment.created_at, total: 2,
       items: [['invoiceCharge', -0.976], ['invoiceReturn', 0.488]].map(([kind, amount]) => ({
         id: 6, time: pendingPayment.created_at, kind, amount, paid: null, bonus: null, fee: null, currency: 'CNY', operator: null,
@@ -440,16 +520,20 @@ describe('Invoice application', () => {
     await flushPromises()
     expect(view.text()).toContain('开票扣费 · 申请 #6-¥0.976')
     expect(view.text()).toContain('开票退费 · 申请 #6¥0.488')
+    expect(view.text()).toContain('开票费净扣¥0.488')
     view.unmount()
   })
 
-  it.each(['issue', 'reject', 'issue-offline', 'reject-offline', 'reject-zero', 'return-to-list', 'parallel', 'filtered', 'new-application', 'filtered-parallel'])('keeps one request when issuing selected payments, then handles the remainder (%s)', async action => {
+  it.each(['issue', 'reject', 'issue-offline', 'reject-offline', 'return-to-list', 'parallel', 'filtered', 'new-application', 'filtered-parallel'])('keeps one request when issuing selected payments, then handles the remainder (%s)', async action => {
     const invoice = {
       id: 6, company_id: 1, company: '星河科技', source: 'order' as const, ids: [4, 6, 7, 8], purchase_ref: '',
       title: '星河科技有限公司', tax_id: 'TEST123', email: 'company@example.test', amount: '900',
       fee: '54', fee_percent: '6', status: 'pending' as const, number: '', note: '', created_at: '2026-12-27T00:00:00Z',
     }
-    const original = invoice.ids.map((id, i) => ({ ...pendingPayment, id, invoice_id: 6, net: [200, 500, 80, 120][i] }))
+    const original = invoice.ids.map((id, i) => {
+      const amount = [200, 500, 80, 120][i]
+      return { ...pendingPayment, id, invoice_id: 6, paid: amount, credit: amount, net: amount }
+    })
     const payment = { ...preview, progress: { status: 'pending' as const, number: '', note: '', remaining_ids: invoice.ids,
       issued_amount: '0', refundable_fee: '54', refunded_fee: '0', batches: [] }, company: '星河科技', email: 'company@example.test', company_id: 1,
       active: true, balance: 100, selected: original, items: original, total: 4 }
@@ -459,8 +543,7 @@ describe('Invoice application', () => {
     const issued = original.map(row => batch.ids.includes(row.id) ? { ...row, invoice_status: 'issued' as const, number: 'B1' } : row)
     const rejected = action.startsWith('reject')
     const offline = action.endsWith('offline')
-    const returned = action === 'reject-zero' ? '0' : '12'
-    progress.refundable_fee = returned
+    const returned = '12'
     const end = rejected ? { ...progress, status: 'issued' as const, refunded_fee: returned, note: '取消' } :
       { ...progress, status: 'issued' as const, remaining_ids: [], issued_amount: '900',
         batches: [batch, { ...batch, amount: '200', number: '', ids: [7, 8] }] }
@@ -496,18 +579,23 @@ describe('Invoice application', () => {
     expect(view.findAll('input:checked')).toHaveLength(0)
     const columns = view.get('table').findAll('th').map(th => th.text())
     const firstRow = view.get('table tbody tr').findAll('td').map(td => td.text())
-    expect(firstRow[columns.indexOf(zh.paid)]).toContain('¥100.00')
-    expect(firstRow[columns.indexOf(zh.credit)]).toContain('¥100.00')
+    expect(firstRow[columns.indexOf(zh.paid)]).toContain('¥200.00')
+    expect(firstRow[columns.indexOf(zh.credit)]).toContain('¥200.00')
     expect(firstRow[columns.indexOf(zh.refunded)]).toContain('¥0.00')
+    expect(firstRow[columns.indexOf(zh.paymentDetails)]).toContain('已收款')
+    expect(firstRow[columns.indexOf(zh.invoice)]).toContain('单次已扣 ¥54.00')
     expect(firstRow[columns.indexOf(zh.paymentTime)]).toContain('2026')
     await view.get('input[aria-label="#4"]').setValue(true)
     await view.get('input[aria-label="#6"]').setValue(true)
     await view.get('input[type=text]').setValue('B1')
     expect(view.text()).toContain('本次再扣 ¥0')
+    expect(view.text()).toContain('本次对应 ¥42.00')
+    expect(view.text()).toContain('余单可退 ¥12.00')
+    expect(view.get('table tbody tr').text()).toContain('对应开票费 ¥12.00')
     expect(view.text()).toContain('剩余 2 笔 · ¥200.00')
     await click(zh.companyPayments)
     expect(view.findAll('table')).toHaveLength(1)
-    await click(zh.requestPayments)
+    await click(zh.requestPayments + ' · 待开 4 笔')
     expect(view.get('input[type=text]').element).toHaveProperty('value', 'B1')
     if (concurrent) ticketStore.tickets.finance = 1
     if (action === 'new-application') ticketStore.tickets.finance = 2
@@ -517,13 +605,20 @@ describe('Invoice application', () => {
       expect(view.text()).toContain('第 2 批')
       await click(zh.backToList)
       expect(invoices.list).toHaveBeenCalledTimes(filtered ? 2 : 1)
-      expect(view.text()).not.toContain('申请 #6')
-      if (!filtered) expect(view.text()).toContain('申请 #9')
+      if (filtered) {
+        expect(view.text()).toContain('申请 #6')
+        expect(view.text()).toContain('已开票')
+      } else {
+        expect(view.text()).not.toContain('申请 #6')
+        expect(view.text()).toContain('申请 #9')
+      }
       expect(ticketStore.tickets.finance).toBe(1)
       view.unmount()
       return
     }
     expect(view.text()).toContain('部分开票')
+    expect(view.text()).toContain('已开对应 ¥42.00 · 余单可退 ¥12.00')
+    expect(view.text()).toContain('本批对应开票费 ¥42.00')
     expect(view.text()).toContain('待开 2 笔 · ¥200.00')
     expect(view.findAll('input:checked')).toHaveLength(0)
     expect(view.findAll('input[type=checkbox]')).toHaveLength(2)
@@ -546,11 +641,7 @@ describe('Invoice application', () => {
       await click('确认驳回这 2 笔')
       expect(reject).toHaveBeenCalledWith(6, '取消', [7, 8])
       if (!offline) expect(view.text()).not.toContain('可重新申请')
-      if (!offline && returned !== '0') expect(view.text()).toContain('实收开票费 ¥42.00 · 已退 ¥12.00')
-      if (!offline && returned === '0') {
-        expect(view.text()).not.toContain('已退费')
-        expect(view.text()).toContain('退费 ¥0.00')
-      }
+      if (!offline) expect(view.text()).toContain('实收开票费 ¥42.00 · 已退 ¥12.00')
     } else {
       await click('全选待开')
       await click('完成全部开票 · 2 笔 · ¥200.00')
@@ -569,7 +660,46 @@ describe('Invoice application', () => {
     await click(zh.backToList)
     expect(invoices.list).toHaveBeenCalledTimes(filtered ? 2 : 1)
     if (filtered || action === 'new-application') expect(ticketStore.tickets.finance).toBe(1)
-    expect(view.text()).not.toContain('申请 #6')
+    if (filtered) {
+      expect(view.text()).toContain('申请 #6')
+      expect(view.text()).toContain('已开票')
+    } else expect(view.text()).not.toContain('申请 #6')
+    view.unmount()
+  })
+
+  it('keeps the one-cent charge when only one of two one-cent payments is issued', async () => {
+    const invoice = { id: 6, company_id: 1, company: '星河科技', source: 'order' as const, ids: [4, 6], purchase_ref: '',
+      title: '星河科技有限公司', tax_id: 'TEST123', email: 'company@example.test', amount: '0.02',
+      fee: '0.01', fee_percent: '6', status: 'pending' as const, number: '', note: '', created_at: pendingPayment.created_at }
+    const rows = invoice.ids.map(id => ({ ...pendingPayment, id, invoice_id: 6, net: 0.01, paid: 0.01, credit: 0.01 }))
+    const progress = { status: 'pending' as const, number: '', note: '', remaining_ids: [6],
+      issued_amount: '0.01', refundable_fee: '0', refunded_fee: '0',
+      batches: [{ ids: [4], number: '', time: invoice.created_at, amount: '0.01' }] }
+    const payment = { ...preview, company: invoice.company, email: invoice.email, company_id: 1, active: true, balance: 100,
+      selected: [{ ...rows[0], invoice_status: 'issued' as const }, rows[1]], items: rows, total: 2, progress }
+    vi.spyOn(invoices, 'list').mockResolvedValue({ items: [invoice], total: 1, page: 1, page_size: 10, pages: 1 })
+    vi.spyOn(invoices, 'payments').mockResolvedValueOnce(payment).mockResolvedValue({
+      ...payment, selected: [payment.selected[0], { ...rows[1], invoice_status: 'rejected' as const }],
+      progress: { ...progress, status: 'issued', note: '取消' },
+    })
+    const reject = vi.spyOn(invoices, 'reject').mockResolvedValue()
+    const view = mount(FinanceTickets, { global: {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { enterprise: zh } } })],
+    } })
+    const click = async (label: string) => {
+      await view.findAll('button').find(btn => btn.text().includes(label))!.trigger('click')
+      await flushPromises()
+    }
+    await flushPromises()
+    await click(zh.handleInvoice)
+    expect(view.text()).toContain('已开对应 ¥0.01 · 余单可退 ¥0.00')
+    expect(view.text()).toContain('本批对应开票费 ¥0.01')
+    await click('驳回全部余单')
+    await view.get('input[type=text]').setValue('取消')
+    await click('确认驳回这 1 笔')
+    expect(reject).toHaveBeenCalledWith(6, '取消', [6])
+    expect(view.text()).not.toContain('已退费')
+    expect(view.text()).toContain('退费 ¥0.00')
     view.unmount()
   })
 

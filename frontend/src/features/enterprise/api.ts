@@ -141,6 +141,7 @@ export interface Finance extends EnterpriseStatus {
   cost: number
   income: number
   refunds: number
+  invoice_fees: number
   unknown: number
   cutoff: string
   total: number

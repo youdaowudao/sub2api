@@ -527,6 +527,10 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		Number    string
 		Status    string `json:"invoice_status"`
 		InvoiceID int64  `json:"invoice_id"`
+		Charge    *struct {
+			Fee, Rate, Refunded string
+			Count               int
+		}
 	}
 	getPayments := func(t *testing.T, id int64) ([]paymentRow, []paymentRow) {
 		t.Helper()
@@ -590,6 +594,10 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		require.Equal(t, tag+"-split", selected[0].Number)
 		require.Equal(t, "issued", items[3].Status)
 		require.Equal(t, "pending", items[0].Status)
+		require.NotNil(t, items[0].Charge)
+		require.Equal(t, 4, items[0].Charge.Count)
+		require.Equal(t, "54", decimal.RequireFromString(items[0].Charge.Fee).String())
+		require.Equal(t, "6", decimal.RequireFromString(items[0].Charge.Rate).String())
 		require.NoError(t, billing.RejectEnterpriseInvoiceRemainder(ctx, admin.ID, id, "取消", ids[2:]))
 		require.ErrorIs(t, billing.RejectEnterpriseInvoiceRemainder(ctx, admin.ID, id, "重复", ids[2:]), service.ErrInvoiceChanged)
 		balance(20166)
@@ -599,7 +607,8 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		data, err := repo.EnterpriseFinance(ctx, owner, service.EnterpriseReportFilter{Start: now.Add(-time.Hour), Cutoff: time.Now().Add(time.Hour), Page: 1, Size: 100})
 		require.NoError(t, err)
 		var ledger struct {
-			Items []struct {
+			InvoiceFees float64 `json:"invoice_fees"`
+			Items       []struct {
 				ID     int64
 				Kind   string
 				Amount float64
@@ -607,11 +616,16 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(data, &ledger))
 		var changes []float64
+		var netFees float64
 		for _, row := range ledger.Items {
-			if row.ID == id && (row.Kind == "invoiceCharge" || row.Kind == "invoiceReturn") {
-				changes = append(changes, row.Amount)
+			if row.Kind == "invoiceCharge" || row.Kind == "invoiceReturn" {
+				netFees -= row.Amount
+				if row.ID == id {
+					changes = append(changes, row.Amount)
+				}
 			}
 		}
+		require.InDelta(t, netFees, ledger.InvoiceFees, 1e-8)
 		require.ElementsMatch(t, []float64{-54, 12}, changes)
 		request := service.EnterpriseInvoiceRequest{ProfileID: profile.ID, Revision: profile.Revision, Source: "order", IDs: ids[2:],
 			Amount: decimal.NewFromInt(200), FeePercent: decimal.NewFromInt(6), Fee: decimal.NewFromInt(12)}
@@ -623,6 +637,24 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		require.Equal(t, newID, items[0].InvoiceID)
 		require.Equal(t, "issued", items[0].Status)
 		require.Equal(t, id, items[3].InvoiceID)
+		require.Nil(t, selected[2].Charge)
+		require.Equal(t, "12", decimal.RequireFromString(items[3].Charge.Refunded).String())
+		require.Equal(t, "12", decimal.RequireFromString(items[0].Charge.Fee).String())
+		// The old and the new request share an order. Search by order across
+		// states, but by request number only when explicitly requested.
+		for search, expected := range map[string][]int64{
+			fmt.Sprintf("#%d", ids[2]): {newID, id},
+			fmt.Sprintf("申请 #%d", id):  {id},
+			tag + "-split":             {id},
+		} {
+			results, count, err := billing.InvoiceList(ctx, service.EnterpriseIdentity{UserID: admin.ID}, true, 1, 10, "all", search)
+			require.NoError(t, err)
+			require.Equal(t, int64(len(expected)), count)
+			for pos, item := range results {
+				require.Equal(t, expected[pos], item.ID)
+				require.Equal(t, "issued", item.Status)
+			}
+		}
 		balance(20154)
 	})
 	t.Run("last_batch_and_rounding", func(t *testing.T) {

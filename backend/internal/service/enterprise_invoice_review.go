@@ -67,11 +67,21 @@ func (s *PaymentService) EnterpriseInvoices(ctx context.Context, actor Enterpris
 func (s *PaymentService) InvoiceList(ctx context.Context, actor EnterpriseIdentity, admin bool, page, size int, status, search string) ([]EnterpriseInvoice, int64, error) {
 	if status == "" && admin {
 		status = "pending"
+	} else if status == "all" && admin {
+		// An explicit search across all requests must not inherit the default queue.
+		status = ""
 	}
 	if status != "" && status != "pending" && status != "issued" && status != "rejected" {
 		return nil, 0, ErrInvoiceInput
 	}
 	search = strings.TrimSpace(search)
+	// Distinguish an application number from the same number on a payment.
+	requestID := ""
+	if rest, ok := strings.CutPrefix(search, "申请"); ok {
+		requestID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rest), "#"))
+	} else if rest, ok := strings.CutPrefix(strings.ToLower(search), "request #"); ok {
+		requestID = strings.TrimSpace(rest)
+	}
 	where := `i.company_id=$1 AND EXISTS(SELECT 1 FROM users a WHERE a.id=$2 AND a.enterprise_id=i.company_id
  AND a.status='active' AND a.deleted_at IS NULL AND a.enterprise_role IN ('owner','admin'))`
 	if admin {
@@ -87,10 +97,10 @@ func (s *PaymentService) InvoiceList(ctx context.Context, actor EnterpriseIdenti
  FROM enterprise_invoices i JOIN enterprises e ON e.owner_id=i.company_id LEFT JOIN users a ON a.id=i.applicant_id `+invoiceBatches+` WHERE `+where+`
  AND (`+FinanceInvoiceVisible+`)
  AND ($5='' OR i.status=$5)
- AND ($6='' OR i.id::text=$6 OR i.invoice_number=$6 OR EXISTS (SELECT 1 FROM enterprise_invoices child WHERE child.parent_id=i.id AND child.invoice_number=$6) OR strpos(lower(e.name),lower($6))>0
+ AND ($6='' OR i.id::text=$6 OR i.id::text=$8 OR i.invoice_number=$6 OR EXISTS (SELECT 1 FROM enterprise_invoices child WHERE child.parent_id=i.id AND child.invoice_number=$6) OR strpos(lower(e.name),lower($6))>0
     OR strpos(lower(e.short_name),lower($6))>0
     OR (i.source<>'redeem' AND EXISTS(SELECT 1 FROM unnest(i.source_ids) AS sid WHERE sid::text=ltrim($6,'#'))))
- ORDER BY i.id DESC LIMIT $3 OFFSET $4`, actor.CompanyID, actor.UserID, size, (page-1)*size, status, search, admin)
+ ORDER BY i.id DESC LIMIT $3 OFFSET $4`, actor.CompanyID, actor.UserID, size, (page-1)*size, status, search, admin, requestID)
 	if err != nil {
 		return nil, 0, err
 	}
