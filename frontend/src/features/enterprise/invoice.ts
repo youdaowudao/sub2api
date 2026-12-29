@@ -30,12 +30,27 @@ export interface InvoiceProgress {
   status: 'pending' | 'issued' | 'rejected'
   number: string
   note: string
-  reviewed_at?: string
+  reviewed_at?: string | null
+  can_undo?: boolean
+  direct?: boolean
+  cancelled?: boolean
   remaining_ids: number[]
   issued_amount: string
   refundable_fee: string
   refunded_fee: string
-  batches: { ids: number[]; amount: string; number: string; time: string }[]
+  batches: { id?: number; ids: number[]; amount: string; number: string; time: string }[]
+}
+
+export interface InvoiceUndo {
+  batch_id?: number
+  remaining_ids?: number[]
+  reviewed_at?: string
+  direct: boolean
+}
+
+export interface InvoiceUndoResult {
+  progress: InvoiceProgress
+  balance?: number
 }
 
 export interface Invoice {
@@ -78,6 +93,7 @@ export interface FinancePayment {
   invoice_status: InvoiceStatus
   number: string
   invoice_id: number
+  charge?: { fee: string; rate: string; count: number; refunded: string } | null
 }
 
 export interface FinancePayments extends Omit<InvoicePreview, 'items' | 'balance'> {
@@ -93,6 +109,19 @@ export interface FinancePayments extends Omit<InvoicePreview, 'items' | 'balance
   matches?: Pick<FinancePayment, 'id' | 'net' | 'method'>[]
 }
 
+// Match invoiceRefund: round the cumulative retained share up once, then
+// subtract successive totals. Never round up each payment independently.
+export function feeShare(fee: string, amount: string, issuedCents: number) {
+  const [whole, fraction = ''] = fee.split('.')
+  const places = Math.max(2, fraction.replace(/0+$/, '').length)
+  const units = BigInt(whole + fraction.padEnd(places, '0').slice(0, places))
+  const total = BigInt(Math.round(Number(amount) * 100))
+  if (total <= 0n || issuedCents <= 0) return 0
+  if (BigInt(issuedCents) >= total) return Number(fee)
+  const retained = (units * BigInt(issuedCents) + total - 1n) / total
+  return Number(retained) / 10 ** places
+}
+
 export function invoiceSummary(item: Invoice) {
   const progress = item.progress
   const remaining = progress?.remaining_ids ?? (item.status === 'issued' ? [] : item.ids)
@@ -102,14 +131,48 @@ export function invoiceSummary(item: Invoice) {
   const left = (Math.round(Number(item.amount) * 100) - Math.round(issuedAmount * 100)) / 100
   const refunded = Number(progress?.refunded_fee ?? (item.status === 'rejected' ? item.fee : 0))
   const fee = Number(item.fee)
-  const status: Invoice['status'] | 'partial' | 'partialRejected' =
+  const refundable = Number(progress?.refundable_fee ?? (item.status === 'pending' ? item.fee : 0))
+  const issuedFee = Number((fee - refunded - refundable).toFixed(8))
+  const status: Invoice['status'] | 'partial' | 'partialRejected' | 'cancelled' = progress?.cancelled ? 'cancelled' :
     partial && remaining.length ? (item.status === 'pending' ? 'partial' : 'partialRejected') : item.status
   return {
     remaining, issued, issuedAmount, left, refunded, partial,
-    refundable: Number(progress?.refundable_fee ?? item.fee),
+    refundable, issuedFee,
     retained: Number((fee - refunded).toFixed(8)),
     status,
   }
+}
+
+export function batchFees(item: Invoice) {
+  let cents = 0
+  let previous = 0
+  return (item.progress?.batches ?? []).map(batch => {
+    cents += Math.round(Number(batch.amount) * 100)
+    const cumulative = feeShare(item.fee, item.amount, cents)
+    const amount = Number((cumulative - previous).toFixed(8))
+    previous = cumulative
+    return amount
+  })
+}
+
+export function paymentFees(item: Invoice, rows: FinancePayment[], selected: number[]) {
+  const shares = new Map<number, number>()
+  const source = new Map(rows.map(row => [row.id, row]))
+  if (item.source !== 'order' || source.size !== item.ids.length ||
+      Math.round(selectedAmount(rows) * 100) !== Math.round(Number(item.amount) * 100)) return shares
+  const issued = item.progress?.batches.flatMap(batch => batch.ids) ?? []
+  const order = new Set([...issued, ...selected, ...rows.map(row => row.id)])
+  let cents = 0
+  let previous = 0
+  for (const id of order) {
+    const row = source.get(id)
+    if (!row) return new Map<number, number>()
+    cents += Math.round(row.net * 100)
+    const cumulative = feeShare(item.fee, item.amount, cents)
+    shares.set(id, Number((cumulative - previous).toFixed(8)))
+    previous = cumulative
+  }
+  return shares
 }
 
 const path = '/payment/enterprise/invoices'
@@ -147,6 +210,9 @@ export const invoices = {
     fee_percent: string; fee: number; profile_id: number; revision: number; invoice_status: 'pending' | 'issued'; number: string
   }) {
     return (await apiClient.post<{ id: number }>(adminPath, input)).data
+  },
+  async undo(id: number, input: InvoiceUndo) {
+    return (await apiClient.post<InvoiceUndoResult>(`${adminPath}/${id}/undo`, input)).data
   },
   async reject(id: number, note: string, remaining_ids?: number[]) {
     await apiClient.post(`${adminPath}/${id}/reject`, { note, remaining_ids })

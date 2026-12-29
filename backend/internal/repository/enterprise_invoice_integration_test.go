@@ -527,6 +527,10 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		Number    string
 		Status    string `json:"invoice_status"`
 		InvoiceID int64  `json:"invoice_id"`
+		Charge    *struct {
+			Fee, Rate, Refunded string
+			Count               int
+		}
 	}
 	getPayments := func(t *testing.T, id int64) ([]paymentRow, []paymentRow) {
 		t.Helper()
@@ -536,6 +540,158 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		require.NoError(t, json.Unmarshal(data, &result))
 		return result.Selected, result.Items
 	}
+	type undoProgress struct {
+		CanUndo           bool `json:"can_undo"`
+		Direct, Cancelled bool
+		Status            string
+		ReviewedAt        time.Time       `json:"reviewed_at"`
+		Remaining         []int64         `json:"remaining_ids"`
+		Refundable        decimal.Decimal `json:"refundable_fee"`
+		Refunded          decimal.Decimal `json:"refunded_fee"`
+		Batches           []struct{ ID int64 }
+	}
+	readProgress := func(t *testing.T, id int64) undoProgress {
+		t.Helper()
+		records, count, err := billing.InvoiceList(ctx, service.EnterpriseIdentity{UserID: admin.ID}, true, 1, 10, "all", fmt.Sprintf("申请 #%d", id))
+		require.NoError(t, err)
+		require.Equal(t, int64(1), count)
+		var state undoProgress
+		require.NoError(t, json.Unmarshal(records[0].Progress, &state))
+		return state
+	}
+	t.Run("undo_last_batch_and_reopen", func(t *testing.T) {
+		id, ids := newRequest(t, "undo", []float64{200, 500, 80, 120}, 54)
+		require.NoError(t, billing.IssueEnterpriseInvoiceBatch(ctx, admin.ID, id, tag+"-one", ids[:1], ids))
+		first := readProgress(t, id)
+		require.True(t, first.CanUndo)
+		require.Len(t, first.Batches, 1)
+		one := service.InvoiceUndo{BatchID: first.Batches[0].ID, Remaining: first.Remaining}
+		require.NoError(t, billing.IssueEnterpriseInvoiceBatch(ctx, admin.ID, id, tag+"-two", ids[1:2], ids[1:]))
+		_, err := billing.UndoEnterpriseInvoice(ctx, admin.ID, id, one)
+		require.Error(t, err)
+		mid := readProgress(t, id)
+		require.Len(t, mid.Batches, 2)
+		require.Equal(t, "12", mid.Refundable.String())
+		two := service.InvoiceUndo{BatchID: mid.Batches[1].ID, Remaining: mid.Remaining}
+		_, err = billing.UndoEnterpriseInvoice(ctx, owner.UserID, id, two)
+		require.Error(t, err)
+		result, err := billing.UndoEnterpriseInvoice(ctx, admin.ID, id, two)
+		require.NoError(t, err)
+		var restored undoProgress
+		require.NoError(t, json.Unmarshal(result.Progress, &restored))
+		require.Equal(t, first, restored)
+		require.Equal(t, restored, readProgress(t, id))
+		selected, items := getPayments(t, id)
+		require.Equal(t, "issued", selected[0].Status)
+		require.Equal(t, "pending", selected[1].Status)
+		require.Equal(t, "pending", items[2].Status)
+		require.Equal(t, "42", restored.Refundable.String())
+		balance(20154)
+		require.NoError(t, billing.IssueEnterpriseInvoiceBatch(ctx, admin.ID, id, tag+"-two", ids[1:2], ids[1:]))
+		require.NoError(t, billing.IssueEnterpriseInvoiceBatch(ctx, admin.ID, id, tag+"-three", ids[2:], ids[2:]))
+		done := readProgress(t, id)
+		require.Equal(t, "issued", done.Status)
+		require.Len(t, done.Batches, 3)
+		last := service.InvoiceUndo{BatchID: done.Batches[2].ID, Remaining: done.Remaining}
+		_, err = billing.UndoEnterpriseInvoice(ctx, admin.ID, id, two)
+		require.Error(t, err)
+		doneResults := make(chan error, 2)
+		for i := 0; i < 2; i++ {
+			go func() { _, err := billing.UndoEnterpriseInvoice(ctx, admin.ID, id, last); doneResults <- err }()
+		}
+		a, b := <-doneResults, <-doneResults
+		require.NotEqual(t, a == nil, b == nil)
+		reopened := readProgress(t, id)
+		require.Len(t, reopened.Batches, 2)
+		require.Equal(t, ids[2:], reopened.Remaining)
+		require.Equal(t, "12", reopened.Refundable.String())
+		selected, _ = getPayments(t, id)
+		require.Equal(t, "issued", selected[0].Status)
+		require.Equal(t, "issued", selected[1].Status)
+		require.Equal(t, "pending", selected[2].Status)
+		require.Equal(t, "pending", selected[3].Status)
+		_, err = billing.UndoEnterpriseInvoice(ctx, admin.ID, id, service.InvoiceUndo{BatchID: reopened.Batches[1].ID, Remaining: reopened.Remaining})
+		require.NoError(t, err)
+		summary, err := ticketRepo.Summary(ctx, ticket.Actor{ID: admin.ID, Admin: true})
+		require.NoError(t, err)
+		require.Equal(t, before.Finance+1, summary.Finance)
+		_, err = billing.UndoEnterpriseInvoice(ctx, admin.ID, id, one)
+		require.NoError(t, err)
+		initial := readProgress(t, id)
+		require.Equal(t, ids, initial.Remaining)
+		require.Empty(t, initial.Batches)
+		require.False(t, initial.CanUndo)
+		require.Equal(t, "54", initial.Refundable.String())
+		balance(20154)
+		require.NoError(t, billing.RejectEnterpriseInvoice(ctx, admin.ID, id, "退回"))
+		balance(20208)
+	})
+	t.Run("undo_direct_and_same_admin_completion", func(t *testing.T) {
+		id, ids := newRequest(t, "undo-direct", []float64{200, 500}, 42)
+		require.NoError(t, billing.RejectEnterpriseInvoice(ctx, admin.ID, id, "退回"))
+		req := service.EnterpriseInvoiceRequest{ProfileID: profile.ID, Revision: profile.Revision, Source: "order", IDs: ids,
+			Amount: decimal.NewFromInt(700), FeePercent: decimal.NewFromInt(6), Fee: decimal.NewFromInt(42)}
+		number := tag + "-undo-direct"
+		directID, err := billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, req, "issued", number)
+		require.NoError(t, err)
+		direct := readProgress(t, directID)
+		require.True(t, direct.Direct)
+		balance(20166)
+		undo := service.InvoiceUndo{Direct: true, ReviewedAt: direct.ReviewedAt}
+		results := make(chan error, 2)
+		for i := 0; i < 2; i++ {
+			go func() { _, err := billing.UndoEnterpriseInvoice(ctx, admin.ID, directID, undo); results <- err }()
+		}
+		a, b := <-results, <-results
+		require.NotEqual(t, a == nil, b == nil)
+		balance(20208)
+		cancelled := readProgress(t, directID)
+		require.True(t, cancelled.Cancelled)
+		require.False(t, cancelled.CanUndo)
+		require.Equal(t, "42", cancelled.Refunded.String())
+		data, err := repo.EnterpriseFinance(ctx, owner, service.EnterpriseReportFilter{Start: now.Add(-time.Hour), Cutoff: time.Now().Add(time.Hour), Page: 1, Size: 100})
+		require.NoError(t, err)
+		var ledger struct {
+			Items []struct {
+				ID     int64
+				Kind   string
+				Amount float64
+			}
+		}
+		require.NoError(t, json.Unmarshal(data, &ledger))
+		movements := map[string]float64{}
+		for _, row := range ledger.Items {
+			if row.ID == directID && (row.Kind == "invoiceCharge" || row.Kind == "invoiceReturn") {
+				movements[row.Kind] = row.Amount
+			}
+		}
+		require.Equal(t, map[string]float64{"invoiceCharge": -42, "invoiceReturn": 42}, movements)
+		_, items := getPayments(t, directID)
+		for _, row := range items[:2] {
+			require.Equal(t, "unissued", row.Status)
+			require.Zero(t, row.InvoiceID)
+		}
+		pendingID, err := billing.SubmitFinanceInvoice(ctx, admin.ID, account.ID, req, "pending", "")
+		require.NoError(t, err)
+		require.NoError(t, billing.IssueEnterpriseInvoice(ctx, admin.ID, pendingID, number))
+		issued := readProgress(t, pendingID)
+		require.False(t, issued.Direct)
+		_, err = billing.UndoEnterpriseInvoice(ctx, admin.ID, pendingID, service.InvoiceUndo{ReviewedAt: issued.ReviewedAt, Direct: true})
+		require.Error(t, err)
+		_, err = billing.UndoEnterpriseInvoice(ctx, admin.ID, pendingID, service.InvoiceUndo{ReviewedAt: issued.ReviewedAt})
+		require.NoError(t, err)
+		balance(20166)
+		require.Equal(t, "pending", readProgress(t, pendingID).Status)
+		require.NoError(t, billing.IssueEnterpriseInvoice(ctx, admin.ID, pendingID, number))
+		_, err = billing.UndoEnterpriseInvoice(ctx, admin.ID, pendingID, service.InvoiceUndo{ReviewedAt: issued.ReviewedAt})
+		require.Error(t, err)
+		require.Equal(t, "issued", readProgress(t, pendingID).Status)
+		latest := readProgress(t, pendingID)
+		_, err = billing.UndoEnterpriseInvoice(ctx, admin.ID, pendingID, service.InvoiceUndo{ReviewedAt: latest.ReviewedAt})
+		require.NoError(t, err)
+		require.NoError(t, billing.RejectEnterpriseInvoice(ctx, admin.ID, pendingID, "退回"))
+		balance(20208)
+	})
 	t.Run("split_review_and_refund_only_remaining", func(t *testing.T) {
 		id, ids := newRequest(t, "split", []float64{200, 500, 80, 120}, 54)
 		balance(20154)
@@ -590,7 +746,15 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		require.Equal(t, tag+"-split", selected[0].Number)
 		require.Equal(t, "issued", items[3].Status)
 		require.Equal(t, "pending", items[0].Status)
+		require.NotNil(t, items[0].Charge)
+		require.Equal(t, 4, items[0].Charge.Count)
+		require.Equal(t, "54", decimal.RequireFromString(items[0].Charge.Fee).String())
+		require.Equal(t, "6", decimal.RequireFromString(items[0].Charge.Rate).String())
 		require.NoError(t, billing.RejectEnterpriseInvoiceRemainder(ctx, admin.ID, id, "取消", ids[2:]))
+		afterReject := readProgress(t, id)
+		require.False(t, afterReject.CanUndo)
+		_, err = billing.UndoEnterpriseInvoice(ctx, admin.ID, id, service.InvoiceUndo{BatchID: afterReject.Batches[0].ID, Remaining: afterReject.Remaining})
+		require.Error(t, err)
 		require.ErrorIs(t, billing.RejectEnterpriseInvoiceRemainder(ctx, admin.ID, id, "重复", ids[2:]), service.ErrInvoiceChanged)
 		balance(20166)
 		summary, err = ticketRepo.Summary(ctx, ticket.Actor{ID: admin.ID, Admin: true})
@@ -599,7 +763,8 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		data, err := repo.EnterpriseFinance(ctx, owner, service.EnterpriseReportFilter{Start: now.Add(-time.Hour), Cutoff: time.Now().Add(time.Hour), Page: 1, Size: 100})
 		require.NoError(t, err)
 		var ledger struct {
-			Items []struct {
+			InvoiceFees float64 `json:"invoice_fees"`
+			Items       []struct {
 				ID     int64
 				Kind   string
 				Amount float64
@@ -607,11 +772,16 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(data, &ledger))
 		var changes []float64
+		var netFees float64
 		for _, row := range ledger.Items {
-			if row.ID == id && (row.Kind == "invoiceCharge" || row.Kind == "invoiceReturn") {
-				changes = append(changes, row.Amount)
+			if row.Kind == "invoiceCharge" || row.Kind == "invoiceReturn" {
+				netFees -= row.Amount
+				if row.ID == id {
+					changes = append(changes, row.Amount)
+				}
 			}
 		}
+		require.InDelta(t, netFees, ledger.InvoiceFees, 1e-8)
 		require.ElementsMatch(t, []float64{-54, 12}, changes)
 		request := service.EnterpriseInvoiceRequest{ProfileID: profile.ID, Revision: profile.Revision, Source: "order", IDs: ids[2:],
 			Amount: decimal.NewFromInt(200), FeePercent: decimal.NewFromInt(6), Fee: decimal.NewFromInt(12)}
@@ -623,6 +793,24 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		require.Equal(t, newID, items[0].InvoiceID)
 		require.Equal(t, "issued", items[0].Status)
 		require.Equal(t, id, items[3].InvoiceID)
+		require.Nil(t, selected[2].Charge)
+		require.Equal(t, "12", decimal.RequireFromString(items[3].Charge.Refunded).String())
+		require.Equal(t, "12", decimal.RequireFromString(items[0].Charge.Fee).String())
+		// The old and the new request share an order. Search by order across
+		// states, but by request number only when explicitly requested.
+		for search, expected := range map[string][]int64{
+			fmt.Sprintf("#%d", ids[2]): {newID, id},
+			fmt.Sprintf("申请 #%d", id):  {id},
+			tag + "-split":             {id},
+		} {
+			results, count, err := billing.InvoiceList(ctx, service.EnterpriseIdentity{UserID: admin.ID}, true, 1, 10, "all", search)
+			require.NoError(t, err)
+			require.Equal(t, int64(len(expected)), count)
+			for pos, item := range results {
+				require.Equal(t, expected[pos], item.ID)
+				require.Equal(t, "issued", item.Status)
+			}
+		}
 		balance(20154)
 	})
 	t.Run("last_batch_and_rounding", func(t *testing.T) {
@@ -672,4 +860,27 @@ func TestEnterpriseInvoiceAndBankReceipt(t *testing.T) {
 		require.Equal(t, progress.Refund.String(), refund.String())
 		balance(8939.94401631)
 	})
+	t.Run("undo_direct_bank_preserves_credit", func(t *testing.T) {
+		input := receipt
+		input.RequestID = tag + "-undo-bank"
+		input.InvoiceStatus = "issued"
+		input.Number = ""
+		input.Credit = decimal.NewFromInt(80)
+		input.Paid = decimal.NewFromInt(100)
+		bank, err := billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, input)
+		require.NoError(t, err)
+		require.Equal(t, "issued", bank.InvoiceStatus)
+		var id int64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT invoice_id FROM payment_orders WHERE id=$1", bank.ID).Scan(&id))
+		state := readProgress(t, id)
+		require.True(t, state.Direct)
+		_, err = billing.UndoEnterpriseInvoice(ctx, admin.ID, id, service.InvoiceUndo{ReviewedAt: state.ReviewedAt, Direct: true})
+		require.NoError(t, err)
+		replay, err := billing.RegisterEnterpriseBankReceipt(ctx, admin.ID, input)
+		require.NoError(t, err)
+		require.Equal(t, bank.ID, replay.ID)
+		require.Equal(t, "unissued", replay.InvoiceStatus)
+		balance(9019.94401631)
+	})
+
 }

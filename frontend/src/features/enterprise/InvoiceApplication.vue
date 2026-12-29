@@ -112,7 +112,6 @@ async function submit() {
         <template #description>
           <p>{{ t('enterprise.invoiceNote', { rate: preview.fee_percent }) }}</p>
           <p>{{ t('enterprise.bankInvoiceNote') }}</p>
-          <p v-if="Number(preview.multiplier) !== 1">{{ t('enterprise.invoiceConversion', { multiplier: preview.multiplier }) }}</p>
           <p>{{ t('enterprise.invoiceItem') }} {{ invoiceItem }}</p>
           <p>{{ t('enterprise.invoiceDelivery') }}</p>
         </template>
@@ -190,9 +189,11 @@ async function submit() {
       <div class="w-full space-y-3">
         <div v-if="ids.length" class="grid gap-1 text-sm tabular-nums sm:grid-cols-3">
           <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t('enterprise.invoiceAmount') }}</span><b>{{ money(amount) }}</b></div>
-          <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t(source === 'bank' ? 'enterprise.feeFree' : 'enterprise.feeOnSubmit') }}<template v-if="source !== 'bank'"> · {{ preview.fee_percent }}%</template></span><b>{{ money(fee) }}</b></div>
+          <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t(source === 'bank' ? 'enterprise.feeFree' : 'enterprise.feeOnSubmit') }}<template v-if="source !== 'bank'"> · {{ preview.fee_percent }}%</template></span><b v-if="source !== 'bank'">{{ money(fee) }}</b></div>
           <div class="flex justify-between sm:flex-col"><span class="ent-sub">{{ t('enterprise.balance') }}</span><b>{{ money(Number(preview.balance)) }}</b></div>
         </div>
+        <p v-if="source === 'redeem'" class="text-sm text-amber-700 dark:text-amber-300">{{ t('enterprise.redeemProof') }}</p>
+        <p v-if="source !== 'bank' && Number(preview.multiplier) !== 1" class="ent-sub">{{ t('enterprise.invoiceConversion', { multiplier: preview.multiplier }) }}</p>
         <p v-if="issue" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ issue }}</p>
         <div v-if="shortage" class="flex flex-wrap items-center justify-between gap-2 text-sm text-amber-700 dark:text-amber-300">
           <span>{{ t('enterprise.invoiceShort', { amount: money(shortage) }) }}</span>

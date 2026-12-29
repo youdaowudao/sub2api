@@ -6,25 +6,34 @@ import { useI18n } from 'vue-i18n'
 import Pagination from '@/components/common/Pagination.vue'
 import { formatDateTimeToMinute } from '@/utils/format'
 import { errorText } from './api'
-import { invoices, invoiceFee, selectedAmount, type FinancePayment, type FinancePayments, type Invoice, type InvoiceProgress } from './invoice'
+import { invoices, invoiceFee, paymentFees, selectedAmount, type FinancePayment, type FinancePayments, type Invoice, type InvoiceProgress, type InvoiceUndoResult } from './invoice'
 import { formatQuotaAmount as money } from './quota'
 import UButton from './ui/UButton.vue'
 import UAlert from './ui/UAlert.vue'
 
-const props = defineProps<{ invoice?: Invoice; companyId?: number; reload: number; saving: boolean; rejecting?: boolean }>()
+const props = defineProps<{
+  invoice?: Invoice
+  companyId?: number
+  initialFilter?: { page: number; search: string; status: string }
+  reload: number
+  saving: boolean
+  rejecting?: boolean
+}>()
 const emit = defineEmits<{ progress: [progress: InvoiceProgress]; submitted: [issued: boolean]; openPayment: [row: FinancePayment] }>()
 const { t } = useI18n()
 const data = ref<FinancePayments>()
-const page = ref(1)
-const search = ref('')
+const initial = props.invoice ? undefined : props.initialFilter
+const page = ref(initial?.page ?? 1)
+const search = ref(initial?.search ?? '')
 const appliedSearch = ref('')
-const status = ref('')
+const status = ref(initial?.status ?? '')
 const busy = ref(false)
 const error = ref('')
 const selection = ref<Pick<FinancePayment, 'id' | 'method' | 'net'>[]>([])
 const profileID = ref(0)
 const batchOpen = ref(false)
 const companyTab = ref(!props.invoice)
+const companyStale = ref(false)
 const reviewIds = ref<number[]>([])
 const current = computed(() => !!props.invoice && !companyTab.value)
 const pending = computed(() => data.value?.selected.filter(row => row.invoice_status === 'pending') ?? [])
@@ -34,6 +43,9 @@ const chosen = computed(() => {
 })
 const canReview = computed(() => props.invoice?.status === 'pending' && !busy.value && !props.saving &&
   (props.invoice.source === 'redeem' || (data.value?.selected.length === props.invoice.ids.length && pending.value.length > 0)))
+const shares = computed(() => props.invoice && data.value
+  ? paymentFees(props.invoice, data.value.selected, chosen.value.map(row => row.id))
+  : new Map<number, number>())
 const rows = computed(() => current.value ? data.value?.selected ?? [] : data.value?.items ?? [])
 const matched = computed(() => new Set(selection.value.map(item => item.id)))
 const checked = computed(() => current.value ? new Set(reviewIds.value) : matched.value)
@@ -44,7 +56,36 @@ const locked = (row: FinancePayment) => busy.value || props.saving || (current.v
   search.value !== appliedSearch.value || (!!selection.value.length && (row.method === 'enterprise_bank') !== (source.value === 'bank')))
 const layoutKey = computed(() => 'finance-payments-' + (current.value ? 'review' : 'company') + (hasSelection.value ? '' : '-readonly'))
 const dirty = computed(() => selection.value.length > 0 || reviewIds.value.length > 0 && (props.invoice?.ids.length ?? 0) > 1)
-defineExpose({ dirty, showRequest: () => { companyTab.value = false } })
+function applyUndo(result: InvoiceUndoResult) {
+  const invoice = props.invoice
+  const report = data.value
+  if (!invoice || !report) return
+  const { progress, balance } = result
+  const released = progress.status === 'rejected'
+  const restored = new Set(progress.remaining_ids)
+  const affected = (row: FinancePayment) => row.invoice_id === invoice.id && restored.has(row.id)
+  for (const row of report.selected) {
+    if (affected(row)) Object.assign(row, { invoice_status: released ? 'rejected' : 'pending', number: '', reviewed_at: undefined })
+  }
+  for (const row of report.items) {
+    if (!affected(row)) continue
+    Object.assign(row, { invoice_status: released ? 'unissued' : 'pending', number: '', reviewed_at: undefined })
+    if (released) Object.assign(row, { invoice_id: 0, charge: null })
+  }
+  companyStale.value = !!status.value || !!appliedSearch.value
+  report.progress = progress
+  if (balance != null) report.balance = balance
+  reviewIds.value = !released && invoice.ids.length === 1 ? [...progress.remaining_ids] : []
+  companyTab.value = false
+}
+
+defineExpose({
+  dirty,
+  applyUndo,
+  canUndo: computed(() => data.value?.active && !busy.value && !batchOpen.value),
+  filter: () => ({ page: page.value, search: appliedSearch.value, status: status.value }),
+  showRequest: () => { companyTab.value = false },
+})
 const number = ref('')
 const profile = computed(() => data.value?.profiles.find(p => p.id === profileID.value))
 const source = computed(() => selection.value[0]?.method === 'enterprise_bank' ? 'bank' : 'order')
@@ -61,12 +102,14 @@ async function load(next = 1, selectAll?: 'bank' | 'order') {
   busy.value = true
   error.value = ''
   try {
+    const query = search.value
     const result = await invoices.payments({
-      company_id: props.companyId, invoice_id: props.invoice?.id, page: next, status: status.value, search: search.value, select_all: selectAll,
+      company_id: props.companyId, invoice_id: props.invoice?.id, page: next, status: status.value, search: query, select_all: selectAll,
     })
     if (selectAll) selection.value = result.matches ?? []
-    appliedSearch.value = search.value
+    appliedSearch.value = query
     data.value = result
+    companyStale.value = false
     page.value = next
     if (!profile.value) profileID.value = result.profiles[0]?.id ?? 0
     if (result.progress) emit('progress', result.progress)
@@ -84,12 +127,46 @@ async function load(next = 1, selectAll?: 'bank' | 'order') {
     busy.value = false
   }
 }
-onMounted(() => load())
+onMounted(() => load(page.value))
 watch(() => props.reload, () => {
   reviewIds.value = []
   data.value = undefined
   void load(1)
 })
+
+function receiptLabel(row: FinancePayment) {
+  if (!row.paid_at) return t('enterprise.notReceived')
+  if (row.status === 'REFUNDED' || row.refund > 0 && row.net === 0) return t('enterprise.fullyReturned')
+  if (row.method === 'enterprise_bank') return t(row.completed_at ? 'enterprise.bankReceived' : 'enterprise.bankAwaitingCredit')
+  if (row.refund > 0) return t('enterprise.partlyReturned')
+  return t(row.completed_at ? 'enterprise.paymentReceived' : 'enterprise.receivedNotCredited')
+}
+
+function paymentFeeLabel(row: FinancePayment) {
+  if (row.method === 'enterprise_bank') return t('enterprise.feeFree')
+  if (row.invoice_status === 'unissued') return t('enterprise.feeNotPaid')
+  if (!row.invoice_id) return ''
+  const item = props.invoice
+  const home = item && row.invoice_id === item.id && current.value
+  const charge = home ? { fee: item.fee, rate: item.fee_percent, count: item.ids.length } : row.charge
+  if (!charge) return ''
+  if (row.invoice_status === 'rejected' && home) {
+    const refund = Number(item.progress?.refunded_fee ?? item.fee)
+    return refund === 0 ? t('enterprise.zeroRefund') : t('enterprise.applicationRefund', { amount: money(refund) })
+  }
+  return t(charge.count === 1 ? 'enterprise.rowCharge' : 'enterprise.groupCharge',
+    { amount: money(Number(charge.fee)), rate: charge.rate, count: charge.count })
+}
+
+function paymentShare(row: FinancePayment) {
+  const part = shares.value.get(row.id) ?? 0
+  return t(row.invoice_status === 'rejected' ? 'enterprise.rowRefund' : 'enterprise.rowFee', { amount: money(part) })
+}
+
+function showCompany() {
+  companyTab.value = true
+  if (companyStale.value) void load(page.value)
+}
 
 function select(item: FinancePayment, checked: boolean) {
   if (current.value) {
@@ -153,10 +230,10 @@ async function apply(alreadyIssued: boolean) {
         <span class="ent-sub break-all">{{ data.email }}</span>
       </div>
       <div v-if="invoice" class="flex flex-wrap gap-2 border-b border-gray-200 pb-3 dark:border-dark-600">
-        <UButton :label="t('enterprise.requestPayments')" :color="current ? 'primary' : 'neutral'" :aria-pressed="current"
+        <UButton :label="t('enterprise.requestPayments') + (invoice.status === 'pending' && invoice.source !== 'redeem' ? ' · ' + t('enterprise.pendingCount', { count: pending.length }) : '')" :color="current ? 'primary' : 'neutral'" :aria-pressed="current"
           :disabled="busy || saving" @click="companyTab = false" />
         <UButton :label="t('enterprise.companyPayments') + (selection.length ? ' · ' + t('enterprise.invoiceSelected', { count: selection.length }) : '')" :color="current ? 'neutral' : 'primary'" :aria-pressed="!current"
-          :disabled="busy || saving" @click="companyTab = true" />
+          :disabled="busy || saving" @click="showCompany" />
       </div>
       <div v-if="current && invoice?.source === 'redeem'" class="space-y-1">
         <h3 class="font-medium">{{ t('enterprise.purchaseRef') }} {{ invoice.purchase_ref }}</h3>
@@ -178,6 +255,8 @@ async function apply(alreadyIssued: boolean) {
             <option v-for="state in ['unissued', 'pending', 'issued', 'na']" :key="state" :value="state">{{ t('enterprise.invoiceStatus.' + state) }}</option>
           </select>
           <UButton type="submit" color="neutral" :disabled="busy || props.saving" :label="t('common.search')" />
+          <UButton v-if="search || status || appliedSearch" size="sm" color="neutral" variant="ghost" :disabled="busy || saving"
+            :label="t('enterprise.resetPaymentSearch')" @click="search = ''; status = ''; selection = []; load()" />
         </form>
         <p v-if="!current && data.active" class="ent-sub">{{ t('enterprise.feeGroups', { rate: data.fee_percent }) }}</p>
         <div v-if="!current && data.active && (data.total || search !== appliedSearch) && (!status || status === 'unissued')" class="flex flex-wrap items-center gap-2">
@@ -215,23 +294,27 @@ async function apply(alreadyIssued: boolean) {
                 <td data-field="payment" class="break-all p-3">
                   <b>#{{ row.id }} · {{ row.method === 'enterprise_bank' ? t('enterprise.transfer') : t('payment.methods.' + row.method, row.method) }}</b>
                   <p v-if="row.payer" class="ent-sub">{{ row.payer }}</p>
+                  <p class="text-sm font-medium" :class="row.paid_at ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'">
+                    {{ receiptLabel(row) }}
+                  </p>
                   <p class="ent-sub">{{ t('payment.status.' + row.status.toLowerCase(), row.status) }}</p>
-                  <p v-if="row.method !== 'enterprise_bank'" class="ent-sub font-mono">{{ row.reference }}</p>
+                  <p v-if="row.reference" class="ent-sub font-mono">{{ row.reference }}</p>
                 </td>
-                <td data-field="net" class="p-3 font-semibold"><span class="ent-sub block md:hidden">{{ t('enterprise.netPaid') }}</span>{{ money(row.net) }}</td>
+                <td data-field="net" class="p-3 font-semibold"><span class="ent-sub block md:hidden">{{ t('enterprise.netPaid') }}</span>{{ row.paid_at ? money(row.net) : '—' }}</td>
                 <td data-field="invoice" class="p-3">
-                  <button v-if="!current && row.invoice_status === 'pending' && row.invoice_id" type="button"
+                  <button v-if="!current && row.invoice_id && (row.invoice_status === 'pending' || row.invoice_status === 'issued')" type="button"
                     class="ent-link disabled:opacity-50" :disabled="busy || props.saving" @click="emit('openPayment', row)">
-                    {{ t('enterprise.invoiceStatus.pending') }} · {{ t('enterprise.handleInvoice') }} →
+                    {{ t('enterprise.invoiceStatus.' + row.invoice_status) }} · {{ t(row.invoice_status === 'pending' ? 'enterprise.handleInvoice' : 'enterprise.viewInvoice') }} →
                   </button>
-                  <span v-else :class="{ 'text-emerald-700 dark:text-emerald-300': row.invoice_status === 'issued', 'text-amber-700 dark:text-amber-300': row.invoice_status === 'pending' }">{{ t('enterprise.invoiceStatus.' + row.invoice_status) }}</span>
+                  <span v-else :class="{ 'text-emerald-700 dark:text-emerald-300': row.invoice_status === 'issued', 'text-amber-700 dark:text-amber-300': row.invoice_status === 'pending' }">{{ t(current && invoice?.progress?.cancelled ? 'enterprise.invoiceStatus.cancelled' : 'enterprise.invoiceStatus.' + row.invoice_status) }}</span>
                   <p v-if="row.number" class="font-mono text-xs">{{ row.number }}</p>
                   <p v-if="row.reviewed_at && row.invoice_status === 'issued'" class="ent-sub">{{ formatDateTimeToMinute(row.reviewed_at) }}</p>
-                  <p v-if="row.invoice_id" class="ent-sub">
-                    {{ t('enterprise.applicationId') }} #{{ row.invoice_id }} ·
-                    {{ t(row.method === 'enterprise_bank' ? 'enterprise.feeFree' : row.invoice_status === 'rejected' ? Number(data.progress?.refunded_fee) === 0 ? 'enterprise.zeroRefund' : 'enterprise.feeReturned' : 'enterprise.feePaid') }}
+                  <p v-if="row.invoice_id" class="ent-sub">{{ t('enterprise.applicationId') }} #{{ row.invoice_id }}</p>
+                  <p class="font-medium">{{ paymentFeeLabel(row) }}</p>
+                  <p v-if="current && shares.has(row.id)" class="text-sm text-emerald-700 dark:text-emerald-300">{{ paymentShare(row) }}</p>
+                  <p v-if="!current && row.charge && row.method !== 'enterprise_bank' && Number(row.charge.refunded) > 0" class="ent-sub">
+                    {{ t('enterprise.applicationRefund', { amount: money(Number(row.charge.refunded)) }) }}
                   </p>
-                  <p v-else-if="row.invoice_status === 'unissued'" class="ent-sub">{{ t(row.method === 'enterprise_bank' ? 'enterprise.feeFree' : 'enterprise.feeNotPaid') }}</p>
                 </td>
                 <td data-field="time" class="p-3">
                   <p>{{ t('enterprise.paidTime') }} {{ row.paid_at ? formatDateTimeToMinute(row.paid_at) : '—' }}</p>
@@ -244,8 +327,12 @@ async function apply(alreadyIssued: boolean) {
             </tbody>
           </AdminColumnTable>
         </div>
-        <p v-if="!current && !data.items.length" class="ent-empty">{{ t('enterprise.noPayments') }}</p>
-        <fieldset v-if="!current && data.total > 10" :disabled="busy || props.saving">
+        <div v-if="!current && !data.items.length && data.total > 0" class="flex flex-wrap items-center justify-center gap-2 py-4">
+          <span class="ent-sub">{{ t('enterprise.emptyPaymentPage', { count: data.total }) }}</span>
+          <UButton size="sm" :disabled="busy || saving" :label="t('enterprise.firstPaymentPage')" @click="load(1)" />
+        </div>
+        <p v-else-if="!current && !data.items.length" class="ent-empty">{{ t(appliedSearch || status ? 'enterprise.noMatchingPayments' : 'enterprise.noPayments') }}</p>
+        <fieldset v-else-if="!current && data.total > 10" :disabled="busy || props.saving">
           <Pagination :page="page" :page-size="10" :total="data.total" :persist-page-size="false" :show-page-size-selector="false" @update:page="load" />
         </fieldset>
       </template>
@@ -265,6 +352,8 @@ async function apply(alreadyIssued: boolean) {
             <p>{{ t('enterprise.balance') }} <b>{{ money(data.balance) }}</b></p>
           </div>
           <p class="rounded-xl p-3 font-medium" :class="source === 'bank' ? 'bg-gray-50 dark:bg-dark-700' : 'bg-amber-50 text-amber-800 dark:bg-amber-900/20 dark:text-amber-200'">{{ feeLabel }}</p>
+          <p v-if="source !== 'bank'" class="ent-sub">{{ t('enterprise.batchChargeNote') }}</p>
+          <p v-if="source !== 'bank' && Number(data.multiplier) !== 1" class="ent-sub">{{ t('enterprise.invoiceConversion', { multiplier: data.multiplier }) }}</p>
           <label class="block">{{ t('enterprise.title') }}
             <select v-model="profileID" class="input mt-1" :disabled="busy">
               <option v-for="item in data.profiles" :key="item.id" :value="item.id">{{ item.title }}</option>
@@ -273,7 +362,7 @@ async function apply(alreadyIssued: boolean) {
           <p class="break-all text-sm">{{ t('enterprise.tax') }} {{ profile.tax_id }} · {{ t('enterprise.invoiceEmail') }} {{ profile.email }}</p>
           <label class="block">{{ t('enterprise.directNumber') }} <input v-model.trim="number" type="text" class="input mt-1" :disabled="busy" /></label>
           <p v-if="number" class="ent-sub">{{ t('enterprise.clearNumber') }}</p>
-          <p v-if="source !== 'bank' && fee > data.balance" class="text-amber-700 dark:text-amber-300">{{ t('enterprise.invoiceShort', { amount: money(Number((fee - data.balance).toFixed(8))) }) }}</p>
+          <p v-if="source !== 'bank' && fee > data.balance" class="text-amber-700 dark:text-amber-300">{{ t('enterprise.financeShort', { amount: money(Number((fee - data.balance).toFixed(8))) }) }}</p>
           <UAlert v-if="error" color="error" role="alert" :description="error" />
           <div class="flex flex-wrap justify-end gap-2">
             <UButton color="neutral" variant="outline" :disabled="busy" :label="t('enterprise.cancel')" @click="closeBatch" />

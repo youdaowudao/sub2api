@@ -142,6 +142,13 @@ const enterpriseFinance = `, movements AS (
  SELECT i.id,i.reviewed_at,'invoiceReturn',COALESCE(i.refunded_fee,i.fee),NULL,'CNY',NULL,NULL,i.applicant_id,NULL,i.status
  FROM company c JOIN enterprise_invoices i ON i.company_id=c.owner_id AND i.reviewed_at>=c.starts AND i.reviewed_at<c.cutoff
  WHERE (i.status='rejected' OR i.refunded_fee>0) AND COALESCE(i.refunded_fee,i.fee)>0
+), totals AS (
+ SELECT count(*) AS total,
+        COALESCE(sum(amount) FILTER (WHERE amount>0 AND kind<>'invoiceReturn'),0) AS income,
+        COALESCE(sum(-amount) FILTER (WHERE kind='refund'),0) AS refunds,
+        COALESCE(sum(-amount) FILTER (WHERE kind IN ('invoiceCharge','invoiceReturn')),0) AS invoice_fees,
+        count(*) FILTER (WHERE amount IS NULL) AS unknown
+ FROM movements
 ), page AS (
  SELECT m.*,p.email FROM movements m LEFT JOIN people p ON p.id=m.operator
  ORDER BY time DESC,kind,id DESC LIMIT $5 OFFSET $6
@@ -151,12 +158,10 @@ SELECT jsonb_build_object('name',c.name,'company_disabled',c.company_disabled,'o
  'cost',COALESCE((SELECT sum(ul.actual_cost) FROM people p JOIN usage_logs ul ON ul.user_id=p.id
  WHERE ul.created_at>=c.starts AND ul.created_at<c.cutoff AND ul.billing_type=0
  AND (ul.user_id<>c.owner_id OR NOT c.personal_periods @> ul.created_at) AND ` + usageLogSuccessFilterUL + `),0),
- 'total',(SELECT count(*) FROM movements),
- 'income',COALESCE((SELECT sum(amount) FROM movements WHERE amount>0 AND kind<>'invoiceReturn'),0),
- 'refunds',COALESCE((SELECT sum(-amount) FROM movements WHERE kind='refund'),0),
- 'unknown',(SELECT count(*) FROM movements WHERE amount IS NULL),
+ 'total',totals.total,'income',totals.income,'refunds',totals.refunds,
+ 'invoice_fees',totals.invoice_fees,'unknown',totals.unknown,
  'items',COALESCE((SELECT jsonb_agg(to_jsonb(page) ORDER BY time DESC,kind,id DESC) FROM page),'[]'))
- FROM company c JOIN users owner ON owner.id=c.owner_id`
+ FROM company c JOIN users owner ON owner.id=c.owner_id CROSS JOIN totals`
 
 func (r *userRepository) EnterpriseFinance(ctx context.Context, actor service.EnterpriseIdentity, f service.EnterpriseReportFilter) (json.RawMessage, error) {
 	var report json.RawMessage
