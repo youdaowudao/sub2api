@@ -136,7 +136,9 @@ func TestUpdateSettingsEnterpriseOpening(t *testing.T) {
 		require.Equal(t, step.want, public.EnterpriseOpeningEnabled)
 		injected, err := h.settingService.GetPublicSettingsForInjection(context.Background())
 		require.NoError(t, err)
-		require.Equal(t, step.want, injected.(*service.PublicSettingsInjectionPayload).EnterpriseOpeningEnabled)
+		payload, ok := injected.(*service.PublicSettingsInjectionPayload)
+		require.True(t, ok)
+		require.Equal(t, step.want, payload.EnterpriseOpeningEnabled)
 	}
 }
 
