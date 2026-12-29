@@ -305,6 +305,7 @@ export default {
   handleInvoice: 'Review',
   batchInvoice: 'Invoice selected payments',
   completeInvoice: 'Complete invoice',
+  backToPayments: 'Back to company payments',
   backToList: 'Back to list',
   applicationId: 'Request',
   applicant: 'Submitted by',

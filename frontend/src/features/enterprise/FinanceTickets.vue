@@ -227,7 +227,7 @@ function submitted(issued: boolean) {
   <section class="space-y-4">
     <template v-if="selected || companyId">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <UButton variant="outline" color="neutral" :label="t(selected && companyId ? 'enterprise.companyPayments' : 'enterprise.backToList')"
+        <UButton variant="outline" color="neutral" :label="t(selected && companyId ? 'enterprise.backToPayments' : 'enterprise.backToList')"
           :disabled="busy || loadingRequest" @click="confirmLeave(close)" />
         <span class="ent-sub">{{ t('enterprise.invoiceItem') }} {{ invoiceItem }}</span>
       </div>

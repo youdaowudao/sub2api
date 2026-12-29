@@ -305,6 +305,7 @@ export default {
   handleInvoice: '办理',
   batchInvoice: '批量开票',
   completeInvoice: '完成开票',
+  backToPayments: '返回公司付款',
   backToList: '返回列表',
   applicationId: '申请',
   applicant: '提交人',
